@@ -89,7 +89,7 @@ internal sealed partial class AnytimeSearch
         if(ReferenceEquals(n,top) && RequiredFirst is {} forced)
         {
             n.UnknownMenu=n.MenuGap=true;
-            n.Frontier=new ActionFrontier(state,forced);
+            n.Frontier=new ActionFrontier(state,forced,RequiredChoices);
         }
         else n.Frontier=new ActionFrontier(state,reason=>{n.MenuGap=n.UnknownMenu=true;Boundary(reason);},measureCoverage:true);
         n.Families=n.Frontier.FamilyCount;

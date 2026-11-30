@@ -39,7 +39,7 @@ internal sealed partial class Advisor
     {
         ClearWorkerError();CancelPausedRoute();pausedInputs.Clear();pausedOrigin=null;
         engine?.Release();engine=null;boundRoot=null;shownLine=lastPublication=pendingSuffix=null;
-        transitionPlan=null;routeDiverged=pendingCheckVisible=false;orderedMove=null;
+        transitionPlan=null;routeDiverged=pendingCheckVisible=pendingInputMatched=false;orderedMove=null;
         ClearRecommendations();
         reuseSource?.Dispose();reuseSource=null;
         running=false; planner?.Dispose(); planner=null; lastSeed=null; lastSeedScript=null; benchResume=false;

@@ -52,7 +52,7 @@ internal sealed partial class Advisor
         pendingCheckVisible=false;
         if(verified==null)
         {
-            RejectLiveRoute();
+            RejectLiveRoute(deviated:!pendingInputMatched);
             liveMessage="当前盘面没有已核实的路线";
         }
         owner!.nextHud=0;

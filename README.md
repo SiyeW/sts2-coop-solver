@@ -58,6 +58,8 @@
 
 ### 下载与安装
 
+本Mod现已上架[Steam创意工坊](https://steamcommunity.com/sharedfiles/filedetails/?id=3846346247)。
+
 当前支持的游戏版本：**0.111.x / 0.114.x**
 
 1. 从 [Releases](https://github.com/SiyeW/sts2-coop-solver/releases/latest) 下载最新版本的 CoopSolver。
@@ -155,6 +157,8 @@ Given the enormous number of possible action combinations, the solver may not al
 - If the host does not have CoopSolver installed, other players can still run independent searches.
 
 ### Download & Installation
+
+CoopSolver is now available on the [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3846346247).
 
 Currently supported game versions: **0.111.x / 0.114.x**
 

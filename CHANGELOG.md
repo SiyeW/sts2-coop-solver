@@ -1,5 +1,27 @@
 # 更新记录
 
+## 0.10.45
+
+<div lang="zh-CN">
+
+### 简体中文
+
+- 修复知识恶魔的负面效果选牌错误。
+- 修复实战和联机跟随在盘面变化后仍显示旧路线的问题。
+- 优化界面和提示信息。
+
+</div>
+
+<div lang="en">
+
+### English
+
+- Fixed incorrect recommendations for the Knowledge Demon's debuff choices.
+- Fixed stale plans after the combat state changed, both in live search and when following the host.
+- Improved the interface and in-game messages.
+
+</div>
+
 ## 0.10.44
 
 <div lang="zh-CN">

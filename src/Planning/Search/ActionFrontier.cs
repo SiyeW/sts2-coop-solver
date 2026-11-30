@@ -59,6 +59,7 @@ internal sealed class ActionFrontier
 {
     private readonly Queue<MoveFamily> queue = new();
     private readonly bool measureCoverage;
+    private readonly Func<IReadOnlyList<KernelChoice>,bool>? accept;
     private AnytimeSearch? owner;
     private AnytimeSearch.Node? node;
     private int readIndex;
@@ -79,8 +80,9 @@ internal sealed class ActionFrontier
         foreach(var family in queue)family.Measure(size);
     }
     private ActionFrontier() {}
-    internal ActionFrontier(KernelSession state,Move forced)
+    internal ActionFrontier(KernelSession state,Move forced,Func<IReadOnlyList<KernelChoice>,bool>? accept=null)
     {
+        this.accept=accept;
         if(forced.Kind==MoveKind.Potion && forced.PotionChoice<0 &&
             CapturedBelt.At(state,state.Party[forced.Seat],forced.Slot) is {} bottle && KernelSession.RequiresPotionChoiceContract(bottle))
         {
@@ -178,6 +180,8 @@ internal sealed class ActionFrontier
         var family=queue.Dequeue();
         bool ok=family.Expand(state,out step,out shown,out reason,measureCoverage?this:null);
         if(!family.Finished) queue.Enqueue(family);
+        if(ok && accept!=null && !accept(HandChoiceProbe.Choices(shown)))
+        {step=null;shown=null;return false;}
         return ok;
     }
     internal static bool Replay(KernelSession state,TreeStep step,out KernelTeamSearch.Action? shown,out string reason)

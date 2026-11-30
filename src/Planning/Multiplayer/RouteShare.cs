@@ -52,7 +52,7 @@ internal sealed class RouteShare
     private HudPlan? lastPlan;
     private bool broadcasting=true;
     private bool? lastLive;
-    private readonly Dictionary<ulong,(HudPlan? Plan,long Version)> peerPlans=new();
+    private readonly Dictionary<ulong,(HudPlan? Plan,long Version,string? Board)> peerPlans=new();
     private int[] graphRounds=Array.Empty<int>();
     private bool wantsHistory;
     internal void ChooseHistory(bool value)
@@ -85,6 +85,10 @@ internal sealed class RouteShare
             var packet=ctx.Message;
             if(f.History is {} history && !ValidHistory(history))
                 packet=packet with {Frame=f with {History=null}};
+            if(f.PotionMenu is {} menu && (menu.Party==null || menu.Prompts==null ||
+                menu.Party.Any(seat=>seat==null) || menu.Prompts.Any(prompt=>prompt==null ||
+                    prompt.Cards?.Any(card=>card==null)==true)))
+                packet=packet with {Frame=packet.Frame with {PotionMenu=null}};
             lock(gate)
             {
                 if(ctx.Message.Token!=token || ctx.Message.Battle!=battle || ctx.Message.Sequence<=lastSeen ||
@@ -123,9 +127,13 @@ internal sealed class RouteShare
         var newest=incoming.Sequence>pending.Sequence?incoming:pending;
         var other=ReferenceEquals(newest,incoming)?pending:incoming;
         if(newest.Frame.Hidden || newest.PlanVersion==0 || newest.Frame.Plan!=null || other.Frame.Plan==null ||
-            newest.PlanVersion!=other.PlanVersion || newest.Battle!=other.Battle || newest.Token!=other.Token)return newest;
+            newest.PlanVersion!=other.PlanVersion || newest.Battle!=other.Battle || newest.Token!=other.Token ||
+            !SameBoard(newest.Frame,other.Frame))return newest;
         return newest with {Frame=newest.Frame with {Plan=other.Frame.Plan}};
     }
+    private static bool SameBoard(HudFrame a,HudFrame b)=>a.Live==b.Live &&
+        (!a.Live || a.Round==b.Round && (a.LiveBoard==null || b.LiveBoard==null || a.LiveBoard==b.LiveBoard));
+
     internal void Reset(INetGameService? net,string key)
     {
         lock(gate){hostId=net is NetClientGameService {IsConnected:true} client?client.HostNetId:null;battle=key;token=Guid.NewGuid().ToString("N");lastSeen=0;missingSequence=0;received=null;inbox.Clear();}
@@ -140,9 +148,11 @@ internal sealed class RouteShare
                 var p=evt.Data;
                 if(evt.Sender==expectedHost && p.Battle==battle && p.Token==token && p.Sequence>lastSeen)
                 {
-                    if(p.Frame.Plan!=null || p.PlanVersion==have || p.PlanVersion==0)
+                    bool reuse=p.PlanVersion==have && Remote?.Plan!=null && SameBoard(p.Frame,Remote);
+                    if(p.Frame.Plan!=null || reuse || p.PlanVersion==0)
                     {
-                        received=null;lastSeen=p.Sequence;Remote=HudWire.Receive(p.Frame) with {Plan=p.PlanVersion==0?null:p.PlanVersion==have && Remote?.Plan!=null?Remote.Plan:p.Frame.Plan};
+                        received=null;lastSeen=p.Sequence;
+                        Remote=HudWire.Receive(p.Frame) with {Plan=p.PlanVersion==0?null:p.Frame.Plan??Remote?.Plan};
                         if(Remote.Plan is {} plan && plan.Outcome is not ("胜" or "败"))Remote=Remote with {Plan=null,Choice="",Pv=null};
                         if(have!=p.PlanVersion)nextHello=0;
                         have=p.PlanVersion;lastRemoteUpdate=now;
@@ -154,7 +164,9 @@ internal sealed class RouteShare
                         if(p.Sequence!=missingSequence)
                         {
                             lastRemoteUpdate=now;missingSequence=p.Sequence;
-                            Remote=p.Frame with {Plan=null,Choice="",Pv=null,State="等待主机路线"};
+                            Remote=HudWire.Receive(p.Frame).HoldLive(LiveRouteHold.WaitingForPayload) with {
+                                Plan=null,Graphs=null,Choice="",Pv=null,State="等待主机路线"
+                            };
                         }
                         if(have!=-1){have=-1;nextHello=0;}
                     }
@@ -237,7 +249,12 @@ internal sealed class RouteShare
             var shown=!broadcast?new HudFrame(0,null,frame.Round,"主机已关闭广播","",true,false,null):
                 project!=null?project(id,h):frame;
             var peer=peerPlans.GetValueOrDefault(id);
-            if(!ReferenceEquals(peer.Plan,shown.Plan)){peer=(shown.Plan,shown.Plan==null?0:++serial);peerPlans[id]=peer;}
+            string? board=shown.Live?shown.LiveBoard:null;
+            if(!ReferenceEquals(peer.Plan,shown.Plan) || peer.Board!=board)
+            {
+                peer=(shown.Plan,shown.Plan==null?0:++serial,board);
+                peerPlans[id]=peer;
+            }
             long peerVersion=peer.Version;
             var payload=HudWire.Send(h.Have==peerVersion?shown with {Plan=null}:shown,h.Structured);
             bool attempted=false;
@@ -253,7 +270,7 @@ internal sealed class RouteShare
             }
             if(attempted)continue;
             var summary=shown with {Plan=null,Choice="",Pv=null,State="共享路线过大",Warnings=null,SearchError=null,Graphs=null,History=null,
-                Executed=null,Opening=shown.Opening is {} o?o with {Options=null}:null,
+                Executed=null,PotionMenu=null,Opening=shown.Opening is {} o?o with {Options=null}:null,
                 Realtime=shown.Realtime is {} r?r with {Options=null}:null};
             RitsuLibSidecarTypedMessageRegistry.SendToPeer(net,id,data,new(battle,h.Token,++serial,0,HudWire.Send(summary,h.Structured)));
         }

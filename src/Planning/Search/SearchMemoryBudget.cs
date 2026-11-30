@@ -7,6 +7,7 @@ internal sealed class SearchMemoryBudget
     private volatile bool parked;
     private long TreeSize()=>Trees.Read(!parked);
     internal volatile bool ReclaimOnPressure=true;
+    internal bool ReclamationBlocked=>ReclaimOnPressure && Trees.ReclamationBlocked(SearchCapacity.MemoryLimitMb*1_000_000L);
     internal bool Waiting(bool active=false)
     {
         int mb=SearchCapacity.MemoryLimitMb;
