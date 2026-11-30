@@ -159,7 +159,7 @@ internal static partial class Ui
                     MegaCrit.Sts2.Core.Localization.LocString.GetIfExists("cards",move+".title")?.GetFormattedText()??
                     MegaCrit.Sts2.Core.Localization.LocString.GetIfExists("potions",move+".title")?.GetFormattedText();
                 label=Text("notice.graph_step",step.Groups["step"].Value,step.Groups["seat"].Value,
-                    name is {Length:>0}?" "+name:"",label);
+                    CaptionSuffix("P"+step.Groups["seat"].Value,name??""),label);
             }
             return Text("extra.round_graph_error",graph.Groups["round"].Value,label);
         }
@@ -174,15 +174,34 @@ internal static partial class Ui
                 string[] mod=details.Split(" · ",2,StringSplitOptions.None);
                 return Text(keyForPrefix)+mod[0];
             }
-            const string enemyMove="enemy-move-unmodeled:";
-            if(keyForPrefix=="status.057" && details.StartsWith(enemyMove,StringComparison.Ordinal) &&
-                details[enemyMove.Length..].Split('/',2)[0] is {Length:>0} enemy &&
-                MegaCrit.Sts2.Core.Localization.LocString.GetIfExists("monsters",enemy+".name")?.GetFormattedText() is {Length:>0} name)
-                return Text(keyForPrefix)+name;
+            if(keyForPrefix=="status.057" && RouteEffectName(details) is {} effect)
+                return Text(keyForPrefix)+effect;
             return WarningTitle(Text(keyForPrefix));
         }
         return WarningPunctuation(Status(raw));
     }
+
+    private static string? RouteEffectName(string details)
+    {
+        const string enemyMove="enemy-move-unmodeled:";
+        if(details.StartsWith(enemyMove,StringComparison.Ordinal))
+        {
+            string enemy=details[enemyMove.Length..].Split('/',2)[0];
+            return EffectTitle("monsters",enemy+".name")??ModelEntry(enemy);
+        }
+        int hook=details.IndexOf('.');
+        if(hook<=0 || details.IndexOf(':',hook)<0 || ModelEntry(details[..hook]) is not {} entry)
+            return null;
+        foreach(string table in new[]{"powers","cards","potions","relics","afflictions","orbs","enchantments","modifiers"})
+            if(EffectTitle(table,entry+".title") is {} name)return name;
+        return EffectTitle("monsters",entry+".name")??entry;
+    }
+
+    private static string? EffectTitle(string table,string key)=>
+        MegaCrit.Sts2.Core.Localization.LocString.GetIfExists(table,key)?.GetFormattedText() is {Length:>0} name?name:null;
+
+    private static string? ModelEntry(string value)=>
+        value.Length>0 && value.All(c=>char.IsAsciiLetterOrDigit(c) || c=='_')?value:null;
 
     private static string? GraphFailureReason(string raw)
     {

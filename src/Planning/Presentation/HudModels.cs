@@ -147,7 +147,7 @@ internal sealed record HudPotionPrompt(ulong Actor,ulong Chooser,HudName? Potion
 {
     internal string? Text()=>Cards switch {
         null=>null, {Length:0}=>Ui.Text("format.025"),
-        _=>Ui.Text(Discard?"format.023":"route.choose")+string.Join(Ui.Text("ui.044"),Cards.Select(card=>card.Text()))
+        _=>Ui.AfterCaptionPrefix(Ui.Text(Discard?"format.023":"route.choose"),string.Join(Ui.Text("ui.044"),Cards.Select(card=>card.Text())))
     };
 
     internal bool Matches(HudMove? move,HudSeat[] party)=>move!=null &&
@@ -213,7 +213,7 @@ internal sealed record HudGraphAction(int Step,int Seat,string Name,string? Targ
         :DamageAlternatives??(Damage>0?Damage.ToString(Ui.Culture):null);
     internal bool EndTurn=>Move?.EndTurn??Name=="结束回合";
     internal bool IsPotion=>Move?.IsPotion??Name.StartsWith("用药 ",System.StringComparison.Ordinal);
-    internal string Caption(HudPlan? plan)=>Move?.Text()??Ui.Route(IsPotion?Name[3..]:Name,plan);
+    internal string Caption(HudPlan? plan)=>Move?.Text()??Ui.Route(IsPotion?Name[3..]:Name,plan,cardCaption:!IsPotion && !EndTurn);
 }
 internal sealed record HudDamageOptions(int[] Values,bool More=false)
 {

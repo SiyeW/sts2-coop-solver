@@ -116,7 +116,7 @@ internal sealed partial class Advisor(SceneTree tree)
             && NativeInputSettled(live)
             && live.Players.Any(p => p.Creature.IsAlive && p.PlayerCombatState?.Phase == PlayerTurnPhase.Play);
         if(playing)CloseSettledTurnStart(live!);
-        canSolve=playing;
+        canSolve=playing || CanSearchOpeningMenu(live) && !manager.IsPaused && !manager.IsEnding;
         if(liveAdvisor!=null)liveAdvisor.canSolve=playing;
 
         bool pressed = Input.IsKeyPressed(Key.F8);
@@ -181,7 +181,12 @@ internal sealed partial class Advisor(SceneTree tree)
                     searchEnabled=!searchEnabled;manuallyPaused=!searchEnabled;
                     if(searchEnabled){ClearWorkerError();liveAdvisor!.ClearWorkerError();}
                     pauseReason=null;
-                    if(manuallyPaused)foreach(var slot in PendingChoices){slot.Probe?.Cancel();slot.Probe=null;}
+                    if(manuallyPaused)
+                    {
+                        openingMenuProbe?.Cancel();openingMenuProbe=null;
+                        foreach(var slot in PendingChoices){slot.Probe?.Cancel();slot.Probe=null;}
+                    }
+                    nextHud=0;
                 }
                 bool wantOpening=searchEnabled && (sharedOpening || SearchCapacity.OpeningPercent>0);
                 bool wantLive=searchEnabled && !sharedOpening && SearchCapacity.OpeningPercent<100;

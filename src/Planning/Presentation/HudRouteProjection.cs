@@ -59,5 +59,5 @@ internal sealed record HudRouteProjection(HudGraphAction[] Actions,HudRouteProje
 
     internal static string[] WaitFields(IEnumerable<Source> sources)=>
         new[]{Ui.Text("route.wait_for",string.Join(Ui.Text("ui.044"),
-            sources.Select(source=>$"P{source.Seat+1} {source.Caption}")))};
+            sources.Select(source=>Ui.SeatCaption(source.Seat+1,source.Caption))))};
 }

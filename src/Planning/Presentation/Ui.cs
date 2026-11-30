@@ -16,6 +16,25 @@ internal static partial class Ui
     internal static string Missing=>Text("ui.119");
     internal static string Language=>LocManager.Instance?.Language??"zhs";
     internal static bool UsesHanSpacing=>Language is "zhs" or "zht";
+    internal static bool UsesCompactCaptionSpacing=>Language is "zhs" or "zht" or "jpn";
+    internal static string NumberedCaption(string label,string count,bool legacy=false)=>
+        label+(!legacy && UsesCompactCaptionSpacing?"":" ")+count;
+
+    private static bool HanOrKana(char c)=>c is >= '\u3040' and <= '\u30ff' or >= '\u31f0' and <= '\u31ff'
+        or >= '\u3400' and <= '\u9fff' or >= '\uf900' and <= '\ufaff' or >= '\uff66' and <= '\uff9f';
+    private static bool LatinOrDigit(char c)=>char.IsAsciiLetterOrDigit(c) ||
+        (c is >= '\u00c0' and <= '\u024f' && char.IsLetter(c));
+    private static bool CompactBoundary(char left,char right)=>UsesCompactCaptionSpacing &&
+        (HanOrKana(left) && LatinOrDigit(right) || LatinOrDigit(left) && HanOrKana(right));
+    internal static string CaptionSuffix(string left,string right)=>
+        right.Length==0 || left.Length==0 || CompactBoundary(left[^1],right[0])?right:" "+right;
+    internal static string AfterCaptionPrefix(string prefix,string value)=>
+        UsesCompactCaptionSpacing && prefix.EndsWith(' ')?prefix[..^1]+CaptionSuffix(prefix[..^1],value):prefix+value;
+    internal static string SeatCaption(int seat,string caption)
+    {
+        string player=$"P{seat}";
+        return player+CaptionSuffix(player,caption);
+    }
     internal static CultureInfo Culture=>UiLocale.Includes(Language)
         ?LocManager.Instance?.CultureInfo??CultureInfo.InvariantCulture:CultureInfo.GetCultureInfo("en");
     internal static string Text(string key,params object?[] values)=>UiLocale.Text(Language,Culture,key,values);

@@ -292,7 +292,7 @@ internal sealed class HudRouteView
                     OwnOnly && menu.Party[hint.Seat].Id!=potionViewer)continue;
                 string text=hint.Text;
                 int seat=hint.Seat+1;
-                if(menu.Party.Length>1 && !OwnOnly)text=$"P{seat} "+text;
+                if(menu.Party.Length>1 && !OwnOnly)text=Ui.SeatCaption(seat,text);
                 var box=new PanelContainer{MouseFilter=Control.MouseFilterEnum.Ignore};
                 box.AddThemeStyleboxOverride("panel",HudTypography.Row(stripe++%2==0));
                 var label=CombatHud.Caption(text,HudTypography.Damage);
@@ -468,7 +468,7 @@ internal sealed class HudRouteView
             string original=move[0];
             potion=original.StartsWith("用药 ",StringComparison.Ordinal) ||
                 lastPlan?.Terms?.Any(term=>term.Table=="potions" && (original==term.Source || original.StartsWith(term.Source+"（药水槽 ")))==true;
-            name=Ui.Route(original.StartsWith("用药 ",StringComparison.Ordinal)?original[3..]:original,lastPlan);
+            name=Ui.Route(original.StartsWith("用药 ",StringComparison.Ordinal)?original[3..]:original,lastPlan,cardCaption:!potion);
             if(move.Length>1)legacyTarget=move[1];
         }
         string? liveTarget=lastPlan?.EnemyTargets?.TryGetValue(step,out uint id)==true && targetNames?.TryGetValue(id,out var label)==true?
@@ -572,7 +572,7 @@ internal sealed class HudRouteView
         }
         var recordedPicks=typed?.InlinePicks()??row.Picks;
         string pickTextDisplay=recordedPicks!=null?string.Join(Ui.Text("ui.086"),recordedPicks.Select(pick=>pick.Text(seat))):
-            Ui.Route(string.Join(Ui.Text("ui.086"),picks),lastPlan);
+            Ui.Route(string.Join(Ui.Text("ui.086"),picks),lastPlan,cardCaption:true);
         if(pickTextDisplay.Length==0)return;
         var pick=CombatHud.Caption(pickTextDisplay,new("#f3d19a"));
         pick.Name="HudListChoice";
