@@ -44,11 +44,14 @@ internal sealed partial class Advisor
     private OpeningResult? playbackCandidate;
     private string? playbackNotice;
     private Advisor LiveSource=>sharedOpening?this:liveAdvisor!;
+    internal static bool PlaybackCanUse(OpeningResult? result)=>
+        result is {Ending.Verified:true,Seed:{Terminal:true,Steps.Length:>0},Hud:{Party.Length:1,Risks.Length:0}};
+
     private OpeningResult? PlaybackSelection()
     {
         if(!UseWorker || resultsHidden || SelectingHand || hudFrame?.Realtime?.End==null)return null;
         var result=playbackCandidate;
-        return result is {Ending.Verified:true,Seed.Terminal:true,Hud.Party.Length:1} && result.Seed.Steps.Length>0?result:null;
+        return PlaybackCanUse(result)?result:null;
     }
     private void StopPlayback(string? reason=null)
     {
@@ -141,6 +144,7 @@ internal sealed partial class Advisor
         if(hudNet?.Type!=NetGameType.Singleplayer || !ReferenceEquals(hudRoom,run.Room) || !CombatManager.Instance.IsInProgress)
         {StopPlayback();return;}
         try{AdvancePlayback(run);}
+        catch(NativeAutoMenu.SelectionChangedException){StopPlayback("自动打牌已停止：选牌与路线不符");}
         catch(Exception e){Godot.GD.PrintErr("[CoopSolver] Auto play: "+e);StopPlayback("自动打牌已停止："+e.GetBaseException().Message);}
     }
     private void AdvancePlayback(Playback run)
@@ -169,14 +173,14 @@ internal sealed partial class Advisor
                 {
                     if(!ReferenceEquals(run.Menu?.Identity,menu.Identity))
                     {
-                        if(run.Choices.Count==0){StopPlayback("自动打牌已停止：选牌与路线不符");return;}
+                        if(run.Choices.Count==0){StopPlayback("自动打牌已停止：意外的选牌");return;}
                         menu.Bind(run.Choices.Dequeue(),actor);run.Menu=menu;
                     }
                     if(Environment.TickCount64-run.SentAt>30000){StopPlayback("自动打牌已停止：选牌未完成");return;}
                     run.Menu!.Advance();return;
                 }
                 if(pending.State==GameActionState.GatheringPlayerChoice && NOverlayStack.Instance?.Peek()!=null)
-                {StopPlayback("自动打牌已停止：无法核对当前选择");return;}
+                {StopPlayback(NativeAutoMenu.SelectionVisible()?"自动打牌已停止：意外的选牌":"自动打牌已停止：选牌未完成");return;}
                 run.Menu=null;
             }
             if(pending.State!=GameActionState.Finished || !canSolve)
@@ -212,15 +216,17 @@ internal sealed partial class Advisor
             var offers=source.potions.Rows.Select(r=>r.Value.Result).Append(source.savedResult);
             foreach(var route in offers)
             {
-                if(route is not {Ending.Verified:true,Seed.Terminal:true,Hud.Party.Length:1} || run.Tried.Contains(route.Seed) ||
+                if(route==null || !PlaybackCanUse(route) || run.Tried.Contains(route.Seed!) ||
                     !CompatibleOutcome(current.Result,route))continue;
                 var cost=SavedCost(route);var items=RouteItems(route);var remain=current.RemainingItems;
                 if(!CanReplacePlayback(paid,run.Ceiling,current.RemainingLoss,remain,cost.Loss,items,matches,
-                    !current.Result.Ending!.Victory && route.Ending.Victory))continue;
+                    !current.Result.Ending!.Victory && route.Ending!.Victory))continue;
                 BeginPlaybackCheck(run,route,source.root);return;
             }
         }
-        if(!matches || paid+current.RemainingLoss>run.Ceiling)
+        if(!matches)
+        {StopPlayback("自动打牌已停止：当前盘面没有已核实的路线");return;}
+        if(paid+current.RemainingLoss>run.Ceiling)
         {StopPlayback("自动打牌已停止：当前局面无法沿原损失路线继续");return;}
         var input=current.Steps[current.Index].Input;
         var target=room.Creatures.FirstOrDefault(c=>input.Target.HasValue && c.CombatId==input.Target);

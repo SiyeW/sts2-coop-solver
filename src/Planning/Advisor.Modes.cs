@@ -39,7 +39,7 @@ internal sealed partial class Advisor
             lastWrittenWeights=weights;
         }
         catch(Exception e) when(e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
-        {archiveError="本机权重未写入："+e.Message;}
+        {RecordArchiveError("本机权重未写入：",e);}
     }
     private LocalBattleRoutes? localRoutes;
     private static readonly System.Reflection.FieldInfo? runStart=HarmonyLib.AccessTools.Field(typeof(RunManager),"_startTime");
@@ -59,7 +59,7 @@ internal sealed partial class Advisor
             evaluation=FightEvaluation.Restore(slot,runKey);
         }
         catch(Exception e) when(e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
-        {evaluation=new();archiveError="本机路线读取失败："+e.Message;}
+        {evaluation=new();RecordArchiveError("本机路线读取失败：",e);}
         lastWrittenWeights=evaluation.Weights;nextWeightSave=0;
     }
     private BattleExchange? exchange;
@@ -72,6 +72,12 @@ internal sealed partial class Advisor
     private string? openingWitness,capturedWitness;
     private readonly System.Collections.Generic.List<TapeAction> tapeInputs=new();
     private string? archiveError;
+    private void RecordArchiveError(string prefix,Exception error)
+    {
+        string message=prefix+error.Message;
+        if(archiveError!=message)Godot.GD.PrintErr("[CoopSolver] "+message);
+        archiveError=message;
+    }
     private OpeningResult? savedResult;
     private SeedRoute? archivedSeed;
     private AnytimeSearch? reuseSource;
@@ -115,7 +121,7 @@ internal sealed partial class Advisor
             }
             nextHud=0;return;
         }
-        if(!Capture(live)){root=null;board=null;openingChecked=!captureDeferred;return;}
+        if(!Capture(live)){root=null;board=null;openingChecked=false;return;}
         // Capture itself must not consume the automatic test's start request.
         if(caseOutput!=null && !openingWanted)caseStarted=false;
         string key=OpeningArchive.Key(live,stamp);
@@ -147,7 +153,7 @@ internal sealed partial class Advisor
             }
         }
         catch(Exception e) when(e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
-        {archiveError="开局路线读取失败："+e.Message;}
+        {RecordArchiveError("开局路线读取失败：",e);}
         exchange?.PublishOpening(savedResult?.Seed);
         meter=new();if(retained!=null)meter.Retain(retained.Visits);
         rotations=0;finishedNodes=finishedSettled=finishedReplays=0;
@@ -353,7 +359,7 @@ internal sealed partial class Advisor
             local.archiveError=null;
         }
         catch(Exception e) when(e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
-        {local.archiveError="本机路线未写入："+e.Message;}
+        {local.RecordArchiveError("本机路线未写入：",e);}
     }
 
     private bool RotateIfNeeded()

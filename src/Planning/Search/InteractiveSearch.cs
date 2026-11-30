@@ -399,7 +399,7 @@ internal sealed class InteractiveSearch
 
     internal static IEnumerable<bool> ReplayKnown(KernelSession root,Line? suffix,SeedRoute? seed,Action<Line,KernelSession> accept,IReadOnlyList<AnytimeSearch.Edge>? edges=null,Action? checkedOrder=null)
     {
-        bool cardsRebound=false;
+        bool cardsRebound=false,orderMatches=false;
         if(suffix?.OrderProof is {} proof)
         {
             var simulated=proof.Origin;
@@ -422,17 +422,20 @@ internal sealed class InteractiveSearch
                     if(!expectedPrefix.Matches(observed))
                     {
                         var existing=proof.Origin.PlanningState(controlled).CardIdentities();
-                        if(!expectedPrefix.Matches(observed,existing))yield break;
-                        cardsRebound=true;
+                        orderMatches=expectedPrefix.Matches(observed,existing);
+                        if(orderMatches)cardsRebound=true;
+                        else Godot.GD.Print("[CoopSolver] Matched route input, observed state differs: "+
+                            expectedPrefix.FirstMismatch(observed));
                     }
+                    else orderMatches=true;
                     // An equivalent copy can leave a different hand order.
                     // In that case replay the suffix without inheriting the graph.
-                    if(!cardsRebound)checkedOrder?.Invoke();
+                    if(orderMatches && !cardsRebound)checkedOrder?.Invoke();
                     yield return false;
                 }
             }
-            // When a full-state comparison is unavailable, the retained
-            // suffix may still be checked from the observed board to its end.
+            // Without matching prefix evidence, use the observed board to
+            // validate the remaining actions and their actual outcome afresh.
         }
         var state=root.ForkForReplay();var deaths=new RouteDeaths(state);var actual=new List<KernelTeamSearch.Action>();
         var rebound=new List<TreeStep?>();var states=new List<KernelPlanningState>();var risks=new HashSet<string>();
@@ -470,7 +473,7 @@ internal sealed class InteractiveSearch
         int bottles=state.Party.Sum(state.HeldPotionCount);
         if(actual.Count==0 || !state.HasTerminal || suffix?.RequireJoin==true && !joined)yield break;
         var record=DeathSaves.WithInventory(TerminalRecord.Capture(state,state.Party,true,""),root,state);
-        if((suffix?.OrderProof!=null || suffix?.RequireSameEnding==true) && suffix.Ending is {} expected)
+        if((orderMatches || suffix?.RequireSameEnding==true) && suffix?.Ending is {} expected)
         {
             if(record is not {Verified:true} || record.Victory!=expected.Victory ||
                 !record.PostCombatHp.SequenceEqual(expected.PostCombatHp) ||

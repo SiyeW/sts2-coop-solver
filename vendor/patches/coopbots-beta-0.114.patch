@@ -8,7 +8,7 @@ index 151566f411c1f2c889c09d13d910c27ec508ed78..855f7d5b749a8345ee413a0d5ef71297
  using System.Collections;
  using System.Globalization;
 @@ -92,6 +93,10 @@ public sealed partial class KernelSession
-             text.Append(";planning-facts-v=4;game=").Append(typeof(CardModel).Module.ModuleVersionId.ToString("D"));
+             text.Append(";planning-facts-v=5;game=").Append(typeof(CardModel).Module.ModuleVersionId.ToString("D"));
              foreach (var player in session.Combat.Players)
              {
 +                var generation = session.simulator.Rng.PlayerGenerationState(player);
@@ -48,10 +48,10 @@ index 151566f411c1f2c889c09d13d910c27ec508ed78..855f7d5b749a8345ee413a0d5ef71297
                  if (address is null) { Unavailable("detached-captured-state:" + entry.Model.GetType().Name); continue; }
                  text.Append(";captured-state=").Append(address).Append('/').Append(entry.StateType.FullName).Append('{');
 diff --git a/src/CoopBots.Kernel/KernelTurns.cs b/src/CoopBots.Kernel/KernelTurns.cs
-index 3722836588dce6d2f97994cf31716222a18e46d7..53488ecbb69921698083eeb8d168e768aaf8b604 100644
+index b4c3643a675fbebf3c30618d62c058804a0f8b3d..35014fde2761ed66b292b96bab671652b08fb195 100644
 --- a/src/CoopBots.Kernel/KernelTurns.cs
 +++ b/src/CoopBots.Kernel/KernelTurns.cs
-@@ -178,8 +178,7 @@ public sealed partial class KernelSession
+@@ -182,8 +182,7 @@ public sealed partial class KernelSession
              if (!string.Equals(lastLoggedRoundFailure, LastRoundFailure, StringComparison.Ordinal))
              {
                  lastLoggedRoundFailure = LastRoundFailure;
@@ -61,7 +61,24 @@ index 3722836588dce6d2f97994cf31716222a18e46d7..53488ecbb69921698083eeb8d168e768
              }
              return false;
          }
-@@ -562,7 +561,8 @@ public sealed partial class KernelSession
+@@ -292,7 +291,7 @@ public sealed partial class KernelSession
+             if (Combat.HasActiveActionChoices) Combat.EndActionChoices(); }
+     }
+ 
+-    internal static bool HasOpeningChoice(CombatState live) => false;
++    internal static bool HasOpeningChoice(CombatState live) => live.Dominion is MegaCrit.Sts2.Core.Models.Dread.Dominions.KnowledgeDemonDominion;
+ 
+     // Capture point: native block-cleared callbacks have finished and no
+     // player's SetupPlayerTurn has run yet. Keep the native turn number,
+@@ -432,6 +431,7 @@ public sealed partial class KernelSession
+         if (request.Spec is not { } spec) return null;
+         if (request.Effect == PlanChoiceEffect.ApplyKnowledgeCurse)
+         {
++            if (request.SourceId == "KNOWLEDGE_DEMON_DOMINION") return null;
+             string id = KernelKnowledgeChoice.Choose(spec.Options.Select(card => card.Preview.Id.Entry).ToArray());
+             var selected = spec.Options.Where(card => card.Preview.Id.Entry == id).ToArray();
+             return new(request.Effect, request.SourcePile,
+@@ -615,7 +615,8 @@ public sealed partial class KernelSession
                  }
                  else
                  {
@@ -71,14 +88,14 @@ index 3722836588dce6d2f97994cf31716222a18e46d7..53488ecbb69921698083eeb8d168e768
                      {
                          if (move.Move.Intents.Any(i => i is not AttackIntent))
                          {
-@@ -573,6 +573,7 @@ public sealed partial class KernelSession
+@@ -626,6 +627,7 @@ public sealed partial class KernelSession
                              return EnemyPhaseFail("unmodeled-move-boundary");
                          }
                          LastActionHadEnvironmentalRisk = true;
 +                        LastActionRiskDetail = $"enemy-move-unmodeled:{enemy.Monster!.Id.Entry}/{move.Move.Id}";
                      }
                      if (!MonsterMoveSemantics.ApplyPartyMove(simulator, Combat, move, targets, processedDeaths,
-                             AutoResolveEnemyChoices)) return EnemyPhaseFail("party-move");
+                             AutoResolveEnemyChoices,
 diff --git a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/CardResultLocationMirrors.cs b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/CardResultLocationMirrors.cs
 index 48d6af852e2a118556ed51e3120dcb1e603baeca..8395d8eaec0d44eb1f998e3240205bf7f1d93cef 100644
 --- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/CardResultLocationMirrors.cs
@@ -2164,18 +2181,19 @@ index a49df54ade88abaf8f325ff081f142d7ed0c3eff..387b8a78d6fde75cf67a694fdd921b01
          registry.Register<HowlFromBeyond>(HandleHowlFromBeyond);
          registry.Register<IAmInvincible>(HandleIAmInvincible);
 diff --git a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/TurnEnd/AfterSideTurnEndLateMirrors.cs b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/TurnEnd/AfterSideTurnEndLateMirrors.cs
-index a06ee2d902768a76c54c2acbe55a77736142dd0e..7e1f85e596d054b967037cf4c4404f0aac40c8cf 100644
+index a06ee2d902768a76c54c2acbe55a77736142dd0e..40b1352025d53aa547b19ded28a3aa3a93f80cc2 100644
 --- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/TurnEnd/AfterSideTurnEndLateMirrors.cs
 +++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/TurnEnd/AfterSideTurnEndLateMirrors.cs
-@@ -53,6 +53,12 @@ internal static class AfterSideTurnEndLateMirrors
+@@ -53,6 +53,13 @@ internal static class AfterSideTurnEndLateMirrors
          var registry = new Registry(MirrorMethodSpec.Hook(
              nameof(AbstractModel.AfterSideTurnEndLate),
              [typeof(PlayerChoiceContext), typeof(CombatSide), typeof(IEnumerable<Creature>)]));
 +        // Adapted from CombatSolver v0.51.9 (Torch1230 and contributors, MIT).
 +        registry.Register<InsatiableDominionPower>((power, context) =>
 +        {
-+            if (context.Participants.Contains(power.Owner))
-+                context.Simulator.Damage(power.Owner, power.DynamicVars.Damage.BaseValue, ValueProp.Unpowered, null);
++            if (context.Participants.Contains(power.Owner) && power.Owner.Player is { } player
++                && context.CombatState is SimulatedCombatState combat)
++                context.Simulator.Damage(power.Owner, 2 + combat.GetPlayerTurnNumber(player), ValueProp.Unpowered, null);
 +        });
          registry.Register<DisintegrationPower>(static (power, context) =>
          {
@@ -3071,6 +3089,27 @@ index d285a828b6fc38918f5e45f32adb3383df01146b..7def766931a65198e70a149602606ec7
                  case DebilitatePower when ownerParticipates:
                      combat.SetPowerAmount(power, power.Amount - 1);
                      break;
+diff --git a/src/CoopBots.Kernel/Vendor/Prediction/EndTurnPowerSupport.cs b/src/CoopBots.Kernel/Vendor/Prediction/EndTurnPowerSupport.cs
+index 0c47c0a00810253bc30da84571ba6dd3dd6268e2..99355ec48b34a8570f1523e2689f64d1d58469ee 100644
+--- a/src/CoopBots.Kernel/Vendor/Prediction/EndTurnPowerSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/EndTurnPowerSupport.cs
+@@ -33,6 +33,16 @@ internal static partial class EndTurnPowerSupport
+             bool ownerParticipates = participantSet.Contains(owner);
+             switch (power)
+             {
++                case AmnesiaPower when side == CombatSide.Player:
++                    combat.SetPowerAmount(power, 0);
++                    break;
++                case LagavulinMatriarchDominionPower when side == CombatSide.Player && ownerParticipates:
++                    combat.Apply<StrengthPower>(owner, -power.Amount);
++                    PowerLifecycleSupport.ResolvePowerAmountChanges(simulator, combat);
++                    combat.Apply<DexterityPower>(owner, -power.Amount);
++                    PowerLifecycleSupport.ResolvePowerAmountChanges(simulator, combat);
++                    combat.SetPowerAmount(power, 0);
++                    break;
+                 case ColossusPower when side == CombatSide.Enemy:
+                     combat.SetAmount<ColossusPower>(owner, power.Amount - 1);
+                     break;
 diff --git a/src/CoopBots.Kernel/Vendor/Prediction/IntentForecaster.cs b/src/CoopBots.Kernel/Vendor/Prediction/IntentForecaster.cs
 index 4a124440ca13709b313e108485b7362e41fca702..30def36da2a91adb9b0b27e8623da684fbb4d0cf 100644
 --- a/src/CoopBots.Kernel/Vendor/Prediction/IntentForecaster.cs
@@ -3085,7 +3124,7 @@ index 4a124440ca13709b313e108485b7362e41fca702..30def36da2a91adb9b0b27e8623da684
              ("KinFollower", "QUICK_SLASH_MOVE" or "BOOMERANG_MOVE") or
              ("KinPriest", "ORB_OF_FRAILTY_MOVE" or "ORB_OF_WEAKNESS_MOVE" or "BEAM_MOVE") or
 diff --git a/src/CoopBots.Kernel/Vendor/Prediction/KnowledgeDemonChoiceSupport.cs b/src/CoopBots.Kernel/Vendor/Prediction/KnowledgeDemonChoiceSupport.cs
-index 1da34d253ca63b2741b725ffb135a3e2f2244280..fce85d1b0712424de159c3f39ccf36fe4595bc2f 100644
+index 1997d24aa68389f95d9aa448240c10ebfbe55556..6750f1c06f60a37f859eba6760ba60f6a3cad4e4 100644
 --- a/src/CoopBots.Kernel/Vendor/Prediction/KnowledgeDemonChoiceSupport.cs
 +++ b/src/CoopBots.Kernel/Vendor/Prediction/KnowledgeDemonChoiceSupport.cs
 @@ -4,6 +4,7 @@ using MegaCrit.Sts2.Core.Entities.Creatures;
@@ -3096,15 +3135,32 @@ index 1da34d253ca63b2741b725ffb135a3e2f2244280..fce85d1b0712424de159c3f39ccf36fe
  
  namespace CoopBots.Kernel.Vendor;
  
-@@ -66,7 +67,7 @@ internal static class KnowledgeDemonChoiceSupport
-             throw new InvalidOperationException($"知识恶魔当前不能选择 {selectedId}。");
+@@ -98,6 +99,16 @@ internal static class KnowledgeDemonChoiceSupport
+                 Timing: PlanChoiceTiming.EnemyTurn)];
+     }
  
-         if (selectedId == CanonicalModels.Card<Disintegration>().Id.Entry)
--            combat.Apply<DisintegrationPower>(player, 6 + counter, player);
-+            combat.Apply<DisintegrationPower>(player, (combat.RunState.GameMode == GameMode.Dread ? 8 : 6) + counter, player);
-         else if (selectedId == CanonicalModels.Card<MindRot>().Id.Entry)
-             combat.Apply<MindRotPower>(player, 1, player);
-         else if (selectedId == CanonicalModels.Card<Sloth>().Id.Entry)
++    internal static TurnStartChoiceRequest DominionRequest(MegaCrit.Sts2.Core.Entities.Players.Player owner)
++    {
++        var options = new[] { new PredictedCard(PredictionUtils.CreateCard(CanonicalModels.Card<Sloth>(), owner)),
++            new PredictedCard(PredictionUtils.CreateCard(CanonicalModels.Card<Amnesia>(), owner)) };
++        const PlanChoiceEffect effect = PlanChoiceEffect.ApplyKnowledgeCurse;
++        var spec = new CardChoiceSpec(effect, PileType.None, 1, 1, options, options, 0);
++        return new("KNOWLEDGE_DEMON_DOMINION", effect, PileType.None, 1, spec,
++            Timing: PlanChoiceTiming.PlayerTurnStart, MenuSource: "NChooseACardSelectionScreen", Owner: owner);
++    }
++
+     private static TurnStartChoiceRequest BuildRequest(SimulatedCombatState combat, string sourceId,
+         MegaCrit.Sts2.Core.Entities.Players.Player owner, int counter, IReadOnlyList<CardModel> models)
+     {
+@@ -114,7 +125,7 @@ internal static class KnowledgeDemonChoiceSupport
+             MenuSource: "NChooseACardSelectionScreen");
+     }
+ 
+-    private static int DisintegrationDamage(SimulatedCombatState combat, int counter) => 6 + counter;
++    private static int DisintegrationDamage(SimulatedCombatState combat, int counter) => (combat.RunState.GameMode == GameMode.Dread ? 8 : 6) + counter;
+ 
+     private static string SourceId(Creature source, int counter)
+         => $"KNOWLEDGE_DEMON:{source.CombatId ?? uint.MaxValue}:{counter}";
 diff --git a/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.StaticValues.cs b/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.StaticValues.cs
 index 387a9fbf82acba19ba83347b457d52788cdddba6..5096d8e62535283908a187562d37e556dd3a7692 100644
 --- a/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.StaticValues.cs
@@ -3124,7 +3180,7 @@ index 387a9fbf82acba19ba83347b457d52788cdddba6..5096d8e62535283908a187562d37e556
              ["Nibbit"] = ["SliceBlock", "HissStrengthGain"],
              ["MagiKnight"] = ["PowerShieldBlock"],
 diff --git a/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs b/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs
-index 02dde9fcf2dcc7d01230cd3eaefd57b34ee6ffbb..a2455a1667096e2553cd6e5ed5d924a0311f18b0 100644
+index 424c65394c8732bd1fa956d52c70c7ae4fde683d..0bd01613b18f53ec4c8206c4f4cbd1506de7d605 100644
 --- a/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs
 +++ b/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs
 @@ -5,6 +5,7 @@ using MegaCrit.Sts2.Core.Models.Cards;
@@ -3189,7 +3245,7 @@ index 02dde9fcf2dcc7d01230cd3eaefd57b34ee6ffbb..a2455a1667096e2553cd6e5ed5d924a0
              ?? throw new InvalidOperationException("飞贼的偷牌候选非空但没有选中牌。");
          simulator.RemoveFromCombat(stolen);
          combat.RecordStolenCard(simulator);
-@@ -454,11 +457,9 @@ internal static partial class MonsterMoveEffects
+@@ -455,11 +458,9 @@ internal static partial class MonsterMoveEffects
                          simulator.GainBlock(enemy, 15, ValueProp.Unpowered);
                  }
                  return true;
@@ -3203,7 +3259,7 @@ index 02dde9fcf2dcc7d01230cd3eaefd57b34ee6ffbb..a2455a1667096e2553cd6e5ed5d924a0
                  combat.Apply<VitalSparkPower>(
                      move.Owner,
                      combat.GetMonsterStaticInt(move.Owner, "VitalSparkAmount"),
-@@ -495,10 +496,11 @@ internal static partial class MonsterMoveEffects
+@@ -496,10 +497,11 @@ internal static partial class MonsterMoveEffects
                  GainBlock(simulator, move.Owner, combat.GetMonsterStaticInt(move.Owner, "Slash2Block"));
                  return true;
              case ("LagavulinMatriarch", "SOUL_SIPHON_MOVE"):
@@ -3217,7 +3273,7 @@ index 02dde9fcf2dcc7d01230cd3eaefd57b34ee6ffbb..a2455a1667096e2553cd6e5ed5d924a0
                  combat.Apply<StrengthPower>(move.Owner, 2, move.Owner);
                  return true;
              case ("LeafSlimeM", "STICKY_SHOT"):
-@@ -603,10 +605,11 @@ internal static partial class MonsterMoveEffects
+@@ -604,10 +606,11 @@ internal static partial class MonsterMoveEffects
                      move.Owner);
                  return true;
              case ("CeremonialBeast", "PLOW_MOVE"):
@@ -3233,7 +3289,7 @@ index 02dde9fcf2dcc7d01230cd3eaefd57b34ee6ffbb..a2455a1667096e2553cd6e5ed5d924a0
                  return true;
              case ("CeremonialBeast", "CRUSH_MOVE"):
                  combat.Apply<StrengthPower>(
-@@ -764,7 +767,11 @@ internal static partial class MonsterMoveEffects
+@@ -765,7 +768,11 @@ internal static partial class MonsterMoveEffects
                  foreach (var partyTarget in targets)
                      Debuff<ChainsOfBindingPower>(combat, partyTarget, 3, move.Owner);
                  return true;
@@ -3245,7 +3301,7 @@ index 02dde9fcf2dcc7d01230cd3eaefd57b34ee6ffbb..a2455a1667096e2553cd6e5ed5d924a0
                  foreach (var partyTarget in targets)
                      Debuff<FrailPower>(combat, partyTarget, 99, move.Owner);
                  foreach (var partyTarget in targets)
-@@ -776,7 +783,7 @@ internal static partial class MonsterMoveEffects
+@@ -777,7 +784,7 @@ internal static partial class MonsterMoveEffects
                  foreach (Creature enemy in combat.Enemies)
                  {
                      if (!ReferenceEquals(enemy, move.Owner))
@@ -3254,7 +3310,7 @@ index 02dde9fcf2dcc7d01230cd3eaefd57b34ee6ffbb..a2455a1667096e2553cd6e5ed5d924a0
                  }
                  GainBlock(simulator, move.Owner, 20);
                  return true;
-@@ -842,6 +849,8 @@ internal static partial class MonsterMoveEffects
+@@ -843,6 +850,8 @@ internal static partial class MonsterMoveEffects
                  foreach (var partyTarget in targets)
                  {
                      simulator.AddToCombat<Beckon>(partyTarget, PileType.Draw, 1, null, CardPilePosition.Random);
@@ -3263,7 +3319,7 @@ index 02dde9fcf2dcc7d01230cd3eaefd57b34ee6ffbb..a2455a1667096e2553cd6e5ed5d924a0
                      simulator.AddToCombat<Beckon>(partyTarget, PileType.Discard, 1, null);
                  }
                  return true;
-@@ -901,13 +910,15 @@ internal static partial class MonsterMoveEffects
+@@ -902,13 +911,15 @@ internal static partial class MonsterMoveEffects
                  }
                  }
                  combat.AdvanceAeonglassWitherUpgrade(move.Owner);
@@ -3284,6 +3340,60 @@ index 02dde9fcf2dcc7d01230cd3eaefd57b34ee6ffbb..a2455a1667096e2553cd6e5ed5d924a0
                  }
                  combat.Apply<StrengthPower>(
                      move.Owner,
+diff --git a/src/CoopBots.Kernel/Vendor/Prediction/MonsterSpawnSupport.cs b/src/CoopBots.Kernel/Vendor/Prediction/MonsterSpawnSupport.cs
+index e478d3004583e8fc5aea8c61019b81188e6bf78e..f4329c7dda157108a702bdea2f7fa2e96cb8ccae 100644
+--- a/src/CoopBots.Kernel/Vendor/Prediction/MonsterSpawnSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/MonsterSpawnSupport.cs
+@@ -4,6 +4,8 @@ using MegaCrit.Sts2.Core.Entities.Creatures;
+ using MegaCrit.Sts2.Core.Models;
+ using MegaCrit.Sts2.Core.Models.Monsters;
+ using MegaCrit.Sts2.Core.Models.Modifiers;
++using MegaCrit.Sts2.Core.Models.Dread.Dominions;
++using MegaCrit.Sts2.Core.Rooms;
+ using MegaCrit.Sts2.Core.Models.Powers;
+ using MegaCrit.Sts2.Core.Models.Relics;
+ using CoopBots.Kernel.Vendor.Engine.InCombat.Simulation;
+@@ -50,6 +52,7 @@ internal static class MonsterSpawnSupport
+         if (creature.Side == CombatSide.Enemy && combat.Modifiers.Any(static modifier => modifier is Murderous))
+             combat.Apply<StrengthPower>(creature, 3);
+         ApplyCreatureAddedRelics(simulator, combat, creature);
++        ApplyDominionEntrancePower(combat, creature);
+         combat.PreparePredictedMonster(simulator, creature);
+         // The summoning move applies Minion after CreatureCmd.Add and its entrance hooks finish.
+         if (minion && combat.GetAmount<MinionPower>(creature) <= 0)
+@@ -62,6 +65,32 @@ internal static class MonsterSpawnSupport
+     public static string? LastFreeSlot(SimulatedCombatState combat)
+         => combat.LastFreeSlot();
+ 
++    private static void ApplyDominionEntrancePower(SimulatedCombatState combat, Creature creature)
++    {
++        if (creature.Side != CombatSide.Enemy)
++            return;
++        switch (combat.Dominion)
++        {
++            case CeremonialBeastDominion:
++                combat.Apply<RitualPower>(creature, 1);
++                break;
++            case KaiserCrabDominion:
++                combat.Apply<PlatingPower>(creature, 7);
++                break;
++            case TestSubjectDominion:
++                combat.Apply<StrengthPower>(creature, 3);
++                break;
++            case VantomDominion:
++                combat.Apply<SlipperyPower>(creature, 1);
++                break;
++            case WaterfallGiantDominion when combat.GetAmount<MinionPower>(creature) <= 0 && combat.Encounter is { } encounter:
++                int amount = encounter.MonstersWithSlots.Count > 1 ? 3 :
++                    encounter.IsWeak ? 4 : encounter.RoomType == RoomType.Elite ? 7 : 5;
++                combat.Apply<ExplosivePower>(creature, amount);
++                break;
++        }
++    }
++
+     private static void ApplyNativeEntrancePowers(SimulatedCombatState combat, Creature creature)
+     {
+         switch (creature.Monster)
 diff --git a/src/CoopBots.Kernel/Vendor/Prediction/PotionOnUseSupport.cs b/src/CoopBots.Kernel/Vendor/Prediction/PotionOnUseSupport.cs
 index ab2429de11529e2d830bd456a4b61973926b52b4..c1210c398e9504052c371a6f93a200a05429c5bb 100644
 --- a/src/CoopBots.Kernel/Vendor/Prediction/PotionOnUseSupport.cs
@@ -3558,8 +3668,40 @@ index d62fb1a43f075c7d8fdad7b8c4ddd666b284f8a2..c2b002f595fece9b72954ea82efeecce
          (typeof(GuardedPower), "Applier"),
          (typeof(InterceptPower), "Covering"),
          (typeof(VitalSparkPower), "AfflictionTitle"),
+diff --git a/src/CoopBots.Kernel/Vendor/Prediction/TurnStartChoiceSupport.cs b/src/CoopBots.Kernel/Vendor/Prediction/TurnStartChoiceSupport.cs
+index 0889d321ceedb5e0439f72d9cda4877f124058f8..c95638ab87dd87f250a2c26c5c8bd8321cc083e4 100644
+--- a/src/CoopBots.Kernel/Vendor/Prediction/TurnStartChoiceSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/TurnStartChoiceSupport.cs
+@@ -3,6 +3,8 @@ using MegaCrit.Sts2.Core.Entities.Players;
+ using MegaCrit.Sts2.Core.Factories;
+ using MegaCrit.Sts2.Core.Logging;
+ using MegaCrit.Sts2.Core.Models;
++using MegaCrit.Sts2.Core.Models.Cards;
++using MegaCrit.Sts2.Core.Models.Powers;
+ using CoopBots.Kernel.Vendor.Engine.Common;
+ using CoopBots.Kernel.Vendor.Engine.InCombat.Extensions;
+ using CoopBots.Kernel.Vendor.Engine.InCombat.Simulation;
+@@ -335,11 +337,17 @@ internal static partial class TurnStartChoiceSupport
+             }
+             return false;
+         }
+-        IReadOnlyList<PredictedCard> selected = request.Effect is PlanChoiceEffect.GenerateToHand or PlanChoiceEffect.DiscardAndDraw
++        IReadOnlyList<PredictedCard> selected = request.Effect is PlanChoiceEffect.GenerateToHand or PlanChoiceEffect.DiscardAndDraw or PlanChoiceEffect.ApplyKnowledgeCurse
+             ? ResolveTokens(choice!, spec.Options, spec.MinCount, spec.MaxCount)
+             : CardChoiceSupport.ResolveStandaloneChoice(simulator, choice!, spec.Options, request.Count, request.SourcePile);
+         switch (request.Effect)
+         {
++            case PlanChoiceEffect.ApplyKnowledgeCurse when request.SourceId == "KNOWLEDGE_DEMON_DOMINION":
++                if (selected.Single().Preview is Sloth) combat.Apply<SlothPower>(player.Creature, 3, player.Creature);
++                else if (selected.Single().Preview is Amnesia) combat.Apply<AmnesiaPower>(player.Creature, 1, player.Creature);
++                else throw new InvalidOperationException("Unexpected Dominion choice");
++                PowerLifecycleSupport.ResolvePowerAmountChanges(simulator, combat);
++                break;
+             case PlanChoiceEffect.GenerateToHand:
+                 simulator.AddGeneratedCardsToCombat(selected, PileType.Hand, player,
+                     CardPilePosition.Bottom, CardGenerationResultKind.Random);
 diff --git a/src/CoopBots.Kernel/Vendor/Prediction/TurnStartPowerSupport.cs b/src/CoopBots.Kernel/Vendor/Prediction/TurnStartPowerSupport.cs
-index 69c5e87a41eabcd86a6aefde1680c3d620962d64..cbb156fe40d0ac76e8474fc53cea18063c4c24a4 100644
+index 69c5e87a41eabcd86a6aefde1680c3d620962d64..0724adc9b002219c1a2b2c3536b410f7cab91020 100644
 --- a/src/CoopBots.Kernel/Vendor/Prediction/TurnStartPowerSupport.cs
 +++ b/src/CoopBots.Kernel/Vendor/Prediction/TurnStartPowerSupport.cs
 @@ -1,3 +1,4 @@
@@ -3598,10 +3740,22 @@ index 69c5e87a41eabcd86a6aefde1680c3d620962d64..cbb156fe40d0ac76e8474fc53cea1806
                  case HardenedShellPower shell:
                      simulator.StateStore
                          .Get(shell, () => new HardenedShellPredictionState(shell))
-@@ -140,6 +148,32 @@ internal static partial class TurnStartPowerSupport
+@@ -140,6 +148,44 @@ internal static partial class TurnStartPowerSupport
              if (power.Amount <= 0 || !ReferenceEquals(power.Owner.Player, player))
                  continue;
  
++            if (power is AeonglassDominionPower)
++            {
++                simulator.CreateAndAddGeneratedCardsToCombat<Wither>(
++                    player, PileType.Draw, 1, null, CardPilePosition.Top);
++                if (simulator.HasPendingChoice)
++                {
++                    simulator.AppendExecutionContinuation(new BeforeHandDrawPowerFrame(player, powers, powerIndex + 1, ForegoneStage.Start));
++                    return true;
++                }
++                continue;
++            }
++
 +            if (power is EnnuiPower)
 +            {
 +                simulator.CreateAndAddGeneratedCardsToCombat<Sadness>(player, PileType.Hand, power.DynamicVars.Cards.IntValue, player);
@@ -3631,10 +3785,22 @@ index 69c5e87a41eabcd86a6aefde1680c3d620962d64..cbb156fe40d0ac76e8474fc53cea1806
              if (power is NightmarePower or InfiniteBladesPower or SentryModePower)
              {
                  if (combat.GenerateTurnStartPowerCards(simulator, player, power))
-@@ -275,6 +309,21 @@ internal static partial class TurnStartPowerSupport
+@@ -275,6 +321,33 @@ internal static partial class TurnStartPowerSupport
  
              switch (power)
              {
++                case AmnesiaPower:
++                    simulator.LoseEnergy(player, 1);
++                    break;
++                case YouAreMinePower when combat.GetPlayerTurnNumber(player) >= 2:
++                    combat.Apply<WeakPower>(owner, power.Amount);
++                    PowerLifecycleSupport.ResolvePowerAmountChanges(simulator, combat);
++                    combat.Apply<VulnerablePower>(owner, power.Amount);
++                    PowerLifecycleSupport.ResolvePowerAmountChanges(simulator, combat);
++                    combat.Apply<FrailPower>(owner, power.Amount);
++                    PowerLifecycleSupport.ResolvePowerAmountChanges(simulator, combat);
++                    combat.SetPowerAmount(power, 0);
++                    break;
 +                case EcstasyPower:
 +                    var sadness = simulator.State.GetPlayerCombatState(player).Hand.Cards
 +                        .Where(candidate => candidate.Preview is Sadness).ToList();
@@ -3653,7 +3819,7 @@ index 69c5e87a41eabcd86a6aefde1680c3d620962d64..cbb156fe40d0ac76e8474fc53cea1806
                  case EntropyPower:
                      if (!TurnStartChoiceSupport.Resolve(
                              simulator,
-@@ -405,6 +454,28 @@ internal static partial class TurnStartPowerSupport
+@@ -405,6 +478,30 @@ internal static partial class TurnStartPowerSupport
          CombatSide side,
          IReadOnlyList<Creature> participants)
      {
@@ -3666,6 +3832,8 @@ index 69c5e87a41eabcd86a6aefde1680c3d620962d64..cbb156fe40d0ac76e8474fc53cea1806
 +                combat.Apply<StretchPower>(power.Owner, power.Amount, power.Owner);
 +            else if (power is ConductorsBatonPower)
 +                combat.SetPowerAmount(power, 0);
++            else if (side == CombatSide.Player && power is InsatiableDominionPower && power.Owner.Player is { } owner)
++                combat.SetPowerDynamicVar(simulator, power, "Damage", 2 + combat.GetPlayerTurnNumber(owner));
 +            if (simulator.HasPendingChoice) return false;
 +        }
 +        foreach (var player in combat.Players)
@@ -3875,7 +4043,7 @@ index cc35b26efea9347ba853f8fb78ad7a63c00fd0ea..2202ba25af0b068749ba499dcce0b7e3
                  CardPileOnPlaySupport.GenerateShivs(
                      simulator,
 diff --git a/src/CoopBots.Kernel/Vendor/Search/CardChoiceSupport.cs b/src/CoopBots.Kernel/Vendor/Search/CardChoiceSupport.cs
-index 119a719dcab33d9a5a14c42434a06e9b47ab36d4..f31a404a72b263d85bef0b133b66199626ea96d8 100644
+index 1788552e7f2a1ca8d5b0b0494ce694b1446d8d1d..382e8c88cd3b2420df833653422541e94651914f 100644
 --- a/src/CoopBots.Kernel/Vendor/Search/CardChoiceSupport.cs
 +++ b/src/CoopBots.Kernel/Vendor/Search/CardChoiceSupport.cs
 @@ -94,12 +94,17 @@ internal static partial class CardChoiceSupport
@@ -3982,7 +4150,7 @@ index fc2370f942b598e6d0f708eca0171ff876b2c825..0a35e0fc7884115ac8c9f8a45ee763a8
              _cardsPlayedThisTurn = _cardsPlayedThisTurn?.Fork(),
              _manualCardsPlayedThisTurn = _manualCardsPlayedThisTurn?.Fork(),
 +            _rootSadnessCounts = _rootSadnessCounts,
-+            _showOffSources = _showOffSources?.ToDictionary(pair => pair.Key, pair => context.RequireRemap(pair.Value)),
++            _showOffSources = _showOffSources?.ToDictionary(pair => pair.Key, pair => ForkCard(pair.Value, context)),
 +            _melodies = _melodies?.ToDictionary(pair => pair.Key, pair => pair.Value.Fork(context)),
              _fetchCardsPlayedThisTurn = _fetchCardsPlayedThisTurn?.Fork(),
              _simulatedPlayerGold = _simulatedPlayerGold?.Fork(),
@@ -4312,8 +4480,23 @@ index 0000000000000000000000000000000000000000..b272156f5e3712828e231f8bfcd22b24
 +        }
 +    }
 +}
+diff --git a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.TurnExecutionContinuation.cs b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.TurnExecutionContinuation.cs
+index 99b5707fe4c35f8c4b8e5c2475072761d218ee21..3b197b5a209b163e9d2c871861a1d5df061ebc66 100644
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.TurnExecutionContinuation.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.TurnExecutionContinuation.cs
+@@ -90,6 +90,10 @@ internal sealed partial class SimulatedCombatState
+                 _returnToHandNextTurn.Remove(card);
+             }
+         }
++        if (Dominion is MegaCrit.Sts2.Core.Models.Dread.Dominions.KnowledgeDemonDominion
++            && GetPlayerTurnNumber(player) <= 1 && simulator.State.GetCreature(player.Creature).IsAlive)
++            return !TurnStartChoiceSupport.ResolveCapturedChoice(simulator, this, player, choices,
++                KnowledgeDemonChoiceSupport.DominionRequest(player));
+         return false;
+     }
+ 
 diff --git a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
-index cbc3a0bebb7cd10db6c70f8a90d7f3822ddc910f..f622962a1a7833d99d59dcd8271dbc04d5a0e905 100644
+index cbc3a0bebb7cd10db6c70f8a90d7f3822ddc910f..92fb2f1e9307b886ff3ee6189984db92ce74255a 100644
 --- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
 +++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
 @@ -12,7 +12,6 @@ using MegaCrit.Sts2.Core.Models.Monsters;
@@ -4332,7 +4515,7 @@ index cbc3a0bebb7cd10db6c70f8a90d7f3822ddc910f..f622962a1a7833d99d59dcd8271dbc04
  using CoopBots.Kernel.Vendor.Engine.InCombat.Mirrors.Hooks.Card;
  using CoopBots.Kernel.Vendor.Engine.InCombat.Mirrors.Hooks.Damage;
  using CoopBots.Kernel.Vendor.Engine.InCombat.Mirrors.Hooks;
-@@ -44,10 +44,12 @@ internal sealed partial class SimulatedCombatState
+@@ -44,11 +44,14 @@ internal sealed partial class SimulatedCombatState
        ICombatPredictionRootMaterializable, IPredictionForkBoundary
  {
      private readonly IRunState _runState;
@@ -4343,9 +4526,11 @@ index cbc3a0bebb7cd10db6c70f8a90d7f3822ddc910f..f622962a1a7833d99d59dcd8271dbc04
      private readonly MultiplayerScalingModel? _multiplayerScalingModel;
 +    private readonly RunModel[] _runModels;
      private readonly EncounterModel? _encounter;
++    internal MegaCrit.Sts2.Core.Models.Dread.DominionModel? Dominion { get; }
      private readonly IReadOnlyList<string> _encounterSlots;
      private readonly RootCombatHistorySnapshot _rootHistory;
-@@ -65,6 +67,7 @@ internal sealed partial class SimulatedCombatState
+     private readonly IReadOnlySet<Creature> _rootCreatures;
+@@ -65,6 +68,7 @@ internal sealed partial class SimulatedCombatState
      private readonly IReadOnlySet<CardModel> _rootFloatingCards;
      private readonly IReadOnlySet<Creature> _rootDeadCreatures;
      private readonly SerializableRunRngSet _runRngSnapshot;
@@ -4353,7 +4538,7 @@ index cbc3a0bebb7cd10db6c70f8a90d7f3822ddc910f..f622962a1a7833d99d59dcd8271dbc04
      private readonly int _currentActIndex;
      private readonly RoomType? _currentRoomType;
      private readonly MapCoord? _currentMapCoord;
-@@ -167,10 +170,10 @@ internal sealed partial class SimulatedCombatState
+@@ -167,10 +171,10 @@ internal sealed partial class SimulatedCombatState
              BindingFlags.Instance | BindingFlags.Public)
          ?? throw new MissingMemberException(typeof(Creature).FullName, nameof(Creature.MonsterMaxHpBeforeModification));
      private static readonly FieldInfo MultiplayerScalingRunStateField =
@@ -4366,7 +4551,7 @@ index cbc3a0bebb7cd10db6c70f8a90d7f3822ddc910f..f622962a1a7833d99d59dcd8271dbc04
          ?? throw new MissingFieldException(typeof(MultiplayerScalingModel).FullName, "_combatState");
  
      private enum SteamEruptionPhase
-@@ -252,7 +255,9 @@ internal sealed partial class SimulatedCombatState
+@@ -252,7 +256,9 @@ internal sealed partial class SimulatedCombatState
          if (!NGame.IsMainThread())
              throw new InvalidOperationException("Live combat state can only be captured on the main thread.");
          _runState = inner.RunState;
@@ -4376,15 +4561,18 @@ index cbc3a0bebb7cd10db6c70f8a90d7f3822ddc910f..f622962a1a7833d99d59dcd8271dbc04
          _currentActIndex = inner.RunState.CurrentActIndex;
          _currentRoomType = inner.RunState.CurrentRoom?.RoomType;
          _currentMapCoord = inner.RunState.CurrentMapCoord;
-@@ -268,6 +273,7 @@ internal sealed partial class SimulatedCombatState
+@@ -266,8 +272,10 @@ internal sealed partial class SimulatedCombatState
+             _players,
+             _cardMultiplayerConstraint);
          _encounter = inner.Encounter;
++        Dominion = inner.Dominion;
          _encounterSlots = inner.Encounter?.Slots.ToArray() ?? [];
          _rootHistory = RootCombatHistorySnapshot.Capture();
 +        CaptureMelodies(inner);
          _brightestFlameMaxHpSpent = CaptureBrightestFlameMaxHpSpent(_rootHistory.CardPlaysStarted);
          _rootCreatures = inner.Creatures
              .Concat(inner.Players.Select(player => player.Osty).OfType<Creature>())
-@@ -276,19 +282,15 @@ internal sealed partial class SimulatedCombatState
+@@ -276,19 +284,15 @@ internal sealed partial class SimulatedCombatState
          Dictionary<AbstractModel, AbstractModel> rootModelClones = [];
          foreach (BadgeModel badge in inner.BadgeModels)
              rootModelClones.Add(badge, PredictionUtils.CloneModelForSimulation(badge));
@@ -4413,7 +4601,7 @@ index cbc3a0bebb7cd10db6c70f8a90d7f3822ddc910f..f622962a1a7833d99d59dcd8271dbc04
          ModifierModel[] modifiers = inner.Modifiers
              .Select(PredictionUtils.CloneModelForSimulation)
              .ToArray();
-@@ -331,6 +333,7 @@ internal sealed partial class SimulatedCombatState
+@@ -331,6 +335,7 @@ internal sealed partial class SimulatedCombatState
              .GroupBy(power => (power.Owner, power.GetType()))
              .Where(group => group.Skip(1).Any())
              .SelectMany(group => group)
@@ -4421,7 +4609,7 @@ index cbc3a0bebb7cd10db6c70f8a90d7f3822ddc910f..f622962a1a7833d99d59dcd8271dbc04
              .ToHashSet<PowerModel>(ReferenceEqualityComparer.Instance);
          _playerNames = inner.Players.ToDictionary(
              player => player,
-@@ -449,7 +452,9 @@ internal sealed partial class SimulatedCombatState
+@@ -449,7 +454,9 @@ internal sealed partial class SimulatedCombatState
          ForkableList<Creature> escapedCreatures)
      {
          _runState = source._runState;
@@ -4431,15 +4619,17 @@ index cbc3a0bebb7cd10db6c70f8a90d7f3822ddc910f..f622962a1a7833d99d59dcd8271dbc04
          _currentActIndex = source._currentActIndex;
          _currentRoomType = source._currentRoomType;
          _currentMapCoord = source._currentMapCoord;
-@@ -462,6 +467,7 @@ internal sealed partial class SimulatedCombatState
+@@ -462,7 +469,9 @@ internal sealed partial class SimulatedCombatState
          _players = source._players;
          _modifiers = source._modifiers;
          _multiplayerScalingModel = source._multiplayerScalingModel;
 +        _runModels = source._runModels;
          _encounter = source._encounter;
++        Dominion = source.Dominion;
          _encounterSlots = source._encounterSlots;
          _rootHistory = source._rootHistory;
-@@ -487,6 +493,7 @@ internal sealed partial class SimulatedCombatState
+         _rootCreatures = source._rootCreatures;
+@@ -487,6 +496,7 @@ internal sealed partial class SimulatedCombatState
      }
  
      public IRunState RunState => _runState;
@@ -4447,7 +4637,7 @@ index cbc3a0bebb7cd10db6c70f8a90d7f3822ddc910f..f622962a1a7833d99d59dcd8271dbc04
      internal int CurrentActIndex => _currentActIndex;
      internal RoomType? CurrentRoomType => _currentRoomType;
      internal MapCoord? CurrentMapCoord => _currentMapCoord;
-@@ -670,7 +677,8 @@ internal sealed partial class SimulatedCombatState
+@@ -670,7 +680,8 @@ internal sealed partial class SimulatedCombatState
          {
              return 0;
          }
@@ -4457,7 +4647,7 @@ index cbc3a0bebb7cd10db6c70f8a90d7f3822ddc910f..f622962a1a7833d99d59dcd8271dbc04
          bool firstApplication = instanced || GetAmount<T>(target) == 0;
          // Native PowerCmd.Apply scales only a newly acquired enemy power.
          // An existing instance goes through ModifyAmount with the unscaled offset.
-@@ -683,6 +691,8 @@ internal sealed partial class SimulatedCombatState
+@@ -683,6 +694,8 @@ internal sealed partial class SimulatedCombatState
              incoming.DynamicVars["Decrement"].BaseValue = Players.Count;
          if (firstApplication)
              beforeApplied?.Invoke(amount);
@@ -4466,7 +4656,19 @@ index cbc3a0bebb7cd10db6c70f8a90d7f3822ddc910f..f622962a1a7833d99d59dcd8271dbc04
          PowerModel simulated;
          if (instanced)
          {
-@@ -706,6 +716,13 @@ internal sealed partial class SimulatedCombatState
+@@ -697,15 +710,21 @@ internal sealed partial class SimulatedCombatState
+         }
+         int previousAmount = simulated._amount;
+         simulated._amount = Math.Clamp(simulated._amount + amount, -999_999_999, 999_999_999);
+-        // Native PowerCmd.Apply marks a newly applied player debuff, even
+-        // when that Power does not consume duration ticks (temporary stat wrappers).
+-        // Stacking never renews the marker; TickDuration's consumer set is unchanged.
++        // Beta grants the duration skip only when the enemy side is acting.
++        // Reapplying a debuff never renews the existing marker.
+         if (previousAmount == 0 && simulated._amount != 0 && target.Side == CombatSide.Player
+-            && simulated.Type == PowerType.Debuff)
++            && CurrentSide == CombatSide.Enemy && simulated.Type == PowerType.Debuff)
+             simulated.SkipNextDurationTick = true;
          UpdatePowerListenerOrder(simulated, previousAmount, simulated._amount);
          InvalidateHookListenersForAmountTransition(previousAmount, simulated._amount);
          int applied = simulated._amount - previousAmount;
@@ -4480,7 +4682,7 @@ index cbc3a0bebb7cd10db6c70f8a90d7f3822ddc910f..f622962a1a7833d99d59dcd8271dbc04
          RecordPowerAmountChange(simulated, applied, applier);
          RecordPossessedStatChange(simulated, applied, applier);
          if (simulated is DoomPower && applied > 0 && applier != null)
-@@ -909,6 +926,8 @@ internal sealed partial class SimulatedCombatState
+@@ -909,6 +928,8 @@ internal sealed partial class SimulatedCombatState
          simulator.StateStore.RemapModel(power, mutable);
      }
  
@@ -4489,7 +4691,7 @@ index cbc3a0bebb7cd10db6c70f8a90d7f3822ddc910f..f622962a1a7833d99d59dcd8271dbc04
      private PowerModel GetMutablePowerInstance(PowerModel power)
      {
          if (_addedPowerInstances?.Contains(power) == true)
-@@ -1290,6 +1309,7 @@ internal sealed partial class SimulatedCombatState
+@@ -1290,6 +1311,7 @@ internal sealed partial class SimulatedCombatState
      public void BeginSideTurn(Creature owner)
      {
          ResetCardLifecycleTurn(owner);
@@ -4497,7 +4699,7 @@ index cbc3a0bebb7cd10db6c70f8a90d7f3822ddc910f..f622962a1a7833d99d59dcd8271dbc04
          ResetTurnCounter(ref _attacksPlayedThisTurn, owner);
          ResetTurnCounter(ref _shivsPlayedThisTurn, owner);
          ResetTurnCounter(ref _blockCardsPlayedThisTurn, owner);
-@@ -1671,7 +1691,7 @@ internal sealed partial class SimulatedCombatState
+@@ -1671,7 +1693,7 @@ internal sealed partial class SimulatedCombatState
      }
  
      CombatPredictionRngSet ICombatPredictionRunSnapshot.CreatePredictionRngSet()
@@ -4506,7 +4708,7 @@ index cbc3a0bebb7cd10db6c70f8a90d7f3822ddc910f..f622962a1a7833d99d59dcd8271dbc04
  
      private MirroredHookListenerLayout? _mirroredHookLayout;
      private MirroredHookListenerLayout? _mirroredRunHookLayout;
-@@ -2094,6 +2114,9 @@ internal sealed partial class SimulatedCombatState
+@@ -2094,6 +2116,9 @@ internal sealed partial class SimulatedCombatState
          {
              PowerModel mutable = GetMutablePowerInstance(power);
              PowerPredictionStateSupport.CaptureRootState(simulator, mutable, power);
@@ -4516,7 +4718,7 @@ index cbc3a0bebb7cd10db6c70f8a90d7f3822ddc910f..f622962a1a7833d99d59dcd8271dbc04
              if (power is NightmarePower nightmare)
                  CaptureNightmareRootState((NightmarePower)mutable, nightmare);
              if (power is OrbitPower orbit)
-@@ -2300,6 +2323,16 @@ internal sealed partial class SimulatedCombatState
+@@ -2300,6 +2325,16 @@ internal sealed partial class SimulatedCombatState
              fingerprint.Add("onplay_configuration");
              fingerprint.Add(adaptedOnPlay.Stamp);
          }
@@ -4533,7 +4735,7 @@ index cbc3a0bebb7cd10db6c70f8a90d7f3822ddc910f..f622962a1a7833d99d59dcd8271dbc04
          fingerprint.Add('P');
          int powerCount = 0;
          IReadOnlyList<PowerModel> effectivePowers = EffectivePowers();
-@@ -2397,6 +2430,15 @@ internal sealed partial class SimulatedCombatState
+@@ -2397,6 +2432,15 @@ internal sealed partial class SimulatedCombatState
              item.Add(ritual._wasJustAppliedByEnemy);
          if (power is SurroundedPower surrounded)
              item.Add((int)PowerPredictionStateSupport.SurroundedFacing(simulator, surrounded));
@@ -4597,3 +4799,68 @@ index 6699ae3cbb5b2386c2e8fb2fe462844e2b7ec877..c066bb712c6bad9a02cdaef9ce6bf1f6
  
      internal static int ImmediateShivSupply(string id, int cards, int shivs) => id switch
      {
+diff --git a/src/CoopBots.Kernel/Vendor/Prediction/EnchantmentStateSupport.cs b/src/CoopBots.Kernel/Vendor/Prediction/EnchantmentStateSupport.cs
+index c1d47cb..142d014 100644
+--- a/src/CoopBots.Kernel/Vendor/Prediction/EnchantmentStateSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/EnchantmentStateSupport.cs
+@@ -1,4 +1,3 @@
+-using System.Reflection;
+ using System.Text;
+ using MegaCrit.Sts2.Core.Models;
+ using MegaCrit.Sts2.Core.Models.Enchantments;
+@@ -7,9 +6,7 @@ namespace CoopBots.Kernel.Vendor;
+ 
+ internal static class EnchantmentStateSupport
+ {
+-    private static readonly FieldInfo GlamUsedField = RequiredField(typeof(Glam), "_usedThisCombat");
+-    private static readonly FieldInfo MomentumExtraDamageField = RequiredField(typeof(Momentum), "_extraDamage");
+-
++    // In 0.114 Glam's used state is stored in Status, like Vigorous.
+     public static void Append(ref StateFingerprintBuilder key, EnchantmentModel? enchantment)
+     {
+         key.Add(enchantment?.Id.Entry);
+@@ -18,15 +15,8 @@ internal static class EnchantmentStateSupport
+ 
+         key.Add(enchantment.Amount);
+         key.Add((int)enchantment.Status);
+-        switch (enchantment)
+-        {
+-            case Glam glam:
+-                key.Add((bool)GlamUsedField.GetValue(glam)!);
+-                break;
+-            case Momentum momentum:
+-                key.Add((int)MomentumExtraDamageField.GetValue(momentum)!);
+-                break;
+-        }
++        if (enchantment is Momentum momentum)
++            key.Add(momentum._extraDamage);
+     }
+ 
+     public static void Append(StringBuilder text, EnchantmentModel? enchantment)
+@@ -40,15 +30,8 @@ internal static class EnchantmentStateSupport
+         text.Append(enchantment.Id.Entry)
+             .Append(':').Append(enchantment.Amount)
+             .Append(':').Append((int)enchantment.Status);
+-        switch (enchantment)
+-        {
+-            case Glam glam:
+-                text.Append(':').Append((bool)GlamUsedField.GetValue(glam)!);
+-                break;
+-            case Momentum momentum:
+-                text.Append(':').Append((int)MomentumExtraDamageField.GetValue(momentum)!);
+-                break;
+-        }
++        if (enchantment is Momentum momentum)
++            text.Append(':').Append(momentum._extraDamage);
+     }
+ 
+     public static string Describe(EnchantmentModel enchantment)
+@@ -57,8 +40,4 @@ internal static class EnchantmentStateSupport
+         Append(text, enchantment);
+         return text.ToString();
+     }
+-
+-    private static FieldInfo RequiredField(Type type, string name)
+-        => type.GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)
+-           ?? throw new MissingFieldException(type.FullName, name);
+ }

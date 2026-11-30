@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Text.RegularExpressions;
 
 using Godot;
 
@@ -37,7 +36,7 @@ internal sealed class CombatHud
     private readonly LossFlash openingFlash=new(),liveFlash=new();
     private bool? previousController;
 
-    private readonly Label[] openingNumbers=new Label[7],liveNumbers=new Label[7];
+    private readonly Label[] openingNumbers=new Label[6],liveNumbers=new Label[6];
     private readonly HBoxContainer allocation=new(),resources=new();
     private readonly HSlider openingShare=new(){Name="HudOpeningShare",MinValue=0,MaxValue=100,Step=1};
     private readonly Label opacityValue=Caption("",Dim,true);
@@ -60,7 +59,6 @@ internal sealed class CombatHud
     private readonly Panel pop=new(){Name="HudDetails",ClipContents=true};
     private readonly Dictionary<Label,List<Label>> seatCells=new();
     private readonly Dictionary<Label,Label> proofSlots=new();
-    private readonly Label connectionStatus=Caption("",Dim,small:true);
     private readonly HSeparator beforeActions=ActionDivider(),afterActions=ActionDivider();
     private static HSeparator ActionDivider()
     {
@@ -111,12 +109,16 @@ internal sealed class CombatHud
     private HudPlan? lastDetail;
     private HudGraph? lastDetailGraph;
     private HudExecuted? lastDetailExecuted;
-    private bool detailInitialized,lastDetailLive;
+    private (uint Action,long Revision)? lastDetailInput;
+    private string? lastDetailBoard;
+    private int lastDetailCombatRound;
+    private bool detailInitialized,lastDetailLive,lastDetailChoosing;
     private HudFrame? last;
     private HudBest? stableLiveNumbers,displayedLiveNumbers;
     internal void ResetLiveDisplay()
     {
         displayedLiveNumbers=stableLiveNumbers=null;last=null;lastDetail=null;lastDetailGraph=null;lastDetailExecuted=null;detailInitialized=false;
+        lastDetailInput=null;lastDetailBoard=null;lastDetailCombatRound=0;lastDetailChoosing=false;
         route.Reset();graph.Clear();outcome.Set(null);graphPreferenceKnown=false;
         chartsOpen=false;outcome.Button.SetPressedNoSignal(false);progress.HideTip();progress.Set(null,null);RequestHistory(false);
     }
@@ -245,7 +247,7 @@ internal sealed class CombatHud
         hideResults=Btn("HudHide",Ui.Text("ui.019"),hide,actionRow,HudIcons.EyeClosed);
         col.AddChild(roster);
         col.AddChild(route.Overview.Panel);
-        col.AddChild(connectionStatus);col.AddChild(warnings.Panel);
+        col.AddChild(warnings.Panel);
         col.AddChild(beforeActions);col.AddChild(route.Scroll);col.AddChild(graph.Panel);col.AddChild(progress.Panel);
         col.AddChild(afterActions);col.AddChild(actionRow);
         settings=Btn("HudOptions",Ui.Text("ui.025"),()=>options=!options,actionRow,HudIcons.Settings);settings.ToggleMode=true;
@@ -305,6 +307,18 @@ internal sealed class CombatHud
         foreach(var row in new[]{allocation,resources,cpuGroup,opacityGroup})
             row.AddThemeConstantOverride("separation",4);
         opacityGroup.AddChild(opacitySlider);StyleSlider(opacitySlider);
+
+        const string repository="https://github.com/SiyeW/sts2-coop-solver";
+        var credits=new HBoxContainer{Name="HudSettingsCredits"};
+        credits.AddThemeConstantOverride("separation",10);
+        var author=Caption(Ui.Text("settings.author",Ui.Language is "zhs" or "zht" or "jpn"?"司月":"4Y5"),Dim,small:true);
+        author.Name="HudSettingsAuthor";
+        credits.AddChild(SettingsLink("HudSettingsGitHub",Ui.Text("settings.project_github"),repository));
+        credits.AddChild(SettingsLink("HudSettingsBugReport",Ui.Text("settings.bug_report"),repository+"/issues"));
+        credits.AddSpacer(false);
+        credits.AddChild(author);
+        optionsList.AddChild(credits);
+
         tip.AddThemeStyleboxOverride("panel",HudSurface.Box("#101c23ff","#839a9c88",7,3));
         tip.AddChild(tipText);root.AddChild(tip);
         opacitySlider.SetValueNoSignal(Math.Round(opacity*100));
@@ -313,6 +327,28 @@ internal sealed class CombatHud
         opacitySlider.ValueChanged+=value=>{
             opacity=(float)value/100;ApplyOpacity();if(!adjustingSlider)Save(tone:true);
         };
+    }
+    private static Button SettingsLink(string name,string text,string uri)
+    {
+        var link=new Button
+        {
+            Name=name,Text=Ui.Punctuation(text),Icon=HudIcons.External,IconAlignment=HorizontalAlignment.Right,
+            Flat=true,MouseDefaultCursorShape=Control.CursorShape.PointingHand,
+            SizeFlagsVertical=Control.SizeFlags.ShrinkCenter,
+        };
+        link.AddThemeFontOverride("font",HudTypography.Face());
+        link.AddThemeFontSizeOverride("font_size",HudTypography.Detail);
+        link.AddThemeConstantOverride("h_separation",4);
+        var surface=new StyleBoxEmpty();
+        foreach(string state in new[]{"normal","hover","pressed","hover_pressed"})
+            link.AddThemeStyleboxOverride(state,surface);
+        foreach(string state in new[]{"hover","pressed","hover_pressed","focus"})
+            link.AddThemeColorOverride("font_"+state+"_color",Dim);
+        foreach(string state in new[]{"normal","hover","pressed","hover_pressed","focus"})
+            link.AddThemeColorOverride("icon_"+state+"_color",Dim);
+        link.AddThemeColorOverride("font_color",Dim);
+        link.Pressed+=()=>OS.ShellOpen(uri);
+        return link;
     }
     private static void AlignFooter(HBoxContainer row)
     {
@@ -341,21 +377,11 @@ internal sealed class CombatHud
         };
         label.AddThemeFontOverride("normal_font",bodyFace);
         label.AddThemeFontSizeOverride("normal_font_size",HudTypography.Detail);
-        label.AddThemeColorOverride("default_color",TextColor);
+        label.AddThemeColorOverride("default_color",Dim);
         label.AddThemeColorOverride("font_shadow_color",new Color("#100e0bc4"));
         label.AddThemeConstantOverride("shadow_offset_x",2);
         label.AddThemeConstantOverride("shadow_offset_y",1);
         return label;
-    }
-    private static void SetAllocationCaption(RichTextLabel label,string text)
-    {
-        var percentage=Regex.Match(text,@"%\s*[0-9]+|[0-9]+\s*%");
-        label.Clear();
-        label.AddText(text[..percentage.Index]);
-        label.PushColor(Dim);
-        label.AddText(percentage.Value);
-        label.Pop();
-        label.AddText(text[(percentage.Index+percentage.Length)..]);
     }
     private static void StyleSlider(HSlider slider)
     {
@@ -510,19 +536,12 @@ internal sealed class CombatHud
                     marker=Caption("",Dim,small:true);
                     marker.Name="LossProof";marker.MouseFilter=Control.MouseFilterEnum.Pass;
                     marker.Hide();strip.AddChild(marker);proofSlots.Add(numbers[0],marker);
-                }
-                if(i<6)
-                {
-                    caption=Caption(i==4?Ui.Text("ui.034"):Ui.Text("ui.035"),Dim,small:true);
+                    caption=Caption(Ui.Text("ui.034"),Dim,small:true);
                     strip.AddChild(caption);
                 }
                 strip.AddChild(label);
-                if(i==6)
-                {
-                    label.HorizontalAlignment=HorizontalAlignment.Right;
-                    strip.AddChild(Caption(Ui.Text("ui.036"),Dim,small:true));
-                }
-                metricHints[strip]=(i==4?Ui.Text("ui.037"):i==5?Ui.Text("ui.038"):Ui.Text("ui.039"),i==4?caption:null,marker);
+                if(i==5)strip.AddChild(Caption(Ui.Text("ui.036"),Dim,small:true));
+                metricHints[strip]=(Ui.Text(i==4?"ui.037":"ui.039"),caption,marker);
             }
             else if(i==1)
             {
@@ -555,8 +574,7 @@ internal sealed class CombatHud
         marker.Text=proven?"✓":percent is >0 and <=99?$"≈{percent}%":percent==0?"":checkedText;
         marker.AddThemeColorOverride("font_color",proven?new Color("#a6edbd"):Dim);
         row[4].Text=best==null?Ui.Missing:Advisor.Compact(best.Visits);
-        row[5].Text=string.IsNullOrEmpty(best?.Discovered)?Ui.Missing:best.Discovered;
-        row[6].Text=Advisor.Compact(best?.Rate??0);
+        row[5].Text=Advisor.Compact(best?.Rate??0);
         for(int i=1;i<4;i++)
             ((Control)(i==1?row[i].GetParent().GetParent():row[i].GetParent())).Visible=!hidden;
         var button=row==openingNumbers?openingPots:livePots;
@@ -719,7 +737,7 @@ internal sealed class CombatHud
         openingRow.CustomMinimumSize=liveRow.CustomMinimumSize=new(0,height);
         bar.ResetSize();
     }
-    internal void TrackHover(Vector2 mouse,bool hidden,bool choosing=false)
+    internal void TrackHover(Vector2 mouse,bool choosing=false)
     {
         var strip=bar.GetRect();var details=pop.GetRect();
         bool over=strip.HasPoint(mouse);
@@ -728,9 +746,9 @@ internal sealed class CombatHud
         bool expand=nativeWindow!=null || !dragging && (pinned || adjustingSlider || choosing || !ignoreHover && within);
         pop.Visible=expand;
         bool resized=false;
-        for(int i=4;i<7;i++)
+        for(int i=4;i<openingNumbers.Length;i++)
         {
-            bool visible=expand && (i!=5 || !hidden);
+            bool visible=expand;
             var opening=openingRow.GetChild<Control>(i);
             var live=liveRow.GetChild<Control>(i);
             if(opening.Visible==visible && live.Visible==visible)continue;
@@ -749,7 +767,7 @@ internal sealed class CombatHud
         HideOverlay();previousController=null;ResetLiveDisplay();
     }
     internal void Update(HudFrame f,ulong me,bool host,bool canStart,int combatRound,bool guest=false,bool? broadcasting=null,
-        IReadOnlyDictionary<uint,string>? enemyNames=null)
+        IReadOnlyDictionary<uint,string>? enemyNames=null,(uint Action,long Revision)? inputRevision=null)
     {
         root.Show();localId=me;
         if(opacity!=HudSurface.Opacity){opacity=HudSurface.Opacity;opacitySlider.SetValueNoSignal(Math.Round(opacity*100));ApplyOpacity();}
@@ -766,7 +784,16 @@ internal sealed class CombatHud
             menus.SetReadOnly(openingPots,!host);menus.SetReadOnly(livePots,!host);
             previousController=host;ResetLiveDisplay();
         }
-        if(f.Hidden && last?.Hidden!=true){route.CloseOverview();lastDetail=null;detailInitialized=false;route.Reset();outcome.Set(null);chartsOpen=false;outcome.Button.SetPressedNoSignal(false);}
+        var menu=!f.Live || f.Hidden || f.PotionMenu?.Round!=combatRound?null:f.PotionMenu;
+        bool nativeChoosing=f.Live && !f.Hidden && NativeAutoMenu.SelectionVisible();
+        if(nativeChoosing && menu!=null)menu=menu.VerifyLocalMenu(me);
+        bool noChoiceHint=nativeChoosing && menu?.HasHint(me)!=true;
+        if(noChoiceHint)
+        {
+            menu=null;
+            f=f with {Plan=null,Realtime=f.Realtime?.WithoutRoute(),Graphs=null,RouteDiverged=false};
+        }
+        if(f.Hidden && last?.Hidden!=true){route.CloseOverview();lastDetail=null;lastDetailGraph=null;detailInitialized=false;route.Reset();outcome.Set(null);chartsOpen=false;outcome.Button.SetPressedNoSignal(false);}
         if(last!=f || combatRound!=currentCombatRound)
         {
             currentCombatRound=combatRound;
@@ -778,25 +805,39 @@ internal sealed class CombatHud
         openingFlash.Update(f.Opening?.LossRevision??0,!f.Hidden && openingRow.Visible && f.Opening!=null,now);
         liveFlash.Update(f.Realtime?.LossRevision??0,!f.Hidden && liveRow.Visible && f.Realtime!=null,now,
             f.Realtime?.LossIncreased==true);
-        var menu=f.Hidden || f.PotionMenu?.Round!=combatRound?null:f.PotionMenu;
-        bool choosing=menu?.HasHint(me)==true;
-        TrackHover(mouse,f.Hidden,choosing);
+        bool choosing=nativeChoosing || menu?.HasHint(me)==true;
+        if(choosing)route.FollowCurrentRound();
+        TrackHover(mouse,choosing);
         indicator.Modulate=(nativeWindow?.AlwaysOnTop??pinned)?Accent:new Color(.69f,.75f,.77f,.75f);
         if(!pop.Visible)menus.Close();
         if(!pop.Visible){tip.Hide();progress.HideTip();RequestHistory(false);graph.HideExpansion();SuspendGraphRequest();canvas.Update(root,menus);return;}
         bool departed=f.Live && !f.Hidden && f.RouteDiverged;
         bool hostUnavailable=f.State is "主机已关闭广播" or "等待房主共享";
+        bool sameInput=!f.Live || (inputRevision.HasValue && inputRevision==lastDetailInput && f.LiveBoard==lastDetailBoard);
+        bool keepPreviousPlan=!choosing && !lastDetailChoosing && !f.Hidden && !hostUnavailable &&
+            lastDetailLive==f.Live && lastDetailCombatRound==combatRound && sameInput;
+        bool keepPendingPayload=keepPreviousPlan && f.LiveHold==LiveRouteHold.WaitingForPayload &&
+            lastDetailGraph!=null && (!f.Live || f.LiveBoard!=null);
         // Older hosts omit their plan during native action settlement.
-        bool keepLegacy=f.Live && !departed && !f.Hidden && !hostUnavailable && f.Plan==null &&
+        bool keepLegacy=!nativeChoosing && f.LiveHold==LiveRouteHold.None && f.Live && !departed && !f.Hidden && !hostUnavailable && f.Plan==null &&
             (f.Realtime?.Checking==true || f.State.StartsWith("等待实战结算",StringComparison.Ordinal));
-        var p=departed?null:f.Plan??(keepLegacy && lastDetailLive?lastDetail:null);
+        var p=departed?null:f.Plan??(keepPendingPayload || keepLegacy && lastDetailLive?lastDetail:null);
         if(departed && lastDetail!=null)
         {
             route.CloseOverview();graph.Clear();
         }
         bool showCharts=chartsOpen && !f.Hidden && !choosing;
         head.CustomMinimumSize=new(0,showCharts?chartHeaderHeight:0);
-        string? status=departed?Ui.Text("ui.058"):null;
+        string? status=f.State=="主机已关闭广播"?Ui.Text("extra.host_disabled"):
+            hostUnavailable || f.Live && (f.LiveHold is LiveRouteHold.WaitingForHost or LiveRouteHold.WaitingForPayload)
+                ?nativeChoosing?Ui.Text("status.020"):null:
+            noChoiceHint?f.ChoiceStatus switch {
+                ChoiceAdvice.Unknown=>Ui.Text("status.049"),
+                ChoiceAdvice.NoRecommendation=>Ui.Text("notice.choice_no_route"),
+                _=>null
+            }:
+            f.Live && f.LiveHold==LiveRouteHold.Unverified && f.Warnings is not {Length:>0} && f.SearchError==null?Ui.Text("status.044"):
+            departed?Ui.Text("ui.058"):null;
         RequestHistory(showCharts);
         progress.Panel.Visible=showCharts;
         progress.Set(showCharts?f.History:null,p?.Party);
@@ -809,10 +850,13 @@ internal sealed class CombatHud
         }
         var report=wantedGraph.HasValue?f.Graphs?.FirstOrDefault(entry=>entry.Round==graphRound):null;
         bool building=report?.Updating==true && f.Plan!=null;
-        bool graphPending=wantedGraph.HasValue && f.Graphs!=null && report==null;
+        bool graphPending=wantedGraph.HasValue && report==null;
         var certified=report?.Graph is {Conservative:false} proof?proof:null;
         bool waitForGraph=building || graphPending;
-        if(certified==null && waitForGraph && lastDetail!=null && lastDetailLive==f.Live && lastDetailGraph?.Round==graphRound)
+        bool keepUntilGraphReady=keepPreviousPlan && (!f.Live || !f.LiveSettling && f.LiveHold==LiveRouteHold.None);
+        if(certified==null && waitForGraph && p!=null && lastDetail!=null &&
+            (ReferenceEquals(p,lastDetail) || keepUntilGraphReady) &&
+            lastDetailLive==f.Live && lastDetailGraph?.Round==graphRound)
         {
             // Keep the plan and its verified graph together while replacing this round.
             p=lastDetail;
@@ -828,6 +872,11 @@ internal sealed class CombatHud
         if(!ReferenceEquals(p,lastDetail) || !detailInitialized || lastDetailLive!=f.Live)
         {
             detailInitialized=true;lastDetail=p;lastDetailLive=f.Live;
+        }
+        if(ReferenceEquals(p,f.Plan))
+        {
+            lastDetailInput=inputRevision;lastDetailBoard=f.LiveBoard;
+            lastDetailCombatRound=combatRound;lastDetailChoosing=choosing;
         }
         bool orderedOnly=certified==null && report?.OriginalOrderVerified==true;
         route.ShowOriginalOrder(orderedOnly);
@@ -868,8 +917,6 @@ internal sealed class CombatHud
         solve.Icon=f.Running?HudIcons.Pause:HudIcons.Start;
         solve.Disabled=!canStart && !f.Running;
         sourceButton.Visible=guest;broadcastButton.Visible=broadcasting.HasValue;broadcastEnabled=broadcasting==true;
-        connectionStatus.Text=f.State=="主机已关闭广播"?Ui.Text("ui.062"):"";
-        connectionStatus.Visible=connectionStatus.Text.Length>0;
         settingsPanel.Visible=options;settings.SetPressedNoSignal(options);
         allocation.Visible=resources.Visible=host;
         windowButton.Visible=nativeWindow==null;
@@ -879,8 +926,8 @@ internal sealed class CombatHud
         if(displayedOpeningShare!=opening)
         {
             displayedOpeningShare=opening;
-            SetAllocationCaption(openingCaption,Ui.Text("ui.064",opening));
-            SetAllocationCaption(liveCaption,Ui.Text("ui.065",100-opening));
+            openingCaption.Text=Ui.Text("ui.064",opening);
+            liveCaption.Text=Ui.Text("ui.065",100-opening);
         }
         cpuValue.Text=$"{SearchCapacity.Limit}/{SearchCapacity.Available}";
         less.Disabled=SearchCapacity.Limit<=1;more.Disabled=SearchCapacity.Limit>=SearchCapacity.Available;

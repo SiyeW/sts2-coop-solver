@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using System.Threading.Tasks;
 using CoopBots.Kernel;
 using Godot;
@@ -9,6 +10,7 @@ using MegaCrit.Sts2.Core.CardSelection;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Nodes.Cards;
 using MegaCrit.Sts2.Core.Nodes.Cards.Holders;
 using MegaCrit.Sts2.Core.Nodes.Combat;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
@@ -22,16 +24,48 @@ namespace CoopSolver;
 internal sealed class NativeAutoMenu(Node screen,object identity)
 {
     internal readonly object Identity=identity;
+    internal sealed class SelectionChangedException() : InvalidOperationException("选牌与路线不符");
+    private static readonly FieldInfo HandCompletion=AccessTools.DeclaredField(typeof(NPlayerHand),"_selectionCompletionSource");
+    private static readonly FieldInfo HandPrefs=AccessTools.DeclaredField(typeof(NPlayerHand),"_prefs");
+    private static readonly FieldInfo HandFilter=AccessTools.DeclaredField(typeof(NPlayerHand),"_currentSelectionFilter");
+    private static readonly FieldInfo HandSelected=AccessTools.DeclaredField(typeof(NPlayerHand),"_selectedCards");
+    private static readonly FieldInfo HandConfirm=AccessTools.DeclaredField(typeof(NPlayerHand),"_selectModeConfirmButton");
+    private static readonly FieldInfo Pile=AccessTools.DeclaredField(typeof(NCombatPileCardSelectScreen),"_pile");
+    private static readonly FieldInfo PilePrefs=AccessTools.DeclaredField(typeof(NCombatPileCardSelectScreen),"_prefs");
+    private static readonly FieldInfo PileFilter=AccessTools.DeclaredField(typeof(NCombatPileCardSelectScreen),"_filter");
+    private static readonly FieldInfo PileSelected=AccessTools.DeclaredField(typeof(NCombatPileCardSelectScreen),"_selectedCards");
+    private static readonly FieldInfo PileConfirm=AccessTools.DeclaredField(typeof(NCombatPileCardSelectScreen),"_confirmButton");
+    private static readonly FieldInfo SimplePrefs=AccessTools.DeclaredField(typeof(NSimpleCardSelectScreen),"_prefs");
+    private static readonly FieldInfo SimpleSelected=AccessTools.DeclaredField(typeof(NSimpleCardSelectScreen),"_selectedCards");
+    private static readonly FieldInfo SimpleConfirm=AccessTools.DeclaredField(typeof(NSimpleCardSelectScreen),"_confirmButton");
+    private static readonly FieldInfo Grid=AccessTools.DeclaredField(typeof(NCardGridSelectionScreen),"_grid");
+    private static readonly FieldInfo GridOptions=AccessTools.DeclaredField(typeof(NCardGridSelectionScreen),"_cards");
+    private static readonly FieldInfo GridDisplayed=AccessTools.DeclaredField(typeof(NCardGrid),"_cards");
+    private static readonly FieldInfo SingleOptions=AccessTools.DeclaredField(typeof(NChooseACardSelectionScreen),"_cards");
+    private static readonly FieldInfo SingleCanSkip=AccessTools.DeclaredField(typeof(NChooseACardSelectionScreen),"_canSkip");
+    private static readonly FieldInfo SingleCompletion=AccessTools.DeclaredField(typeof(NChooseACardSelectionScreen),"_completionSource");
+    private static readonly FieldInfo SingleSkip=AccessTools.DeclaredField(typeof(NChooseACardSelectionScreen),"_skipButton");
+    private static readonly MethodInfo SkipSingle=AccessTools.DeclaredMethod(typeof(NChooseACardSelectionScreen),"OnSkipButtonReleased");
+    private static readonly MethodInfo PickSingle=AccessTools.DeclaredMethod(typeof(NChooseACardSelectionScreen),"SelectHolder");
+    private static readonly MethodInfo PickHand=AccessTools.DeclaredMethod(typeof(NPlayerHand),"OnHolderPressed");
+    private static readonly MethodInfo ConfirmHand=AccessTools.DeclaredMethod(typeof(NPlayerHand),"OnSelectModeConfirmButtonPressed");
+    private static readonly MethodInfo PickGrid=AccessTools.DeclaredMethod(typeof(NCardGridSelectionScreen),"OnCardClicked");
+    private static readonly MethodInfo ConfirmPile=AccessTools.DeclaredMethod(typeof(NCombatPileCardSelectScreen),"CompleteSelection");
+    private static readonly MethodInfo ConfirmSimple=AccessTools.DeclaredMethod(typeof(NSimpleCardSelectScreen),"CompleteSelection");
     private CardModel[] picks=Array.Empty<CardModel>();
     private int sent;
     private bool confirmed;
+    internal static bool SelectionVisible()=>
+        NOverlayStack.Instance?.Peek() is NChooseACardSelectionScreen or NChooseABundleSelectionScreen or NCardGridSelectionScreen ||
+        NPlayerHand.Instance?.IsInCardSelection==true;
+
     internal static NativeAutoMenu? Current()
     {
         if(NOverlayStack.Instance?.Peek() is Node overlay)
             return overlay is NChooseACardSelectionScreen or NCombatPileCardSelectScreen or NSimpleCardSelectScreen
                 ?new(overlay,overlay):null;
         if(NPlayerHand.Instance is {IsInCardSelection:true} hand &&
-            Traverse.Create(hand).Field("_selectionCompletionSource").GetValue() is {} prompt)return new(hand,prompt);
+            HandCompletion.GetValue(hand) is {} prompt)return new(hand,prompt);
         return null;
     }
 
@@ -39,9 +73,9 @@ internal sealed class NativeAutoMenu(Node screen,object identity)
     {
         if(choice.Owner!=MegaCrit.Sts2.Core.Runs.RunManager.Instance.NetService.NetId ||
             NOverlayStack.Instance?.Peek() is not NCombatPileCardSelectScreen screen ||
-            Traverse.Create(screen).Field("_pile").GetValue<CardPile>() is not {} pile ||
-            AccessTools.Field(typeof(NCardGridSelectionScreen),"_grid").GetValue(screen) is not MegaCrit.Sts2.Core.Nodes.Cards.NCardGrid grid ||
-            Traverse.Create(grid).Field("_cards").GetValue<List<CardModel>>() is not {} displayed ||
+            Pile.GetValue(screen) is not CardPile pile ||
+            Grid.GetValue(screen) is not NCardGrid grid ||
+            GridDisplayed.GetValue(grid) is not List<CardModel> displayed ||
             displayed.Count!=layout.Source.Length || layout.Source.Any(i=>i<0 || i>=pile.Cards.Count))return null;
         var physical=layout.Source.Select(i=>pile.Cards[i]).ToArray();
         if(!KernelChoice.MenuTokens(physical).SequenceEqual(choice.Options!))return null;
@@ -49,35 +83,70 @@ internal sealed class NativeAutoMenu(Node screen,object identity)
         return order.Contains(-1)?null:order;
     }
 
-    internal void Bind(KernelChoice choice,Player actor)
+    internal static bool MatchesVisibleOffer(KernelChoice choice)
     {
-        var fields=Traverse.Create(screen);
+        var run=MegaCrit.Sts2.Core.Runs.RunManager.Instance;
+        if(choice.Owner!=run.NetService.NetId)return true;
+        var actor=run.DebugOnlyGetState()?.Players.FirstOrDefault(player=>player.NetId==choice.Owner);
+        if(actor==null || Current() is not {} menu)return false;
+        try{menu.Bind(choice,actor,reportMismatch:false);return true;}
+        catch(InvalidOperationException){return false;}
+    }
+
+    internal sealed record Offer(int Min,int Max,KernelChoiceCard[] Options)
+    {
+        internal bool Same(Offer other)=>Min==other.Min && Max==other.Max && Options.SequenceEqual(other.Options);
+        internal bool Matches(KernelChoice choice)=>choice.Minimum==Min && choice.Maximum==Max &&
+            choice.Options is {} planned && planned.Count==Options.Length && planned.ToHashSet().SetEquals(Options);
+    }
+
+    internal static Offer? ObserveOffer(Player actor)
+    {
+        if(Current() is not {} menu)return null;
+        try
+        {
+            var (cards,min,max)=menu.ReadOffer(actor);
+            return new(Math.Min(min,cards.Count),Math.Min(max,cards.Count),KernelChoice.MenuTokens(cards).ToArray());
+        }
+        catch(InvalidOperationException){return null;}
+    }
+
+    private (IReadOnlyList<CardModel> Options,int Min,int Max) ReadOffer(Player actor)
+    {
         IReadOnlyList<CardModel> options;
-        int min,max;
         if(screen is NChooseACardSelectionScreen)
         {
-            options=fields.Field("_cards").GetValue<IReadOnlyList<CardModel>>();
-            min=fields.Field("_canSkip").GetValue<bool>()?0:1;max=1;
+            options=(IReadOnlyList<CardModel>)SingleOptions.GetValue(screen)!;
+            return (options,(bool)SingleCanSkip.GetValue(screen)!?0:1,1);
+        }
+        CardSelectorPrefs prefs;
+        if(screen is NPlayerHand)
+        {
+            prefs=(CardSelectorPrefs)HandPrefs.GetValue(screen)!;
+            var filter=(Func<CardModel,bool>?)HandFilter.GetValue(screen);
+            options=actor.PlayerCombatState!.Hand.Cards.Where(c=>filter==null || filter(c)).ToArray();
+        }
+        else if(screen is NCombatPileCardSelectScreen)
+        {
+            prefs=(CardSelectorPrefs)PilePrefs.GetValue(screen)!;
+            var filter=(Func<CardModel,bool>?)PileFilter.GetValue(screen);
+            options=Pile.GetValue(screen) is CardPile pile?pile.Cards.Where(c=>filter==null || filter(c)).ToArray():
+                (IReadOnlyList<CardModel>?)GridOptions.GetValue(screen)??throw Changed();
         }
         else
         {
-            var prefs=fields.Field("_prefs").GetValue<CardSelectorPrefs>();
-            min=prefs.MinSelect;max=prefs.MaxSelect;
-            if(screen is NPlayerHand)
-            {
-                var filter=fields.Field("_currentSelectionFilter").GetValue<Func<CardModel,bool>>();
-                options=actor.PlayerCombatState!.Hand.Cards.Where(c=>filter==null || filter(c)).ToArray();
-            }
-            else if(screen is NCombatPileCardSelectScreen && fields.Field("_pile").GetValue<CardPile>() is {} pile)
-            {
-                var filter=fields.Field("_filter").GetValue<Func<CardModel,bool>>();
-                options=pile.Cards.Where(c=>filter==null || filter(c)).ToArray();
-            }
-            else options=(IReadOnlyList<CardModel>?)AccessTools.Field(typeof(NCardGridSelectionScreen),"_cards").GetValue(screen)??throw Changed();
+            prefs=(CardSelectorPrefs)SimplePrefs.GetValue(screen)!;
+            options=(IReadOnlyList<CardModel>?)GridOptions.GetValue(screen)??throw Changed();
         }
+        return (options,prefs.MinSelect,prefs.MaxSelect);
+    }
+
+    internal void Bind(KernelChoice choice,Player actor,bool reportMismatch=true)
+    {
+        var (options,min,max)=ReadOffer(actor);
         Exception Mismatch()
         {
-            GD.PrintErr("[CoopSolver] "+choice.MenuDifference(actor.NetId,options,min,max,screen.GetType().Name));
+            if(reportMismatch)GD.PrintErr("[CoopSolver] "+choice.MenuDifference(actor.NetId,options,min,max,screen.GetType().Name));
             return Changed();
         }
         if(choice.Options==null || choice.Owner!=actor.NetId || choice.Minimum!=Math.Min(min,options.Count) ||
@@ -85,7 +154,7 @@ internal sealed class NativeAutoMenu(Node screen,object identity)
         var layout=ChoiceLayout.For(choice);
         if(layout==null && choice.Pile==PileType.Draw && ChoiceLayout.Ambiguous(choice) &&
             choice.Cards.Any(c=>choice.Options.Count(o=>o.StateKey==c.StateKey)>1))throw Mismatch();
-        if(layout!=null && screen is NCombatPileCardSelectScreen && fields.Field("_pile").GetValue<CardPile>() is {} source)
+        if(layout!=null && screen is NCombatPileCardSelectScreen && Pile.GetValue(screen) is CardPile source)
         {
             var offered=options.ToHashSet();
             if(layout.Source.Any(i=>i<0 || i>=source.Cards.Count || !offered.Contains(source.Cards[i])))throw Mismatch();
@@ -107,34 +176,35 @@ internal sealed class NativeAutoMenu(Node screen,object identity)
         }).ToArray();
         if(picks.Length<choice.Minimum || picks.Length>choice.Maximum || picks.Distinct().Count()!=picks.Length)throw Changed();
     }
-    private static Exception Changed()=>new InvalidOperationException(Ui.Text("ui.087"));
+    private static Exception Changed()=>new SelectionChangedException();
     internal void Advance()
     {
         if(confirmed)return;
-        var fields=Traverse.Create(screen);
         if(screen is NChooseACardSelectionScreen)
         {
-            var completion=fields.Field("_completionSource").GetValue<TaskCompletionSource<IEnumerable<CardModel>>>();
+            var completion=(TaskCompletionSource<IEnumerable<CardModel>>?)SingleCompletion.GetValue(screen);
             if(completion==null)throw Changed();
             if(completion.Task.IsCompleted){confirmed=true;return;}
             if(picks.Length==0)
             {
-                var skip=fields.Field("_skipButton").GetValue<NChoiceSelectionSkipButton>();
+                var skip=(NChoiceSelectionSkipButton)SingleSkip.GetValue(screen)!;
                 if(!skip.IsVisibleInTree() || !skip.IsEnabled)return;
-                fields.Method("OnSkipButtonReleased",skip).GetValue();
+                SkipSingle.Invoke(screen,new object[]{skip});
             }
             else
             {
                 var holder=screen.FindChildren("*","",true,false).OfType<NCardHolder>()
                     .FirstOrDefault(h=>h.IsVisibleInTree() && ReferenceEquals(h.CardModel,picks[0]));
                 if(holder==null)return;
-                fields.Method("SelectHolder",holder).GetValue();
+                PickSingle.Invoke(screen,new object[]{holder});
             }
             // The native screen can ignore a click during its entrance animation.
             confirmed=completion.Task.IsCompleted;
             return;
         }
-        var selected=fields.Field("_selectedCards").GetValue<IEnumerable<CardModel>>().ToArray();
+        bool handScreen=screen is NPlayerHand;
+        bool pileScreen=screen is NCombatPileCardSelectScreen;
+        var selected=((IEnumerable<CardModel>)(handScreen?HandSelected:pileScreen?PileSelected:SimpleSelected).GetValue(screen)!).ToArray();
         if(selected.Any(c=>!picks.Take(sent).Contains(c)))throw Changed();
         if(selected.Length<sent)return;
         if(sent<picks.Length)
@@ -144,15 +214,15 @@ internal sealed class NativeAutoMenu(Node screen,object identity)
             {
                 var holder=hand.ActiveHolders.FirstOrDefault(h=>ReferenceEquals(h.CardModel,card));
                 if(holder==null)return;
-                fields.Method("OnHolderPressed",holder).GetValue();
+                PickHand.Invoke(hand,new object[]{holder});
             }
-            else fields.Method("OnCardClicked",card).GetValue();
+            else PickGrid.Invoke(screen,new object[]{card});
             sent++;return;
         }
-        var confirm=fields.Field(screen is NPlayerHand?"_selectModeConfirmButton":"_confirmButton").GetValue<NConfirmButton>();
+        var confirm=(NConfirmButton?)(handScreen?HandConfirm:pileScreen?PileConfirm:SimpleConfirm).GetValue(screen);
         if(confirm==null || !confirm.IsVisibleInTree() || !confirm.IsEnabled)return;
-        if(screen is NPlayerHand)fields.Method("OnSelectModeConfirmButtonPressed",confirm).GetValue();
-        else fields.Method("CompleteSelection").GetValue();
+        if(handScreen)ConfirmHand.Invoke(screen,new object[]{confirm});
+        else (pileScreen?ConfirmPile:ConfirmSimple).Invoke(screen,null);
         confirmed=true;
     }
 }

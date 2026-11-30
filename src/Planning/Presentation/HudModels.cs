@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using CoopBots.Kernel;
 
 namespace CoopSolver;
 
@@ -111,27 +112,70 @@ internal sealed record HudBest(long Visits,long? Pv,long Rate,int Round,int? End
         MinimumLossProven=false,ZeroLossProven=false,ProofPercent=null,ProofCoverage=null,ProofBlocked=false
     };
 }
-internal sealed record HudFrame(long Visits,long? Pv,int Round,string State,string Choice,bool Live,bool Running,HudPlan? Plan,bool Hidden=false,long Rate=0,int? ViewPercent=null,HudBest? Opening=null,HudBest? Realtime=null,int? OpeningShare=null,string? PauseReason=null,bool MemoryWaiting=false,long? TreeBytes=null,string? SearchError=null,string[]? Warnings=null,HudRoundGraph[]? Graphs=null,int ReadyRound=0,ulong[]? ReadyEnds=null,HudSearchHistory? History=null,bool RouteDiverged=false,long LiveHistoryRevision=0,HudExecuted? Executed=null,bool LiveSettling=false,HudSharedPhase Phase=HudSharedPhase.Unknown,HudPotionMenu? PotionMenu=null);
-internal sealed record HudPotionPrompt(ulong Actor,ulong Chooser,HudName Potion,int Slot,HudCardLabel[]? Cards,bool Discard,
-    bool UseCompleted=false)
+internal enum LiveRouteHold { None, Settling, Unverified, WaitingForHost, WaitingForPayload }
+internal enum ChoiceAdvice { Unknown, Evaluating, Unavailable, NoRecommendation }
+
+internal sealed record HudFrame(long Visits,long? Pv,int Round,string State,string Choice,bool Live,bool Running,HudPlan? Plan,bool Hidden=false,long Rate=0,int? ViewPercent=null,HudBest? Opening=null,HudBest? Realtime=null,int? OpeningShare=null,string? PauseReason=null,bool MemoryWaiting=false,long? TreeBytes=null,string? SearchError=null,string[]? Warnings=null,HudRoundGraph[]? Graphs=null,int ReadyRound=0,ulong[]? ReadyEnds=null,HudSearchHistory? History=null,bool RouteDiverged=false,long LiveHistoryRevision=0,HudExecuted? Executed=null,bool LiveSettling=false,HudSharedPhase Phase=HudSharedPhase.Unknown,HudPotionMenu? PotionMenu=null,
+    string? LiveBoard=null,LiveRouteHold LiveHold=LiveRouteHold.None,ChoiceAdvice ChoiceStatus=ChoiceAdvice.Unknown,
+    bool MemoryBlocked=false)
+{
+    internal HudFrame HoldLive(LiveRouteHold reason)=>Hidden?this:this with {
+        LiveHold=reason, Realtime=Realtime?.WithoutRoute(), Plan=Live?null:Plan, Graphs=Live?null:Graphs,
+        Pv=Live?null:Pv, Executed=Live?null:Executed, History=Live?null:History
+    };
+
+    internal HudFrame ForLocalBoard(int round,string board)
+    {
+        if(Hidden)return this;
+        if(LiveHold==LiveRouteHold.WaitingForPayload)
+        {
+            if(!Live || Round==round && LiveBoard==board)return this;
+        }
+        else
+        {
+            if(Plan==null && PotionMenu==null && Realtime?.End==null && ChoiceStatus==ChoiceAdvice.Unknown)return this;
+            if(Round==round && (LiveBoard==null || LiveBoard==board))return this;
+        }
+        return HoldLive(LiveRouteHold.WaitingForHost) with {
+            PotionMenu=null,ChoiceStatus=ChoiceAdvice.Unknown,Warnings=null,SearchError=null
+        };
+    }
+}
+// Standalone prompts have no originating potion or card row to replace.
+internal sealed record HudPotionPrompt(ulong Actor,ulong Chooser,HudName? Potion,int Slot,HudCardLabel[]? Cards,bool Discard,
+    bool UseCompleted=false,KernelChoice? Contract=null,string? CardId=null,ChoiceLayout? Layout=null)
 {
     internal string? Text()=>Cards switch {
         null=>null, {Length:0}=>Ui.Text("format.025"),
         _=>Ui.Text(Discard?"format.023":"route.choose")+string.Join(Ui.Text("ui.044"),Cards.Select(card=>card.Text()))
     };
 
-    internal bool Matches(HudMove? move,HudSeat[] party)=>move is {IsPotion:true} && move.Potion==Potion &&
-        (move.PotionSlot==null || move.PotionSlot==Slot+1) &&
+    internal bool Matches(HudMove? move,HudSeat[] party)=>move!=null &&
+        (Potion!=null?move.IsPotion && move.Potion==Potion && (move.PotionSlot==null || move.PotionSlot==Slot+1):
+            CardId!=null && move.Card?.Id==CardId) &&
         (uint)move.Seat<(uint)party.Length && party[move.Seat].Id==Actor &&
         move.InlinePicks().Any(pick=>pick.Seat>0 && pick.Seat<=party.Length && party[pick.Seat-1].Id==Chooser);
 }
 internal sealed record HudPotionMenu(int Round,HudSeat[] Party,HudPotionPrompt[] Prompts)
 {
     internal bool HasHint(ulong chooser)=>Prompts.Any(prompt=>prompt.Chooser==chooser && prompt.Cards!=null);
+    internal HudPotionMenu VerifyLocalMenu(ulong chooser)
+    {
+        var verified=new List<HudPotionPrompt>();
+        foreach(var prompt in Prompts)
+        {
+            if(prompt.Chooser!=chooser){verified.Add(prompt);continue;}
+            if(prompt.Contract is not {} contract || contract.Owner!=chooser)continue;
+            ChoiceLayout.Attach(contract,prompt.Layout);
+            if(NativeAutoMenu.MatchesVisibleOffer(contract))
+                verified.Add(prompt with {Cards=Advisor.ChoiceCards(contract,live:true)});
+        }
+        return this with {Prompts=verified.ToArray()};
+    }
     internal static bool Same(HudPotionMenu? left,HudPotionMenu? right)=>ReferenceEquals(left,right) ||
         left!=null && right!=null && left.Round==right.Round && left.Party.SequenceEqual(right.Party) &&
         left.Prompts.Length==right.Prompts.Length && left.Prompts.Zip(right.Prompts).All(pair=>
-            (pair.First with {Cards=null})==(pair.Second with {Cards=null}) && pair.First.Text()==pair.Second.Text());
+            (pair.First with {Cards=null,Contract=null,Layout=null})==(pair.Second with {Cards=null,Contract=null,Layout=null}) && pair.First.Text()==pair.Second.Text());
 
     internal Dictionary<int,int> StartedSteps(IEnumerable<(int Step,HudMove? Move)> moves,HudSeat[] seats,
         HudExecuted? progress)

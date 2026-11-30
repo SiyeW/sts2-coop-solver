@@ -62,6 +62,7 @@ internal sealed class HudRouteView
         internal readonly List<Detail> Details=new();
     }
     private readonly List<ActionColumns> visibleActions=new();
+    private readonly List<(Label Text,Control Divider,Control Metrics)> visibleChoices=new();
     private int selected=-1;
     private int localSeat;
     internal bool OwnOnly {get;private set;}
@@ -76,6 +77,7 @@ internal sealed class HudRouteView
     internal int RoundFor(HudPlan? plan,int current)=>plan==null?current:
         manual && selected>=plan.Start && selected<=plan.End?selected:
         Math.Clamp(current,plan.Start,Math.Max(plan.Start,plan.End));
+    internal void FollowCurrentRound()=>manual=false;
     internal int Count=>rows.GetChildCount();
     internal float ContentHeight=>rows.GetCombinedMinimumSize().Y;
 
@@ -272,6 +274,8 @@ internal sealed class HudRouteView
     private void Show(int index)
     {
         visibleActions.Clear();
+        visibleChoices.Clear();
+        int stripe=0;
         int oldScroll=Scroll.ScrollVertical;
         foreach(var child in rows.GetChildren()){rows.RemoveChild(child);child.QueueFree();}
         Round.Visible=pages.Count>0;
@@ -290,10 +294,18 @@ internal sealed class HudRouteView
                 int seat=hint.Seat+1;
                 if(menu.Party.Length>1 && !OwnOnly)text=$"P{seat} "+text;
                 var box=new PanelContainer{MouseFilter=Control.MouseFilterEnum.Ignore};
-                box.AddThemeStyleboxOverride("panel",HudTypography.Row(true));
+                box.AddThemeStyleboxOverride("panel",HudTypography.Row(stripe++%2==0));
                 var label=CombatHud.Caption(text,HudTypography.Damage);
                 label.Name="HudPotionChoice";label.AutowrapMode=TextServer.AutowrapMode.WordSmart;
-                box.AddChild(label);rows.AddChild(box);
+                label.SizeFlagsHorizontal=Control.SizeFlags.ExpandFill;
+                var fields=new HBoxContainer{MouseFilter=Control.MouseFilterEnum.Ignore};
+                fields.AddThemeConstantOverride("separation",0);
+                var divider=HudTypography.ActionMetricRule(continuous:true);
+                divider.Name="HudListMetricRule";divider.Hide();
+                var metrics=new Control{MouseFilter=Control.MouseFilterEnum.Ignore,Visible=false};
+                fields.AddChild(label);fields.AddChild(divider);fields.AddChild(metrics);
+                box.AddChild(fields);rows.AddChild(box);
+                visibleChoices.Add((label,divider,metrics));
             }
         }
         if(index>=pages.Count){IdealWidth=0;PlayerTotals();return;}
@@ -323,7 +335,7 @@ internal sealed class HudRouteView
             }
             string? reading=OwnOnly && !originalOrderOnly && waitRound==page.Number &&
                 graphDamage.TryGetValue(line.Step-firstStep,out var amount)?amount??"":null;
-            AddRow(line,reading);
+            AddRow(line,reading,stripe++%2==0);
         }
         var report=lastPlan?.Rounds?.FirstOrDefault(r=>r.Round==selected);
         if(!OwnOnly && report is {IncludesBlockDamage:true,StepDamage:null,Damage:not null})
@@ -424,12 +436,21 @@ internal sealed class HudRouteView
             c.Description.CustomMinimumSize=new(rendered,0);
             c.Damage.CustomMinimumSize=new(damage,0);c.Energy.CustomMinimumSize=new(energy,0);
             c.Divider.CustomMinimumSize=new(1+rightGap,0);
-            c.Divider.Visible=c.Damage.Text.Length!=0 || c.Energy.Text.Length!=0;
+            c.Divider.Visible=numbers>0;
             c.Target.Visible=c.TargetLabel!=null;c.Damage.Visible=damage>0;c.Energy.Visible=energy>0;
+        }
+        foreach(var choice in visibleChoices)
+        {
+            bool hasMetrics=numbers>0;
+            choice.Divider.Visible=choice.Metrics.Visible=hasMetrics;
+            choice.Text.SizeFlagsHorizontal=hasMetrics?Control.SizeFlags.Fill:Control.SizeFlags.ExpandFill;
+            choice.Text.CustomMinimumSize=new(hasMetrics?badge+seatRow.GetThemeConstant("separation")+rendered+ActionGap:0,0);
+            choice.Divider.CustomMinimumSize=new(1+rightGap,0);
+            choice.Metrics.CustomMinimumSize=new(Math.Max(0,numbers-1-rightGap-ActionGap),0);
         }
     }
     private static string LossText(int loss)=>loss<0?Ui.Text("ui.078",-loss):Ui.Text("ui.079",loss);
-    private void AddRow(Line row,string? damageReading)
+    private void AddRow(Line row,string? damageReading,bool alternate)
     {
         int seat=row.Seat+1,step=row.Step;
         var typed=row.Move;
@@ -456,7 +477,7 @@ internal sealed class HudRouteView
         if(potion && seats.Length==1 && targetModel?.Seat==seat)targetModel=null;
         string? targetText=targetModel?.Text();
         var bg=new PanelContainer{CustomMinimumSize=new(0,HudTypography.ActionRowHeight()),MouseFilter=Control.MouseFilterEnum.Pass};
-        bg.AddThemeStyleboxOverride("panel",HudTypography.Row(rows.GetChildCount()%2==0));
+        bg.AddThemeStyleboxOverride("panel",HudTypography.Row(alternate));
         rows.AddChild(bg);
         var line=new HBoxContainer{MouseFilter=Control.MouseFilterEnum.Pass};
         line.AddThemeConstantOverride("separation",5);bg.AddChild(line);

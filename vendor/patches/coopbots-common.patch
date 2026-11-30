@@ -122,11 +122,59 @@ index abb05d49ace26d6cb3eec7e7683b0927b193fd1c..239859d643ca15edaf36c3b53e318cf2
              if (choiceOrdinals is null) return null;
              var spec = TurnStartChoiceSupport.BuildSpec(simulator, owner, request);
              // Every physical occurrence in a native ten-card SINGLE cleanup
+diff --git a/src/CoopBots.Kernel/KernelMonsterMoves.cs b/src/CoopBots.Kernel/KernelMonsterMoves.cs
+index 0cffaa8c02cfa8ad0be505a4e6668586f690d4e7..db078c255b86a8a78eaadd92b2c82e8332485880 100644
+--- a/src/CoopBots.Kernel/KernelMonsterMoves.cs
++++ b/src/CoopBots.Kernel/KernelMonsterMoves.cs
+@@ -13,7 +13,8 @@ internal static partial class MonsterMoveSemantics
+     // monster (growth, summons, stance) are committed once, not once per target.
+     internal static bool ApplyPartyMove(CombatPredictionSimulator simulator, SimulatedCombatState combat,
+         ForecastMove move, IReadOnlyList<Creature> targets, ISet<uint> deaths,
+-        bool autoResolveKnowledgeChoices = false)
++        bool autoResolveKnowledgeChoices = false,
++        Func<TurnStartChoiceRequest, PlanCardChoice?>? resolveKnowledgeChoice = null)
+     {
+         if (targets.Count == 0) return true;
+         if (move.Owner.Monster is ThievingHopper && move.Move.Id == "THIEVERY_MOVE")
+@@ -50,7 +51,8 @@ internal static partial class MonsterMoveSemantics
+             combat.StunNextMove(move.Owner);
+         }
+         MonsterMoveEffects.Apply(simulator, combat, move, targets[0], out _,
+-            partyTargets: targets, autoResolveKnowledgeChoices: autoResolveKnowledgeChoices);
++            partyTargets: targets, autoResolveKnowledgeChoices: autoResolveKnowledgeChoices,
++            resolveKnowledgeChoice: resolveKnowledgeChoice);
+         if (!CorePowerSupport.ApplyEnemyDeathPowers(simulator, combat, combat.KnownEnemies, deaths)) return false;
+         simulator.SynchronizePowerAmountPredictionStates();
+         PowerLifecycleSupport.ResolvePowerAmountChanges(simulator, combat);
 diff --git a/src/CoopBots.Kernel/KernelPartySetup.cs b/src/CoopBots.Kernel/KernelPartySetup.cs
-index 428211a61c3855cde3598d5fb0e9e03301c231c6..1d0d246cc5c2ccf7fb4553c0f806a4430b7db491 100644
+index 428211a61c3855cde3598d5fb0e9e03301c231c6..1c4c4c3b00a86b22acb4d631a77c8a02c90715ba 100644
 --- a/src/CoopBots.Kernel/KernelPartySetup.cs
 +++ b/src/CoopBots.Kernel/KernelPartySetup.cs
-@@ -111,9 +111,15 @@ public sealed partial class KernelSession
+@@ -2,6 +2,7 @@ using CoopBots.Kernel.Vendor;
+ using CoopBots.Kernel.Vendor.Engine.Common;
+ using CoopBots.Kernel.Vendor.Engine.InCombat.Simulation;
+ using MegaCrit.Sts2.Core.Combat;
++using MegaCrit.Sts2.Core.Entities.Cards;
+ using MegaCrit.Sts2.Core.Entities.Players;
+ 
+ namespace CoopBots.Kernel;
+@@ -87,6 +88,15 @@ public sealed partial class KernelSession
+         {
+             drawHistoryStart = simulator.History.Entries.Count;
+             var count = PersistentPowerSupport.ConsumeModifiedHandDraw(combat, player, CombatManager.baseHandDrawCount);
++            if (combat.GetPlayerTurnNumber(player) == 1)
++            {
++                var pile = simulator.State.GetPlayerCombatState(player).DrawPile;
++                var bottom = pile.Cards.Where(card => card.Preview.Enchantment?.ShouldStartAtBottomOfDrawPile == true).ToArray();
++                foreach (var card in bottom) { pile.Remove(card); pile.Add(card); }
++                var innate = pile.Cards.Where(card => card.Preview.Keywords.Contains(CardKeyword.Innate)).Except(bottom).ToArray();
++                foreach (var card in innate) { pile.Remove(card); pile.Insert(0, card); }
++                count = Math.Min(Math.Max(count, innate.Length), combat.GetMaxHandSize(player));
++            }
+             simulator.Draw(player, count, fromHandDraw: true);
+             if (Paused(PartySetupStage.CompensateDraw)) return false;
+         }
+@@ -111,9 +121,15 @@ public sealed partial class KernelSession
          IReadOnlyDictionary<Player, CombatPredictionSimulator.PartySetupPause> pauses, KernelSession reference,
          bool beforeSide = false, bool isExtraTurn = false)
      {
@@ -1259,8 +1307,21 @@ index 81a1492bd9beff31e72d83e50bcad7a91eaa2aa6..03048731e290d3c3ad31bfa577e5469b
              .ToArray();
          LastActionHadEnvironmentalRisk = gaps.Length > blocking.Length;
          LastActionRiskDetail = DescribeUncompensated(gaps, blocking);
+diff --git a/src/CoopBots.Kernel/KernelTurnStartChoices.cs b/src/CoopBots.Kernel/KernelTurnStartChoices.cs
+index 1b98b85a813cab77d98fe80b0a20a8ce9755a3ed..00bba42aafbaee4b66c14e1b3af9cd74f563e9bf 100644
+--- a/src/CoopBots.Kernel/KernelTurnStartChoices.cs
++++ b/src/CoopBots.Kernel/KernelTurnStartChoices.cs
+@@ -143,7 +143,7 @@ public sealed partial class KernelSession
+     {
+         if (request.Spec is not { } spec)
+             return IsTurnStartReplay ? TurnStartContractMismatch("menu-spec-missing") : null;
+-        var owner = spec.Options.FirstOrDefault()?.Preview.Owner ?? turnStartChoiceOwner;
++        var owner = request.Owner ?? spec.Options.FirstOrDefault()?.Preview.Owner ?? turnStartChoiceOwner;
+         if (owner is null) return TurnStartContractMismatch("owner-unavailable");
+         PlanCardChoice? selected;
+         if (turnStartReplay is { } contract)
 diff --git a/src/CoopBots.Kernel/KernelTurns.cs b/src/CoopBots.Kernel/KernelTurns.cs
-index 4f89f9f1494bf72d0b9483102ed4897bff91c67b..3722836588dce6d2f97994cf31716222a18e46d7 100644
+index 4f89f9f1494bf72d0b9483102ed4897bff91c67b..b4c3643a675fbebf3c30618d62c058804a0f8b3d 100644
 --- a/src/CoopBots.Kernel/KernelTurns.cs
 +++ b/src/CoopBots.Kernel/KernelTurns.cs
 @@ -44,9 +44,10 @@ public sealed partial class KernelSession
@@ -1283,7 +1344,20 @@ index 4f89f9f1494bf72d0b9483102ed4897bff91c67b..3722836588dce6d2f97994cf31716222
          ready.Add(player.NetId);
          boundary = "";
          if (Combat.Players.Any(p => Hp(p.Creature) > 0 && !IsReady(p))) return true;
-@@ -200,6 +202,7 @@ public sealed partial class KernelSession
+@@ -92,7 +94,11 @@ public sealed partial class KernelSession
+         if (failedBoundary is not null) { boundary = failedBoundary; return false; }
+         failedBoundary = "incomplete-round";
+         Player[] players;
+-        Combat.BeginActionChoices([]);
++        turnStartChoiceOwner = player;
++        var choices = TurnStartChoiceCursor.ForAutomaticPolicy(request =>
++            MenuSelector is not null || IsTurnStartReplay || AutoResolveTurnStartChoices || AutoResolveEnemyChoices
++                ? ResolveRecordedTurnStartChoice(request) : null);
++        Combat.BeginActionChoices(choices);
+         try
+         {
+             players = Combat.Players.Where(p => Hp(p.Creature) > 0
+@@ -200,6 +206,7 @@ public sealed partial class KernelSession
              EnemyPhaseCompleted = false;
              HorizonClosed = false;
              ready.Clear();
@@ -1291,15 +1365,249 @@ index 4f89f9f1494bf72d0b9483102ed4897bff91c67b..3722836588dce6d2f97994cf31716222
              // Native StartTurn readies dead seats and extra-turn nonparticipants
              // after setup. Use settled branch HP: death prevention may have healed
              // a seat, and its captured live object must not decide future readiness.
-@@ -379,6 +382,8 @@ public sealed partial class KernelSession
+@@ -279,94 +286,134 @@ public sealed partial class KernelSession
+                 if (Combat.HasPendingChoice) return false;
+             }
+             Combat.EndActionChoices();
+-            var choiceReference = IsTurnStartReplay ? this : new KernelSession(simulator.Fork(), new(processedDeaths), liveRoot, rootTurnNumber)
+-                { RoundsAdvanced = RoundsAdvanced, extraTurnParticipants = new(extraTurnParticipants),
+-                    synchronousChoicePlayers = new(synchronousChoicePlayers) };
+-            var paused = new Dictionary<Player,
+-                CoopBots.Kernel.Vendor.Engine.InCombat.Simulation.CombatPredictionSimulator.PartySetupPause>();
+-            var setupHistoryStart = simulator.PreparePartySetupCapture();
+-            var preparedInstant = new Dictionary<Player, Queue<PreparedPartyMenu>?>();
+-            foreach (var player in activePlayers)
++            return CompletePlayerSetup(players, activePlayers, participants, choices, isExtraTurn);
++        }
++        finally { preparedAfterStartChoices = null; preparedPartyMenus = null; requirePreparedPartyMenu = false;
++            if (Combat.HasActiveActionChoices) Combat.EndActionChoices(); }
++    }
++
++    internal static bool HasOpeningChoice(CombatState live) => false;
++
++    // Capture point: native block-cleared callbacks have finished and no
++    // player's SetupPlayerTurn has run yet. Keep the native turn number,
++    // energy reset, draw, shared side barrier and auto-pre-play in that order.
++    internal bool ForecastOpeningSetup(out IReadOnlyList<KernelChoice> recorded)
++    {
++        var journal = new List<KernelChoice>();
++        recorded = journal;
++        if (MenuSelector is null || Combat.RoundNumber != 1 || Combat.CurrentSide != CombatSide.Player)
++            return false;
++        using var isolation = SimulationNotificationIsolation.Enter();
++        turnStartJournal = journal;
++        try
++        {
++            Player[] players = Combat.Players.ToArray();
++            Player[] active = players.Where(player => Hp(player.Creature) > 0).ToArray();
++            if (active.Length == 0) return false;
++            ready.Clear();
++            Combat.SetPlayerTurnParticipation(players);
++            var choices = TurnStartChoiceCursor.ForAutomaticPolicy(ResolveRecordedTurnStartChoice);
++            return CompletePlayerSetup(players, active, active.Select(p => p.Creature).ToArray(), choices, false);
++        }
++        finally
++        {
++            preparedAfterStartChoices = null;
++            preparedPartyMenus = null;
++            requirePreparedPartyMenu = false;
++            turnStartJournal = null;
++            turnStartChoiceOwner = null;
++            if (Combat.HasActiveActionChoices) Combat.EndActionChoices();
++        }
++    }
++
++    private bool CompletePlayerSetup(Player[] players, Player[] activePlayers, Creature[] participants,
++        TurnStartChoiceCursor choices, bool isExtraTurn)
++    {
++        var choiceReference = IsTurnStartReplay ? this : new KernelSession(simulator.Fork(), new(processedDeaths), liveRoot, rootTurnNumber)
++            { RoundsAdvanced = RoundsAdvanced, extraTurnParticipants = new(extraTurnParticipants),
++                synchronousChoicePlayers = new(synchronousChoicePlayers) };
++        var paused = new Dictionary<Player,
++            CoopBots.Kernel.Vendor.Engine.InCombat.Simulation.CombatPredictionSimulator.PartySetupPause>();
++        var setupHistoryStart = simulator.PreparePartySetupCapture();
++        var preparedInstant = new Dictionary<Player, Queue<PreparedPartyMenu>?>();
++        foreach (var player in activePlayers)
++        {
++            turnStartChoiceOwner = player;
++            // Capture the first menu so the complete native tail can be
++            // compared. A patched Bot selector completes synchronously;
++            // a genuine human selector keeps its task paused until Side.
++            simulator.BeginPartySetupCapture(setupHistoryStart);
++            Combat.BeginActionChoices(new TurnStartChoiceCursor(null));
++            bool complete;
++            try
+             {
+-                turnStartChoiceOwner = player;
+-                // Capture the first menu so the complete native tail can be
+-                // compared. A patched Bot selector completes synchronously;
+-                // a genuine human selector keeps its task paused until Side.
+-                simulator.BeginPartySetupCapture(setupHistoryStart);
+-                Combat.BeginActionChoices(new TurnStartChoiceCursor(null));
+-                bool complete;
+-                try
+-                {
+-                    Combat.SetActionChoiceTiming(PlanChoiceTiming.PlayerTurnStart);
+-                    complete = ContinuePartySetup(simulator, Combat, player, PartySetupStage.Energy);
+-                }
+-                finally { Combat.EndActionChoices(); simulator.EndExecutionContinuationCapture(); }
+-                if (!complete)
+-                {
+-                    var continuation = simulator.DetachPartySetupPause(paused.Values.ToArray());
+-                    if (continuation is null) return false;
+-                    if (!synchronousChoicePlayers.Contains(player.NetId)) paused.Add(player, continuation);
+-                    else
+-                    {
+-                        if (!ResumePreparedPartySetup(player, continuation, paused, choices, current => {
+-                            if (IsTurnStartReplay) return null;
+-                            var probes = new Dictionary<Player, CoopBots.Kernel.Vendor.Engine.InCombat.Simulation.CombatPredictionSimulator.PartySetupPause>(paused)
+-                                { [player] = current };
+-                            return PreparePartyStartChoices(player, activePlayers, probes, choiceReference,
+-                                beforeSide: true, isExtraTurn: isExtraTurn);
+-                        })) return false;
+-                        preparedInstant[player] = preparedPartyMenus;
+-                    }
+-                }
++                Combat.SetActionChoiceTiming(PlanChoiceTiming.PlayerTurnStart);
++                complete = ContinuePartySetup(simulator, Combat, player, PartySetupStage.Energy);
+             }
+-            Combat.BeginActionChoices(choices);
+-            Combat.SetActionChoiceTiming(PlanChoiceTiming.PlayerTurnStart);
+-            // Native AfterSideTurnStart occurs exactly once after every setup
+-            // reached completion/pause. Rampart runs after every completed
+-            // MercuryHourglass, while a setup paused BEFORE its relic resumes
+-            // after Rampart and can correctly have its damage blocked.
+-            if (!Combat.TriggerSideTurnStart(simulator, CombatSide.Player, participants,
+-                    Combat.GetPlayerTurnNumber(activePlayers.FirstOrDefault() ?? players[0]) != 1, isExtraTurn)) return false;
+-            if (!SettleDeaths()) return false;
+-            foreach (var player in activePlayers)
+-                EnchantmentLifecycleSupport.TriggerAfterTurnStartOrbs(simulator, player);
+-            Combat.EndActionChoices();
+-            foreach (var player in activePlayers.Where(p => Hp(p.Creature) > 0))
++            finally { Combat.EndActionChoices(); simulator.EndExecutionContinuationCapture(); }
++            if (!complete)
+             {
+-                turnStartChoiceOwner = player;
+-                preparedPartyMenus = preparedInstant.GetValueOrDefault(player);
+-                if (paused.TryGetValue(player, out var continuation))
++                var continuation = simulator.DetachPartySetupPause(paused.Values.ToArray());
++                if (continuation is null) return false;
++                if (!synchronousChoicePlayers.Contains(player.NetId)) paused.Add(player, continuation);
++                else
+                 {
+-                    var remaining = activePlayers.SkipWhile(p => p != player).ToArray();
+-                    var siblings = paused.Where(p => remaining.Contains(p.Key) && p.Key != player)
+-                        .ToDictionary(p => p.Key, p => p.Value);
+-                    if (!ResumePreparedPartySetup(player, continuation, siblings, choices, current => {
++                    if (!ResumePreparedPartySetup(player, continuation, paused, choices, current => {
+                         if (IsTurnStartReplay) return null;
+-                        var probes = new Dictionary<Player, CoopBots.Kernel.Vendor.Engine.InCombat.Simulation.CombatPredictionSimulator.PartySetupPause>(siblings)
++                        var probes = new Dictionary<Player, CoopBots.Kernel.Vendor.Engine.InCombat.Simulation.CombatPredictionSimulator.PartySetupPause>(paused)
+                             { [player] = current };
+-                        return PreparePartyStartChoices(player, remaining, probes, choiceReference);
++                        return PreparePartyStartChoices(player, activePlayers, probes, choiceReference,
++                            beforeSide: true, isExtraTurn: isExtraTurn);
+                     })) return false;
++                    preparedInstant[player] = preparedPartyMenus;
+                 }
+-                Combat.BeginActionChoices(choices);
+-                Combat.SetActionChoiceTiming(PlanChoiceTiming.PlayerTurnStart);
+-                if (!SettleDeaths()) return false;
+-                simulator.State.GetPlayerCombatState(player).Phase = PlayerTurnPhase.AutoPrePlay;
+-                if (Combat.TriggerAutoPrePlayEarly(simulator, player, Combat.GetPlayerTurnNumber(player),
+-                        choices, processedDeaths)) return false;
+-                simulator.State.GetPlayerCombatState(player).Phase = PlayerTurnPhase.Play;
+-                Combat.NormalizeAeonglassWithers(simulator);
+-                Combat.NormalizeCardAfflictions(simulator);
+-                preparedAfterStartChoices = null;
+-                preparedPartyMenus = null;
+-                Combat.EndActionChoices();
+             }
+-            Combat.SetPredictedEnemyIntents(Combat.CurrentMonsterMoves()
+-                .Where(move => move.AttackHits.Count > 0).Select(move => move.Owner));
+-            simulator.CheckWinCondition(Combat.GetPlayerTurnNumber(players[0]));
+-            return !Combat.HasPendingChoice;
+         }
+-        finally { preparedAfterStartChoices = null; preparedPartyMenus = null; requirePreparedPartyMenu = false;
+-            if (Combat.HasActiveActionChoices) Combat.EndActionChoices(); }
++        Combat.BeginActionChoices(choices);
++        Combat.SetActionChoiceTiming(PlanChoiceTiming.PlayerTurnStart);
++        // Native AfterSideTurnStart occurs exactly once after every setup
++        // reached completion/pause. Rampart runs after every completed
++        // MercuryHourglass, while a setup paused BEFORE its relic resumes
++        // after Rampart and can correctly have its damage blocked.
++        if (!Combat.TriggerSideTurnStart(simulator, CombatSide.Player, participants,
++                Combat.GetPlayerTurnNumber(activePlayers.FirstOrDefault() ?? players[0]) != 1, isExtraTurn)) return false;
++        if (!SettleDeaths()) return false;
++        foreach (var player in activePlayers)
++            EnchantmentLifecycleSupport.TriggerAfterTurnStartOrbs(simulator, player);
++        Combat.EndActionChoices();
++        foreach (var player in activePlayers.Where(p => Hp(p.Creature) > 0))
++        {
++            turnStartChoiceOwner = player;
++            preparedPartyMenus = preparedInstant.GetValueOrDefault(player);
++            if (paused.TryGetValue(player, out var continuation))
++            {
++                var remaining = activePlayers.SkipWhile(p => p != player).ToArray();
++                var siblings = paused.Where(p => remaining.Contains(p.Key) && p.Key != player)
++                    .ToDictionary(p => p.Key, p => p.Value);
++                if (!ResumePreparedPartySetup(player, continuation, siblings, choices, current => {
++                    if (IsTurnStartReplay) return null;
++                    var probes = new Dictionary<Player, CoopBots.Kernel.Vendor.Engine.InCombat.Simulation.CombatPredictionSimulator.PartySetupPause>(siblings)
++                        { [player] = current };
++                    return PreparePartyStartChoices(player, remaining, probes, choiceReference);
++                })) return false;
++            }
++            Combat.BeginActionChoices(choices);
++            Combat.SetActionChoiceTiming(PlanChoiceTiming.PlayerTurnStart);
++            if (!SettleDeaths()) return false;
++            simulator.State.GetPlayerCombatState(player).Phase = PlayerTurnPhase.AutoPrePlay;
++            if (Combat.TriggerAutoPrePlayEarly(simulator, player, Combat.GetPlayerTurnNumber(player),
++                    choices, processedDeaths)) return false;
++            simulator.State.GetPlayerCombatState(player).Phase = PlayerTurnPhase.Play;
++            Combat.NormalizeAeonglassWithers(simulator);
++            Combat.NormalizeCardAfflictions(simulator);
++            preparedAfterStartChoices = null;
++            preparedPartyMenus = null;
++            Combat.EndActionChoices();
++        }
++        Combat.SetPredictedEnemyIntents(Combat.CurrentMonsterMoves()
++            .Where(move => move.AttackHits.Count > 0).Select(move => move.Owner));
++        simulator.CheckWinCondition(Combat.GetPlayerTurnNumber(players[0]));
++        return !Combat.HasPendingChoice;
+     }
+ 
+     /// <summary>
+@@ -379,7 +426,18 @@ public sealed partial class KernelSession
      /// </summary>
      private PlanCardChoice? AutomaticTurnStartChoice(TurnStartChoiceRequest request)
      {
 +        if (MenuSelector is { } select)
-+            return select(request, request.Spec?.Options.FirstOrDefault()?.Preview.Owner, KernelMenuKind.TurnStart);
++            return select(request, request.Owner ?? request.Spec?.Options.FirstOrDefault()?.Preview.Owner
++                ?? turnStartChoiceOwner, KernelMenuKind.TurnStart);
          if (request.Spec is not { } spec) return null;
++        if (request.Effect == PlanChoiceEffect.ApplyKnowledgeCurse)
++        {
++            string id = KernelKnowledgeChoice.Choose(spec.Options.Select(card => card.Preview.Id.Entry).ToArray());
++            var selected = spec.Options.Where(card => card.Preview.Id.Entry == id).ToArray();
++            return new(request.Effect, request.SourcePile,
++                CardChoiceSupport.ToTokens(selected, spec.Options, spec.SourceCards, card => card.Id.Entry),
++                request.SourceId, request.ContextId, request.Timing);
++        }
          if (preparedPartyMenus is { Count: > 0 } party)
          {
+             var cached = party.Peek();
+@@ -570,7 +628,9 @@ public sealed partial class KernelSession
+                         LastActionHadEnvironmentalRisk = true;
+                     }
+                     if (!MonsterMoveSemantics.ApplyPartyMove(simulator, Combat, move, targets, processedDeaths,
+-                            AutoResolveEnemyChoices)) return EnemyPhaseFail("party-move");
++                            AutoResolveEnemyChoices,
++                            MenuSelector is not null || IsTurnStartReplay || AutoResolveEnemyChoices
++                                ? ResolveRecordedTurnStartChoice : null)) return EnemyPhaseFail("party-move");
+                 }
+                 if (enemy.CombatId is uint id && Hp(enemy) > 0) processedDeaths.Remove(id);
+             }
 diff --git a/src/CoopBots.Kernel/Vendor/Engine/Common/MirroredHookListenerFilter.cs b/src/CoopBots.Kernel/Vendor/Engine/Common/MirroredHookListenerFilter.cs
 index f1614865d363fc5f0f3381b80c17831b28acb9f4..aa6eb26560d4887a212ffc611c0b2e94c6ed3d21 100644
 --- a/src/CoopBots.Kernel/Vendor/Engine/Common/MirroredHookListenerFilter.cs
@@ -1686,8 +1994,86 @@ index 68d31f55d622a91a294b5620c7345872611793b8..513ff6663e5bd9a157e675b215e2755c
                  break;
              case Defragment:
                  combat.Apply<FocusPower>(owner, card.DynamicVars["FocusPower"].IntValue, owner);
+diff --git a/src/CoopBots.Kernel/Vendor/Prediction/KnowledgeDemonChoiceSupport.cs b/src/CoopBots.Kernel/Vendor/Prediction/KnowledgeDemonChoiceSupport.cs
+index 1da34d253ca63b2741b725ffb135a3e2f2244280..1997d24aa68389f95d9aa448240c10ebfbe55556 100644
+--- a/src/CoopBots.Kernel/Vendor/Prediction/KnowledgeDemonChoiceSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/KnowledgeDemonChoiceSupport.cs
+@@ -15,11 +15,11 @@ internal sealed record KnowledgeDemonChoiceRequest(
+ 
+ internal static class KnowledgeDemonChoiceSupport
+ {
+-    private static readonly string[][] OptionsByCounter =
++    private static readonly CardModel[][] OptionsByCounter =
+     [
+-        [CanonicalModels.Card<Disintegration>().Id.Entry, CanonicalModels.Card<MindRot>().Id.Entry],
+-        [CanonicalModels.Card<Disintegration>().Id.Entry, CanonicalModels.Card<Sloth>().Id.Entry],
+-        [CanonicalModels.Card<Disintegration>().Id.Entry, CanonicalModels.Card<WasteAway>().Id.Entry],
++        [CanonicalModels.Card<Disintegration>(), CanonicalModels.Card<MindRot>()],
++        [CanonicalModels.Card<Disintegration>(), CanonicalModels.Card<Sloth>()],
++        [CanonicalModels.Card<Disintegration>(), CanonicalModels.Card<WasteAway>()],
+     ];
+ 
+     public static bool Resolve(
+@@ -28,17 +28,19 @@ internal static class KnowledgeDemonChoiceSupport
+         Creature player,
+         IReadOnlyList<PlanCardChoice>? plannedChoices,
+         bool autoResolve = false,
+-        int? currentHp = null)
++        Func<TurnStartChoiceRequest, PlanCardChoice?>? resolveChoice = null)
+     {
+         int counter = combat.GetKnowledgeDemonCurseCounter(source);
+         if ((uint)counter >= (uint)OptionsByCounter.Length)
+             throw new InvalidOperationException($"知识恶魔诅咒计数超出范围：{counter}。");
+ 
+         string sourceId = SourceId(source, counter);
+-        IReadOnlyList<string> optionIds = OptionsByCounter[counter];
+-        PlanCardChoice? choice = plannedChoices?.FirstOrDefault(candidate =>
++        var models = OptionsByCounter[counter];
++        var optionIds = models.Select(card => card.Id.Entry).ToArray();
++        PlanCardChoice? choice = resolveChoice is null ? plannedChoices?.FirstOrDefault(candidate =>
+             candidate.Effect == PlanChoiceEffect.ApplyKnowledgeCurse
+-            && string.Equals(candidate.SourceId, sourceId, StringComparison.Ordinal));
++            && string.Equals(candidate.SourceId, sourceId, StringComparison.Ordinal)) :
++            resolveChoice(BuildRequest(combat, sourceId, player.Player!, counter, models));
+         if (choice == null)
+         {
+             if (!autoResolve)
+@@ -66,7 +68,7 @@ internal static class KnowledgeDemonChoiceSupport
+             throw new InvalidOperationException($"知识恶魔当前不能选择 {selectedId}。");
+ 
+         if (selectedId == CanonicalModels.Card<Disintegration>().Id.Entry)
+-            combat.Apply<DisintegrationPower>(player, 6 + counter, player);
++            combat.Apply<DisintegrationPower>(player, DisintegrationDamage(combat, counter), player);
+         else if (selectedId == CanonicalModels.Card<MindRot>().Id.Entry)
+             combat.Apply<MindRotPower>(player, 1, player);
+         else if (selectedId == CanonicalModels.Card<Sloth>().Id.Entry)
+@@ -96,6 +98,24 @@ internal static class KnowledgeDemonChoiceSupport
+                 Timing: PlanChoiceTiming.EnemyTurn)];
+     }
+ 
++    private static TurnStartChoiceRequest BuildRequest(SimulatedCombatState combat, string sourceId,
++        MegaCrit.Sts2.Core.Entities.Players.Player owner, int counter, IReadOnlyList<CardModel> models)
++    {
++        var options = models.Select(model =>
++        {
++            var card = PredictionUtils.CreateCard(model, owner);
++            if (card is Disintegration)
++                card.DynamicVars["DisintegrationPower"].BaseValue = DisintegrationDamage(combat, counter);
++            return new PredictedCard(card);
++        }).ToArray();
++        const PlanChoiceEffect effect = PlanChoiceEffect.ApplyKnowledgeCurse;
++        var spec = new CardChoiceSpec(effect, PileType.None, 1, 1, options, options, 0);
++        return new(sourceId, effect, PileType.None, 1, spec, Timing: PlanChoiceTiming.EnemyTurn,
++            MenuSource: "NChooseACardSelectionScreen");
++    }
++
++    private static int DisintegrationDamage(SimulatedCombatState combat, int counter) => 6 + counter;
++
+     private static string SourceId(Creature source, int counter)
+         => $"KNOWLEDGE_DEMON:{source.CombatId ?? uint.MaxValue}:{counter}";
+ }
 diff --git a/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs b/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs
-index 9c8d7d380224030329528d4965284aabf67d9f6d..02dde9fcf2dcc7d01230cd3eaefd57b34ee6ffbb 100644
+index 9c8d7d380224030329528d4965284aabf67d9f6d..424c65394c8732bd1fa956d52c70c7ae4fde683d 100644
 --- a/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs
 +++ b/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs
 @@ -53,7 +53,7 @@ internal static partial class MonsterMoveEffects
@@ -1699,7 +2085,26 @@ index 9c8d7d380224030329528d4965284aabf67d9f6d..02dde9fcf2dcc7d01230cd3eaefd57b3
              ("MagiKnight", "POWER_SHIELD_MOVE") or
              ("MagiKnight", "PREP_MOVE") or
              ("MechaKnight", "FLAMETHROWER_MOVE") or
-@@ -529,6 +529,9 @@ internal static partial class MonsterMoveEffects
+@@ -233,7 +233,8 @@ internal static partial class MonsterMoveEffects
+         Creature player,
+         out bool killedOwner,
+         IReadOnlyList<PlanCardChoice>? plannedChoices = null, IReadOnlyList<Creature>? partyTargets = null,
+-        bool autoResolveKnowledgeChoices = false)
++        bool autoResolveKnowledgeChoices = false,
++        Func<TurnStartChoiceRequest, PlanCardChoice?>? resolveKnowledgeChoice = null)
+     {
+         killedOwner = false;
+         var targets = partyTargets ?? new[] { player };
+@@ -350,7 +351,7 @@ internal static partial class MonsterMoveEffects
+                             partyTarget,
+                             plannedChoices,
+                             autoResolveKnowledgeChoices,
+-                            simulator.State.GetCreature(partyTarget).CurrentHp))
++                            resolveKnowledgeChoice))
+                     {
+                         // A planned branch is waiting for its explicit choice; do not
+                         // advance the counter for a move that has not resolved.
+@@ -529,6 +530,9 @@ internal static partial class MonsterMoveEffects
              case ("Nibbit", "SLICE_MOVE"):
                  GainBlock(simulator, move.Owner, combat.GetMonsterStaticInt(move.Owner, "SliceBlock"));
                  return true;
@@ -1863,6 +2268,20 @@ index 677a89022aff95d6aeaf735de7fbdd2dd01f1cff..24a4091f0e4acd67cb618743d8b70fc5
 -        PowerHiddenStateMirrors.CaptureRootState(simulator, target, source);
      }
  }
+diff --git a/src/CoopBots.Kernel/Vendor/Prediction/TurnStartChoiceSupport.cs b/src/CoopBots.Kernel/Vendor/Prediction/TurnStartChoiceSupport.cs
+index 1929d848b474f840dc13cf73cbb31b3ddc1402b8..0889d321ceedb5e0439f72d9cda4877f124058f8 100644
+--- a/src/CoopBots.Kernel/Vendor/Prediction/TurnStartChoiceSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/TurnStartChoiceSupport.cs
+@@ -17,7 +17,8 @@ internal sealed record TurnStartChoiceRequest(
+     CardChoiceSpec? Spec = null,
+     string ContextId = "",
+     PlanChoiceTiming Timing = PlanChoiceTiming.Action,
+-    string? MenuSource = null);
++    string? MenuSource = null,
++    Player? Owner = null);
+ 
+ internal sealed class InvalidPlannedChoiceBranchException(string message)
+     : InvalidOperationException(message);
 diff --git a/src/CoopBots.Kernel/Vendor/Runtime/ContinuationStamp.cs b/src/CoopBots.Kernel/Vendor/Runtime/ContinuationStamp.cs
 index c25ffd1ffd705c7b97038ea74f4ed4a0cfba0610..8e3d0feb6b7a8470b3990f9b76db3a4845dd463e 100644
 --- a/src/CoopBots.Kernel/Vendor/Runtime/ContinuationStamp.cs
@@ -1972,7 +2391,7 @@ index c25ffd1ffd705c7b97038ea74f4ed4a0cfba0610..8e3d0feb6b7a8470b3990f9b76db3a48
              .Append(";energy=").Append(energy).Append(";stars=").Append(stars)
              .Append(";gold=").Append(gold);
 diff --git a/src/CoopBots.Kernel/Vendor/Search/CardChoiceSupport.cs b/src/CoopBots.Kernel/Vendor/Search/CardChoiceSupport.cs
-index cf5995cbd76452780e812687e5dcb07aa4c408db..119a719dcab33d9a5a14c42434a06e9b47ab36d4 100644
+index cf5995cbd76452780e812687e5dcb07aa4c408db..1788552e7f2a1ca8d5b0b0494ce694b1446d8d1d 100644
 --- a/src/CoopBots.Kernel/Vendor/Search/CardChoiceSupport.cs
 +++ b/src/CoopBots.Kernel/Vendor/Search/CardChoiceSupport.cs
 @@ -54,14 +54,6 @@ internal static partial class CardChoiceSupport
@@ -1990,7 +2409,7 @@ index cf5995cbd76452780e812687e5dcb07aa4c408db..119a719dcab33d9a5a14c42434a06e9b
      public static PlanCardChoice? BuildRequiredEmptyChoice(CardModel card)
      {
          return card switch
-@@ -841,11 +833,13 @@ internal static partial class CardChoiceSupport
+@@ -841,15 +833,20 @@ internal static partial class CardChoiceSupport
          PredictedCard playedCard,
          SimPlayerCombatState owner)
      {
@@ -2006,7 +2425,15 @@ index cf5995cbd76452780e812687e5dcb07aa4c408db..119a719dcab33d9a5a14c42434a06e9b
          if (options.Count > 0)
          {
              simulator.History.CardsSelected(options);
-@@ -929,7 +923,7 @@ internal static partial class CardChoiceSupport
+-            simulator.History.RecordRisk(PredictionRiskReason.UnresolvedPlayerChoice);
++            // The active cursor either resolves this menu or stops the branch
++            // at it. A list of legal options is not itself a prediction gap.
++            if (simulator.State.CombatState is not SimulatedCombatState { HasActiveActionChoices: true })
++                simulator.History.RecordRisk(PredictionRiskReason.UnresolvedPlayerChoice);
+         }
+         string contextId = $"seeker:{simulator.Rng.CombatCardSelection.Counter()}:" +
+             string.Join(',', options.Select(card =>
+@@ -929,7 +926,7 @@ internal static partial class CardChoiceSupport
          }
      }
  
@@ -2088,7 +2515,7 @@ index 35b8bf32588c6287c23123f8bbbe60f2eb552463..18458ef1e970c566c1061298d017028d
                  ?? BuildRequiredEmptyChoiceSpec(preparedAction.RequiredEmptyChoice);
              IEnumerable<(PlanAction Action, SimulationSnapshot Snapshot)> resolvedBranches;
 diff --git a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.ActionChoices.cs b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.ActionChoices.cs
-index 2951aa634a94143af3ba6f83df1c0b4716fc6db9..6fe557c6252453b73cdb3a1ac9654a661427499d 100644
+index 2951aa634a94143af3ba6f83df1c0b4716fc6db9..b196b42c50c31db3450cd81c07c4bada818941c9 100644
 --- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.ActionChoices.cs
 +++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.ActionChoices.cs
 @@ -106,6 +106,29 @@ internal sealed partial class SimulatedCombatState :
@@ -2121,6 +2548,24 @@ index 2951aa634a94143af3ba6f83df1c0b4716fc6db9..6fe557c6252453b73cdb3a1ac9654a66
      private bool ResolveActionCardChoice(
          CombatPredictionSimulator simulator,
          PredictedCard playedCard,
+@@ -124,7 +147,7 @@ internal sealed partial class SimulatedCombatState :
+             spec,
+             contextIdOverride ?? spec.ContextId,
+             Timing: _activeActionChoiceTiming,
+-            MenuSource: playedCard.Preview.Id.Entry);
++            MenuSource: playedCard.Preview.Id.Entry, Owner: playedCard.Preview.Owner);
+         if (!choices.TryTake(request, out PlanCardChoice? choice))
+         {
+             if (!HasPendingChoice)
+@@ -186,7 +209,7 @@ internal sealed partial class SimulatedCombatState :
+             0,
+             emptySpec,
+             Timing: _activeActionChoiceTiming,
+-            MenuSource: card.Preview.Id.Entry);
++            MenuSource: card.Preview.Id.Entry, Owner: card.Preview.Owner);
+         if (!choices.TryTake(request, out PlanCardChoice? plannedChoice))
+         {
+             if (!HasPendingChoice)
 diff --git a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.CardLifecycle.cs b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.CardLifecycle.cs
 index 1d63180562d8c3f98e803a1ccdbb8409e75e4322..66c260e3cd10d2e93c0b9bd1d0fd46f600dc4920 100644
 --- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.CardLifecycle.cs
@@ -2350,3 +2795,214 @@ index d5e4392d02d9084e82debc791375b09e440902fc..94d396f0935626bfcff7ca13213d32a4
          PanachePredictionState ordinarySentinelState = simulator.StateStore.Get(
              ordinarySentinel,
              () => new PanachePredictionState(ordinarySentinel));
+diff --git a/src/CoopBots.Kernel/Vendor/Engine/Common/PredictionUtils.cs b/src/CoopBots.Kernel/Vendor/Engine/Common/PredictionUtils.cs
+index 116079e..32f42cf 100644
+--- a/src/CoopBots.Kernel/Vendor/Engine/Common/PredictionUtils.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/Common/PredictionUtils.cs
+@@ -14,14 +14,11 @@ internal static class PredictionUtils
+     private delegate object MemberwiseCloneInvoker(object source);
+     private delegate void ModelCloneStageInvoker(AbstractModel model);
+     private delegate List<LocalCostModifier> LocalCostModifiersGetter(CardEnergyCost cost);
+-    private delegate bool CardBoolGetter(CardModel card);
+ 
+     private static readonly MemberwiseCloneInvoker InvokeMemberwiseClone = BuildMemberwiseCloneInvoker();
+     private static readonly ModelCloneStageInvoker InvokeDeepCloneFields = BuildModelCloneStageInvoker("DeepCloneFields");
+     private static readonly ModelCloneStageInvoker InvokeAfterCloned = BuildModelCloneStageInvoker("AfterCloned");
+     private static readonly LocalCostModifiersGetter GetLocalCostModifiers = BuildLocalCostModifiersGetter();
+-    private static readonly CardBoolGetter GetSingleTurnRetain = BuildCardBoolGetter("_hasSingleTurnRetain");
+-    private static readonly CardBoolGetter GetSingleTurnSly = BuildCardBoolGetter("_hasSingleTurnSly");
+     private static readonly Action<CardModel> DetachCardObservers = BuildCardObserverDetacher();
+ 
+     public static TModel CloneModelForSimulation<TModel>(TModel source)
+@@ -134,30 +131,11 @@ internal static class PredictionUtils
+         return dynamicMethod.CreateDelegate<LocalCostModifiersGetter>();
+     }
+ 
+-    private static CardBoolGetter BuildCardBoolGetter(string fieldName)
+-    {
+-        FieldInfo field = typeof(CardModel).GetField(
+-            fieldName,
+-            BindingFlags.Instance | BindingFlags.NonPublic)
+-            ?? throw new MissingFieldException(typeof(CardModel).FullName, fieldName);
+-        DynamicMethod dynamicMethod = new(
+-            $"CombatSolver_Get{fieldName}",
+-            typeof(bool),
+-            [typeof(CardModel)],
+-            typeof(PredictionUtils).Module,
+-            skipVisibility: true);
+-        ILGenerator il = dynamicMethod.GetILGenerator();
+-        il.Emit(OpCodes.Ldarg_0);
+-        il.Emit(OpCodes.Ldfld, field);
+-        il.Emit(OpCodes.Ret);
+-        return dynamicMethod.CreateDelegate<CardBoolGetter>();
+-    }
+-
+     public static bool NeedsEndOfTurnCleanup(CardModel card)
+     {
+         if (card.ExhaustOnNextPlay
+-            || GetSingleTurnRetain(card)
+-            || GetSingleTurnSly(card))
++            || card._hasSingleTurnRetain
++            || card._hasSingleTurnSly)
+         {
+             return true;
+         }
+diff --git a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.Dampen.cs b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.Dampen.cs
+index 6e41aec..1fedcd0 100644
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.Dampen.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.Dampen.cs
+@@ -81,14 +81,9 @@ internal sealed partial class SimulatedCombatState
+         CombatPredictionSimulator simulator,
+         DampenPower livePower)
+     {
+-        object data = PowerInternalDataField.GetValue(livePower)
++        var data = livePower._internalData as DampenPower.Data
+             ?? throw new InvalidOperationException("压制缺少内部状态。");
+-        Type dataType = data.GetType();
+-        var casters = (HashSet<Creature>)(dataType.GetField("casters")?.GetValue(data)
+-            ?? throw new MissingFieldException(dataType.FullName, "casters"));
+-        var originalUpgrades = (Dictionary<CardModel, int>)(dataType
+-            .GetField("downgradedCardsToOldUpgradeLevels")?.GetValue(data)
+-            ?? throw new MissingFieldException(dataType.FullName, "downgradedCardsToOldUpgradeLevels"));
++        var casters = data.casters;
+         IEnumerable<Creature> capturedCasters = casters.Count > 0
+             ? casters
+             : livePower.Applier is { } applier && applier.CurrentHp > 0
+@@ -102,7 +97,7 @@ internal sealed partial class SimulatedCombatState
+             ?? throw new InvalidOperationException("压制目标不是玩家。"));
+         HashSet<CardModel> liveCards = livePower.Owner.Player.PlayerCombatState?.AllCards.ToHashSet()
+             ?? throw new InvalidOperationException("压制目标没有实机战斗牌堆。");
+-        foreach ((CardModel liveCard, int level) in originalUpgrades)
++        foreach ((CardModel liveCard, int level) in data.downgradedCardsToOldUpgradeLevels)
+         {
+             if (!liveCards.Contains(liveCard))
+                 continue;
+diff --git a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.PowerLifecycle.cs b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.PowerLifecycle.cs
+index f7f4645..3d9c7e2 100644
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.PowerLifecycle.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.PowerLifecycle.cs
+@@ -1,4 +1,3 @@
+-using System.Reflection;
+ using MegaCrit.Sts2.Core.Combat;
+ using MegaCrit.Sts2.Core.Entities.Cards;
+ using MegaCrit.Sts2.Core.Entities.Creatures;
+@@ -19,10 +18,6 @@ internal readonly record struct SimulatedPowerAmountChange(
+ 
+ internal sealed partial class SimulatedCombatState
+ {
+-    private static readonly FieldInfo PowerInternalDataField =
+-        typeof(PowerModel).GetField("_internalData", BindingFlags.Instance | BindingFlags.NonPublic)
+-        ?? throw new MissingFieldException(typeof(PowerModel).FullName, "_internalData");
+-
+     private List<SimulatedPowerAmountChange>? _pendingPowerAmountChanges;
+     private Dictionary<OrbitPower, int>? _orbitEnergyRemainders;
+     private Dictionary<PaleBlueDotPower, bool>? _paleBlueDotActivated;
+@@ -87,13 +82,9 @@ internal sealed partial class SimulatedCombatState
+ 
+     private static bool ReadPaleBlueDotActivated(PaleBlueDotPower power)
+     {
+-        object data = PowerInternalDataField.GetValue(power)
++        var data = power._internalData as PaleBlueDotPower.Data
+             ?? throw new InvalidOperationException("苍蓝星球没有内部回合状态。");
+-        FieldInfo field = data.GetType().GetField(
+-            "alreadyActivatedThisTurn",
+-            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+-            ?? throw new MissingFieldException(data.GetType().FullName, "alreadyActivatedThisTurn");
+-        return (bool)field.GetValue(data)!;
++        return data.alreadyActivatedThisTurn;
+     }
+ 
+     public void SetPaleBlueDotActivated(PaleBlueDotPower power, bool activated)
+diff --git a/src/CoopBots.Kernel/KernelPlanningState.Facts.cs b/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
+index 151566f..2ce7ade 100644
+--- a/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
++++ b/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
+@@ -14,6 +14,7 @@ using MegaCrit.Sts2.Core.Entities.Players;
+ using MegaCrit.Sts2.Core.Models;
+ using MegaCrit.Sts2.Core.Models.Cards;
+ using MegaCrit.Sts2.Core.Models.Powers;
++using MegaCrit.Sts2.Core.Saves.Runs;
+ 
+ namespace CoopBots.Kernel;
+ 
+@@ -89,7 +90,7 @@ public sealed partial class KernelSession
+ 
+         internal bool Append()
+         {
+-            text.Append(";planning-facts-v=4;game=").Append(typeof(CardModel).Module.ModuleVersionId.ToString("D"));
++            text.Append(";planning-facts-v=5;game=").Append(typeof(CardModel).Module.ModuleVersionId.ToString("D"));
+             foreach (var player in session.Combat.Players)
+             {
+                 var state = session.simulator.State.GetPlayerCombatState(player);
+@@ -599,18 +600,37 @@ public sealed partial class KernelSession
+         private void AppendObjectFields(object value, Type type, int depth)
+         {
+             if (depth > 32) { Unavailable("cyclic-captured-state"); return; }
+-            foreach (var field in OrderedFields.GetOrAdd(type, static valueType =>
+-                valueType.GetFields(Fields | BindingFlags.DeclaredOnly)
+-                    .Where(field => !field.IsStatic &&
+-                        // Native AfterCloned clears this flag. Its only reader
+-                        // selects the forge animation when the blade changes piles.
+-                        (valueType != typeof(SovereignBlade) || field.Name != "_createdThroughForge"))
+-                    .OrderBy(field => field.Name, StringComparer.Ordinal).ToArray()))
++            foreach (var field in ComparableFields(type))
+             {
+                 text.Append('/').Append(type.Name).Append('.').Append(field.Name).Append('=');
+                 AppendValue(field.GetValue(value), depth + 1);
+             }
+         }
++        private static FieldInfo[] ComparableFields(Type type) =>
++            OrderedFields.GetOrAdd(type, static owner => owner.GetFields(Fields | BindingFlags.DeclaredOnly)
++                .Where(field => !field.IsStatic && !IsNonCombatField(owner, field.Name))
++                .OrderBy(field => field.Name, StringComparer.Ordinal).ToArray());
++
++        private static bool IsNonCombatField(Type owner, string name) => name switch
++        {
++            // Native AfterCloned clears this flag. Its only reader selects the forge animation.
++            "_createdThroughForge" => owner == typeof(SovereignBlade),
++            "_extraHoverTips" => owner == typeof(MegaCrit.Sts2.Core.Models.Relics.DustyTome) ||
++                owner == typeof(MegaCrit.Sts2.Core.Models.Relics.ArchaicTooth) ||
++                owner == typeof(MegaCrit.Sts2.Core.Models.Relics.TouchOfOrobas),
++            "_vfx" => owner == typeof(DemonFormPower) || owner == typeof(EchoFormPower) ||
++                owner == typeof(ReaperFormPower) || owner == typeof(SerpentFormPower) ||
++                owner == typeof(VoidFormPower),
++            // The merchant exposes this operation handle for native tests.
++            "<LastPurchaseEverythingTask>k__BackingField" =>
++                owner == typeof(MegaCrit.Sts2.Core.Models.Relics.LordsParasol),
++            _ => false
++        };
++
++        private static bool IsNativeSaveFact(Type type) =>
++            type == typeof(SerializableCard) || type == typeof(SerializableEnchantment) ||
++            type == typeof(SavedProperties);
++
+         private void AppendValue(object? value, int depth)
+         {
+             if (depth > 32) { Unavailable("cyclic-captured-state"); return; }
+@@ -620,9 +640,26 @@ public sealed partial class KernelSession
+             if (value is float f) { text.Append(BitConverter.SingleToInt32Bits(f)); return; }
+             if (value is decimal dec) { foreach (var bit in decimal.GetBits(dec)) text.Append(bit).Append(':'); return; }
+             var type = value.GetType();
++            // A native ModelId is a value identity, even though the game uses a reference record.
++            if (type == typeof(ModelId) && value is ModelId id)
++            {
++                text.Append("model-id(");
++                AppendValue(id.Category, depth + 1);
++                text.Append('/');
++                AppendValue(id.Entry, depth + 1);
++                text.Append(')');
++                return;
++            }
+             if (value is Type modelType)
+             { text.Append(modelType.AssemblyQualifiedName); return; }
+             if (type.IsPrimitive || type.IsEnum) { text.Append(Convert.ToString(value, CultureInfo.InvariantCulture)); return; }
++            if (IsNativeSaveFact(type))
++            {
++                text.Append(type.Name).Append('{');
++                AppendObjectFields(value, type, depth + 1);
++                text.Append('}');
++                return;
++            }
+             if (value is CardModel card) { AppendCardAddress(card); return; }
+             if (value is PredictedCard predicted) { AppendCardAddress(predicted.Original); return; }
+             if (value is Creature creature) { text.Append(CreatureAddress(creature)); return; }

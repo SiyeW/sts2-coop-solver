@@ -113,7 +113,7 @@ internal sealed partial class Advisor
         }
         openChoices.Clear();
         ClearNativeChoices();
-        SetPinned("");
+        nextHud=0;
     }
     private sealed class PendingHand(GameAction action,KernelSession? root,Move? move,KernelChoice[] choices)
     {
@@ -127,18 +127,48 @@ internal sealed partial class Advisor
         internal PotionRoute<DisplayedPotion>[] PotionRows=System.Array.Empty<PotionRoute<DisplayedPotion>>();
         internal object? LastOptions;
         internal SeedRoute? Incumbent;
+        internal (ulong Owner,int Ordinal,bool End,NativeAutoMenu.Offer Offer)? LiveOffer;
         internal BattleExchange? Battle;
         internal BattleExchange.Position? Before;
         internal void StartProbe(SearchMemoryBudget memory,string? directory,FightEvaluation evaluation)
         {
             if(Probe==null && Root!=null && Move!=null)
-                Probe=new(Root,Move,MenuMeter,memory,Battle,Before,directory,Incumbent,evaluation);
+            {
+                var locked=new Dictionary<ulong,int>(ResolvedEnemyChoices);
+                var observed=LiveOffer;
+                Probe=new(Root,Move,MenuMeter,memory,Battle,Before,directory,Incumbent,evaluation,
+                    locked.Count==0 && observed==null?null:choices=>
+                        MatchesEnemyChoices(locked,choices) && MatchesLiveOffer(observed,choices));
+            }
         }
         internal InteractiveSearch.Line? Rendered;
         internal HudPlan? Display;
         internal bool Waiting;
         internal PotionModel? Potion;
         internal readonly List<(ulong Owner,uint Id)> ObservedMenus=new();
+        internal readonly HashSet<(ulong Owner,uint Id)> EndMenus=new();
+        internal readonly Dictionary<ulong,int> ResolvedEnemyChoices=new();
+        internal bool Accepts(IEnumerable<KernelChoice> choices)=>MatchesEnemyChoices(ResolvedEnemyChoices,choices) &&
+            MatchesLiveOffer(LiveOffer,choices);
+        private static bool MatchesLiveOffer((ulong Owner,int Ordinal,bool End,NativeAutoMenu.Offer Offer)? observed,
+            IEnumerable<KernelChoice> choices)=>observed is not {} menu ||
+            choices.Where(choice=>choice.Owner==menu.Owner && IsEndChoice(choice)==menu.End && choice.Options is {Count:>0})
+                .ElementAtOrDefault(menu.Ordinal) is {} match && menu.Offer.Matches(match);
+        internal void ObserveOffer(ulong owner,int ordinal,bool end,NativeAutoMenu.Offer offer)
+        {
+            if(LiveOffer is {} old && old.Owner==owner && old.Ordinal==ordinal && old.End==end && old.Offer.Same(offer))return;
+            LiveOffer=(owner,ordinal,end,offer);
+            Probe?.Cancel();Probe=null;
+            PotionRows=System.Array.Empty<PotionRoute<DisplayedPotion>>();LastOptions=null;
+            if(!Accepts(Choices))Choices=System.Array.Empty<KernelChoice>();
+            if(!Accepts(ActiveRecommendations))ActiveRecommendations=System.Array.Empty<KernelChoice>();
+            if(Rendered!=null && !Accepts(HandChoiceProbe.FirstChoices(Rendered)))
+            {Rendered=null;Display=null;}
+        }
+        private static bool MatchesEnemyChoices(IReadOnlyDictionary<ulong,int> locked,IEnumerable<KernelChoice> choices)=>locked.All(answer=>
+            choices.FirstOrDefault(choice=>choice.Owner==answer.Key && choice.Effect=="ApplyKnowledgeCurse" && IsEndChoice(choice)) is {} selected &&
+            selected.Options is {} options && (uint)answer.Value<(uint)options.Count && selected.Cards.Count==1 &&
+            selected.Cards[0]==options[answer.Value]);
         internal KernelChoice[] ActiveRecommendations=System.Array.Empty<KernelChoice>();
     }
     private readonly Dictionary<GameAction,PendingHand> openChoices=new();
@@ -146,7 +176,7 @@ internal sealed partial class Advisor
         openChoices.Values.Concat(nativeChoices.Values.Where(pending=>pending.Potion!=null)).Concat(potionHooks.Values)
             .Concat(turnStartPending==null?System.Array.Empty<PendingHand>():new[]{turnStartPending}).Distinct();
     private IEnumerable<PendingHand> WaitingChoices=>PendingChoices.Where(s=>s.Waiting);
-    private bool SelectingHand=>WaitingChoices.Any() || NPlayerHand.Instance?.IsInCardSelection==true;
+    private bool SelectingHand=>WaitingChoices.Any() || NativeAutoMenu.SelectionVisible();
     private void RecordInputGroup(TapeGroup group)
     {
         exchange?.Append(group);
@@ -275,9 +305,9 @@ internal sealed partial class Advisor
         if(System.Threading.Volatile.Read(ref restarting)!=0 || !WaitingChoices.Any() ||
             System.Environment.TickCount64<nextChoicePaint)return;
         nextChoicePaint=System.Environment.TickCount64+100;
-        var messages=new List<string>();
         foreach(var s in WaitingChoices)
         {
+            RefreshVisibleOffer(s);
             bool wantProbe=searchEnabled && SearchCapacity.OpeningPercent<100 && !manuallyPaused;
             if(wantProbe && s.Probe==null && s.Root!=null && s.Move!=null)
             {
@@ -323,27 +353,13 @@ internal sealed partial class Advisor
                 (answer?.Route?.Ending is not {} candidate || AnytimeSearch.ComparePlans(candidate,answer.Route.Steps.Length,
                     old,kept.Steps.Length,answer.Route.Rounds,kept.Rounds)<0))
                 answer=new(HandChoiceProbe.FirstChoices(kept),kept);
-            var choices=answer?.Route?.Ending?.Verified==true?answer.Choices:s.Rendered?.Ending?.Verified==true?s.Choices:System.Array.Empty<KernelChoice>();
+            var choices=answer?.Route?.Ending?.Verified==true?answer.Choices:s.Rendered?.Ending?.Verified==true?HandChoiceProbe.FirstChoices(s.Rendered):System.Array.Empty<KernelChoice>();
+            if(!s.Accepts(choices))choices=System.Array.Empty<KernelChoice>();
             s.ActiveRecommendations=choices;
-            var players=CombatManager.Instance.DebugOnlyGetState()?.Players;
-            string left=players?.FirstOrDefault(p=>p.NetId==s.Action.OwnerId)?.Character.Title.GetFormattedText()+" · ";
+
             if(choices.Length==0)continue;
-            bool valid=true;
-            // Subsequent dependent menus can describe a different hand.
-            var checkedOwners=new HashSet<ulong>();
-            foreach(var c in choices)
-            {
-                if(checkedOwners.Add(c.Owner) && !MatchesVisibleHand(c))
-                {
-                    valid=false;s.Display=null;s.Rendered=null;continue;
-                }
-                string verb=c.Effect switch {"Discard"=>"弃掉","Exhaust"=>"消耗","MoveToHand"=>"取回","Modify" when (s.Action as PlayCardAction)?.CardModelId.Entry=="TRANSFIGURE"=>"添加重放",_=>"选择"};
-                int seat=CombatManager.Instance.DebugOnlyGetState()?.Players.ToList().FindIndex(p=>p.NetId==c.Owner)??-1;
-                string actor=c.Owner==s.Action.OwnerId?"":seat>=0?$"P{seat+1} ":left;
-                messages.Add(answer?.Route!=null || s.Choices.Length>0?actor+(c.Cards.Count==0?"跳过选择":verb+" "+ChoiceNames(c,live:true)):actor+"本回合建议"+verb+" "+ChoiceNames(c,live:true));
-            }
             var displaySide=sharedOpening?this:liveAdvisor!;
-            if(valid && answer?.Route is {Ending:{Verified:true}} line && !ReferenceEquals(line,s.Rendered) && s.Root!=null &&
+            if(answer?.Route is {Ending:{Verified:true}} line && !ReferenceEquals(line,s.Rendered) && s.Root!=null &&
                 CombatManager.Instance.DebugOnlyGetState() is {} room)
             {
                 var text=FormatSteps(room,line.Steps,s.Root.TurnNumber,s.Root,displaySide.targetNames);
@@ -352,7 +368,7 @@ internal sealed partial class Advisor
                 s.Rendered=line;nextHud=0;
             }
         }
-        SetPinned(string.Join("\n",messages));
+        nextHud=0;
     }
     private void FinishChoice(GameAction action)
     {
@@ -365,7 +381,6 @@ internal sealed partial class Advisor
         if(!nativeChoices.Values.Contains(s))s.Probe?.Cancel();
         nextChoicePaint=0;
         nextHud=0;share?.RefreshGraph();
-        if(!WaitingChoices.Any())SetPinned("");
     }
     private void OnNativeAction(GameAction action)
     {

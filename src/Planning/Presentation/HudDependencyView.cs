@@ -186,7 +186,7 @@ internal sealed class HudDependencyView
         if(count==0)return;
         float damage=Width(Ui.Text("ui.067"),HudTypography.Detail);
         float change=Width(Ui.Text("ui.068"),HudTypography.Detail);
-        layouts=Enumerable.Repeat(new ColumnLayout(0,damage,change,0,0),count).ToArray();
+        layouts=new ColumnLayout[count];
         var projection=HudRouteProjection.Create(graph,shownPlan,executed,readyRound,ready,potionMenu);
         var display=projection.Actions;
         var text=display.ToDictionary(action=>action.Step,Describe);
@@ -203,8 +203,8 @@ internal sealed class HudDependencyView
             var layout=layouts[action.Seat];
             layouts[action.Seat]=layout with {
                 Description=Math.Max(layout.Description,DescriptionWidth(description)),
-                Damage=Math.Max(layout.Damage,MetricWidth(description.Damage)),
-                Change=Math.Max(layout.Change,MetricWidth(description.Change)),
+                Damage=description.Damage==null?layout.Damage:Math.Max(layout.Damage,Math.Max(damage,MetricWidth(description.Damage))),
+                Change=description.Change==null?layout.Change:Math.Max(layout.Change,Math.Max(change,MetricWidth(description.Change))),
                 Lead=(description.Damage??description.Change) is {} value
                     ?Math.Max(layout.Lead,HudTypography.ExtraGapAfterMetricRule(value.Text)):layout.Lead
             };
@@ -251,12 +251,14 @@ internal sealed class HudDependencyView
         var ends=new Dictionary<int,float>();
         foreach(var (step,seat,description) in prompts)
         {
+            bool even=laneActions[seat]++%2==0;
             if(seat>=firstSeat && seat<firstSeat+columns)
             {
+                var layout=layouts[seat];
                 var box=Cell(line);box.Name="HudPotionChoice";
-                AddFields(box,description,default,true);
+                AddFields(box,description,layout,even);
                 AddCell(seat,box,laneEnd[seat]);
-                var tile=new Tile(box,description,default,DescriptionWidth(description)+CellPadding,true);
+                var tile=new Tile(box,description,layout,DescriptionWidth(description)+layout.MetricsWidth+CellPadding,even);
                 if(step.HasValue)tiles.Add(step.Value,tile);else headerTiles.Add(tile);
             }
             laneEnd[seat]+=line;
@@ -485,7 +487,7 @@ internal sealed class HudDependencyView
             inset.Resized+=FitChoice;FitChoice();
         }
         if(layout.MetricsWidth==0)return;
-        var divider=HudTypography.ActionMetricRule(text.Damage!=null || text.Change!=null,continuous:true);
+        var divider=HudTypography.ActionMetricRule(continuous:true);
         divider.Name="HudGraphMetricRule";
         divider.CustomMinimumSize=new(1+layout.Lead,0);
         row.AddChild(divider);

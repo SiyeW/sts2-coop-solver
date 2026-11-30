@@ -41,16 +41,22 @@ internal sealed class SearchHistory
 
     internal void RecordMemory(object key,long work,long used,long revision,bool continuous=false)
     {
-        work=Advance(key,work,continuous);
+        if(!ReferenceEquals(scope,key))work=Advance(key,work,continuous);
+        else
+        {
+            work+=scopeOffset;
+            if(work>visits){visits=work;published=null;}
+        }
         memoryRevision=revision;
-        AddMemory(work,used);
+        // Publication can arrive after the next result refresh. Its own work
+        // counter still determines where it belongs on the memory trace.
+        if(memory.Count==0 || work>=memory[^1].Visits)AddMemory(work,used);
     }
 
     private void AddMemory(long work,long used)
     {
         if(memory.Count!=0 && memory[^1].Visits==work && memory[^1].Bytes==used)return;
-        // During a census the published estimate remains the current HUD
-        // value. Keep both ends of a constant interval without storing each refresh.
+        // Keep both ends of a measured constant interval.
         if(memory.Count>=2 && memory[^1].Bytes==used && memory[^2].Bytes==used)
             memory[^1]=new(work,used);
         else memory.Add(new(work,used));
@@ -83,8 +89,7 @@ internal sealed class SearchHistory
             }
         }
 
-        if(bytes is long used)AddMemory(work,used);
-        else if(memory.Count>0)AddMemory(work,memory[^1].Bytes);
+        if(bytes is long used && (memory.Count==0 || used!=memory[^1].Bytes))AddMemory(work,used);
     }
 
     internal HudSearchHistory? Snapshot(int limitMb)

@@ -87,6 +87,10 @@ function Build-Library([string]$Name, [string]$SourceDir, [string[]]$References 
 Build-Library 'CoopSolver' "$project/src"
 Build-Library 'CoopSolver.Planning' "$project/src/Planning" @($kernelReference, $ritsu)
 $out = Join-Path $BuildDir 'CoopSolver'
+. "$PSScriptRoot/check-game-members.ps1"
+Test-GameMembers -GameData $data -Assemblies @(
+    "$out/CoopSolver.dll", "$BuildDir/CoopSolver.Planning/CoopSolver.Planning.dll", $KernelDll
+) -Report "$BuildDir/game-member-audit.json"
 Copy-Item -LiteralPath "$BuildDir/CoopSolver.Planning/CoopSolver.Planning.dll" -Destination $out -Force
 Copy-Item -LiteralPath $KernelDll -Destination "$out/CoopBots.Kernel.dll" -Force
 

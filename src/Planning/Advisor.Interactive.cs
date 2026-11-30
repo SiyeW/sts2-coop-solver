@@ -69,20 +69,21 @@ internal sealed partial class Advisor
     private CombatState? targetLabelBattle;
     private Dictionary<uint,string> targetNames=>(owner??this).battleTargetNames;
     private string liveMessage="",lastTrim="";
-    private bool pendingCheckVisible,routeDiverged;
+    private bool pendingCheckVisible,routeDiverged,pendingInputMatched;
     private HudPlan? transitionPlan;
 
-    private void RejectLiveRoute()
+    private void RejectLiveRoute(bool deviated=true)
     {
-        if(transitionPlan is {} prior)
+        if(deviated && transitionPlan is {} prior)
         {
             var controller=owner??this;
             if(prior.Outcome is "胜" or "败")controller.liveChanges.Depart(prior.TeamLoss);
             controller.ClearLiveHistory();
         }
-        routeDiverged|=transitionPlan!=null;
+        routeDiverged|=deviated && transitionPlan!=null;
         transitionPlan=null;pendingCheckVisible=false;shownLine=pendingSuffix=null;orderedMove=null;savedResult=null;
-        liveMessage="实战偏离原路线";
+        pendingInputMatched=false;
+        liveMessage=deviated?"实战偏离原路线":"正在搜索当前盘面";
         if(owner!=null)owner.nextHud=0;
     }
 
@@ -186,6 +187,7 @@ internal sealed partial class Advisor
         transitionPlan=plan;
         ClearRecommendations();
         shownLine=pendingSuffix=tail;savedResult=null;pendingCheckVisible=true;
+        pendingInputMatched=true;
         lastTrim=liveMessage="已验证队友动作的换序 · 正在核对盘面";
         return true;
     }
@@ -197,7 +199,7 @@ internal sealed partial class Advisor
         if(displayedPotion?.Line is {} selected && ReferenceEquals(potionRoot,previousRoot))
         {shownLine=selected;earlierPlan=displayedPotion.Result.Hud;}
         var activeOrder=orderedMove;orderedMove=null;
-        pendingSuffix=null;lastPublication=null;pendingCheckVisible=false;lastTrim="";
+        pendingSuffix=null;lastPublication=null;pendingCheckVisible=pendingInputMatched=false;lastTrim="";
         transitionPlan=earlierPlan;
         var actual=fresh.PlanningState(fresh.Party.Select(p=>p.NetId));
         if(owner is {} controller)
@@ -220,6 +222,7 @@ internal sealed partial class Advisor
         {
             ClearRecommendations();
             shownLine=pendingSuffix=chosen;savedResult=null;pendingCheckVisible=true;
+            pendingInputMatched=true;
             liveMessage="正在核对选牌后的余线";return;
         }
         if(previousRoot!=null && (TryReadyBeforeVictory(fresh,previousRoot,earlierPlan) ||
@@ -252,6 +255,7 @@ internal sealed partial class Advisor
         {
             var rest=shownLine with {Kills=null,Rounds=null,Steps=shownLine.Steps.Skip(used).ToArray(),Trail=shownLine.Trail.Skip(used).ToArray(),Recipes=shownLine.Recipes.Skip(used).ToArray(),FirstHp=null};
             savedResult=null;shownLine=rest;pendingSuffix=rest;pendingCheckVisible=true;
+            pendingInputMatched=true;
             lastTrim=liveMessage=$"已执行 {used} 步 · "+(exact?"盘面匹配，复核余线":"动作匹配，复核余线");
             return;
         }
@@ -298,6 +302,7 @@ internal sealed partial class Advisor
         if(ReadyBeforeVictoryContinuation(line,previous,fresh,completedInputs,round) is not {} tail)return false;
         ClearRecommendations();
         shownLine=pendingSuffix=tail;savedResult=null;pendingCheckVisible=true;
+        pendingInputMatched=true;
         lastTrim=liveMessage="提前结束回合 · 正在复核余线";
         return true;
     }
@@ -420,7 +425,7 @@ internal sealed partial class Advisor
             clearSavedRoutesOnWrite=true;
             try{ClearSavedRoutes();}
             catch(Exception error) when(error is System.IO.IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
-            {archiveError="本机旧路线未清除："+error.Message;}
+            {RecordArchiveError("本机旧路线未清除：",error);}
         }
         foreach(var side in new[]{this,liveAdvisor!})
         {
@@ -429,7 +434,7 @@ internal sealed partial class Advisor
             side.savedResult=null;side.archivedSeed=null;side.pendingRouteArchive=null;
             side.shownLine=side.pendingSuffix=side.lastPublication=null;
             side.ClearRecommendations();side.orderedMove=null;
-            side.transitionPlan=null;side.routeDiverged=side.pendingCheckVisible=false;side.lastTrim=side.liveMessage="";
+            side.transitionPlan=null;side.routeDiverged=side.pendingCheckVisible=side.pendingInputMatched=false;side.lastTrim=side.liveMessage="";
             side.potions.Clear();side.displayedPotion=null;side.lastSaved=side.lastOffers=side.lastPromotions=null;
             side.running=false;side.activeTime.Stop();side.openingWanted=side.followWanted=false;
         }
@@ -496,7 +501,7 @@ internal sealed partial class Advisor
             }
             if(update.SuffixFailed && pendingCheckVisible)
             {
-                RejectLiveRoute();
+                RejectLiveRoute(deviated:!pendingInputMatched);
             }
             if(update.Result is {} line && !ReferenceEquals(lastPublication,line))
             {
@@ -543,7 +548,7 @@ internal sealed partial class Advisor
             (owner??this).dependencyGraphs.ReuseRound(model,root,value,confirmed.Turn,retained);
         }
         bool reconciled=pendingCheckVisible && lastTrim.Length>0;
-        orderedMove=null;transitionPlan=null;routeDiverged=pendingCheckVisible=false;
+        orderedMove=null;transitionPlan=null;routeDiverged=pendingCheckVisible=pendingInputMatched=false;
         shownLine=value;(owner??this).nextHud=0;
         liveMessage=Follow?(reconciled?lastTrim.Split('·')[0]+"· 已复算可继续执行的步骤":"当前盘面已复算"):"";
         Publish(record);

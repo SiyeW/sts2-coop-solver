@@ -25,16 +25,17 @@ internal sealed class HandChoiceProbe
     private readonly Action slice;
     private int scheduled;
     private volatile bool finished;
+    internal bool Finished=>finished && !cancelled;
     internal void Cancel(){cancelled=true;Pump();}
     internal void Pump()
     {
         if(finished || !cancelled && (paused || memory.Waiting(active:true)) || Interlocked.CompareExchange(ref scheduled,1,0)!=0)return;
         InteractiveSearch.Dispatcher.Post(slice,true);
     }
-    internal HandChoiceProbe(KernelSession root,Move move,SimulationMeter meter,SearchMemoryBudget memory,BattleExchange? battle=null,BattleExchange.Position? before=null,string? directory=null,SeedRoute? incumbent=null,FightEvaluation? evaluation=null)
+    internal HandChoiceProbe(KernelSession root,Move move,SimulationMeter meter,SearchMemoryBudget memory,BattleExchange? battle=null,BattleExchange.Position? before=null,string? directory=null,SeedRoute? incumbent=null,FightEvaluation? evaluation=null,Func<IReadOnlyList<KernelChoice>,bool>? accept=null)
     {
         this.memory=memory;
-        var scan=TryChoices(root,move,meter,battle,before,directory,incumbent,evaluation).GetEnumerator();
+        var scan=TryChoices(root,move,meter,battle,before,directory,incumbent,evaluation,accept).GetEnumerator();
         slice=()=>{
             try
             {
@@ -61,17 +62,20 @@ internal sealed class HandChoiceProbe
         MoveKind.Potion=>step.Slot==move.Slot && step.Id==move.Key,
         _=>step.Id=="end"
     };
-    private IEnumerable<bool> TryChoices(KernelSession root,Move move,SimulationMeter meter,BattleExchange? battle,BattleExchange.Position? before,string? directory,SeedRoute? incumbent,FightEvaluation? evaluation)
+    private IEnumerable<bool> TryChoices(KernelSession root,Move move,SimulationMeter meter,BattleExchange? battle,BattleExchange.Position? before,string? directory,SeedRoute? incumbent,FightEvaluation? evaluation,Func<IReadOnlyList<KernelChoice>,bool>? accept)
     {
-        using var search=new AnytimeSearch(root){Evaluation=evaluation??new(),RequiredFirst=move,HelperMeter=meter};search.TrackTree(memory.Trees);
-        var family=new ActionFrontier(root,move);
+        using var search=new AnytimeSearch(root){Evaluation=evaluation??new(),RequiredFirst=move,RequiredChoices=accept,HelperMeter=meter};search.TrackTree(memory.Trees);
+        var family=new ActionFrontier(root,move,accept);
         object? published=null;
+        PotionRoute<InteractiveSearch.Line>[]? publishedOffers=null;
         void Publish()
         {
             InteractiveSearch.Line? line=null;
-            var found=search.PotionRoutes.Rows;
-            if(!ReferenceEquals(found,Options))
+            var candidates=search.PotionRoutes.Rows;
+            if(!ReferenceEquals(candidates,publishedOffers))
             {
+                publishedOffers=candidates;
+                var found=accept==null?candidates:candidates.Where(row=>accept(FirstChoices(row.Value))).ToArray();
                 var prior=Options;
                 if(battle!=null)foreach(var row in found)
                 {
@@ -94,7 +98,7 @@ internal sealed class HandChoiceProbe
                     end.RemainingEnemies,end.RemainingEnemyHp,search.BestBottlesLeft,search.BestRisks,0,meter.Actions,search.Nodes,
                     search.BestFirstHp,search.BestRecipes,Kills:search.BestKills,Rounds:search.BestRoundHp);
             }
-            if(line!=null && FirstChoices(line) is {Length:>0} menu)
+            if(line!=null && FirstChoices(line) is {Length:>0} menu && (accept==null || accept(menu)))
             {
                 // The forced move is the FIRST action of this seed (with its
                 // actual menu answer). Attach to the position BEFORE playing it.
@@ -127,7 +131,9 @@ internal sealed class HandChoiceProbe
         foreach(var retained in Retained())
         {
             if(retained.Steps.FirstOrDefault() is not {} input || input.Seat!=root.Party[move.Seat].NetId ||
-                input.Target!=move.Target || !Matches(input,move))continue;
+                input.Target!=move.Target || !Matches(input,move) ||
+                accept!=null && !accept((input.Choices??Array.Empty<KernelChoice>()).Concat(
+                    input.Turn?.Choices??Array.Empty<KernelChoice>()).ToArray()))continue;
             var candidate=retained;
             if(move.Kind==MoveKind.Card)
             {

@@ -59,6 +59,7 @@ internal static partial class Ui
         ["动作未完成"]="status.047",
         ["选牌未完成"]="status.048",
         ["无法核对当前选择"]="status.049",
+        ["意外的选牌"]="status.049",
         ["选牌与路线不符"]="status.050",
         ["药水槽已变化"]="status.051",
         ["目标已变化"]="status.052",
@@ -74,9 +75,8 @@ internal static partial class Ui
         ["共享路线过大"]="status.062",
         ["路线中有敌方招式按攻击意图结算。"]="status.063",
         ["部分战斗效果的实机结算仍待核对。"]="status.064",
-        [" 悬停查看详情。"]="status.065",
         ["（按攻击意图结算）"]="status.066",
-        ["内存已达到搜索上限，计算暂停。"]="status.067",
+        ["搜索因内存回收不足而停滞"]="status.067",
         ["核对中"]="extra.checking",
         ["等待搜索"]="extra.waiting_search",
         ["主机已关闭广播"]="extra.host_disabled",
@@ -84,6 +84,9 @@ internal static partial class Ui
         ["正在核对选牌后的余线"]="extra.checking_after_choice",
         ["提前结束回合 · 正在复核余线"]="extra.early_end",
         ["本机旧路线未清除："]="extra.old_routes_not_removed",
+        ["本机路线读取失败："]="notice.routes_read_failed",
+        ["本机路线未写入："]="notice.routes_save_failed",
+        ["本机权重未写入："]="notice.weights_not_saved",
         ["模拟胜利"]="extra.sim_win",
         ["全队倒下"]="extra.party_down",
         ["完整路线 · 全队倒下"]="extra.complete_loss",
@@ -93,7 +96,6 @@ internal static partial class Ui
         ["达到验证预算"]="extra.validation_budget",
         ["原路线未通过复算："]="extra.original_replay_failed",
         ["动作进度组合超出验证范围"]="extra.progress_combinations",
-        ["原路线终点缺少可比较的盘面"]="extra.original_end_missing",
         ["达到换序验证预算"]="extra.reorder_budget",
         ["已验证，箭头简化达到预算"]="extra.simplify_budget",
         ["换序后缺少可比较的盘面"]="extra.reorder_state_missing",
@@ -122,29 +124,103 @@ internal static partial class Ui
     private static readonly Regex legacyStatusPattern=new(
         @"已执行 (?<played>\d+) 步|提前执行第 (?<early>\d+) 步|累计模拟 (?<visits>[\d.kMB]+) 次|"+
         string.Join("|",legacyStatuses.Keys.OrderByDescending(value=>value.Length).Select(Regex.Escape)),RegexOptions.Compiled);
-    private static readonly Regex legacyGraphError=new(@"^第(?<round>\d+)回合(?<status>分列图生成失败|仅支持原顺序)：(?<reason>.*)$",RegexOptions.Compiled);
+    private static readonly Regex legacyGraphError=new(@"^第(?<round>\d+)回合(?<status>分列图生成失败|仅支持原顺序)：(?<reason>.*)$",
+        RegexOptions.Compiled|RegexOptions.Singleline);
+    private static readonly Regex graphStepFailure=new(
+        @"^(?:原路线未通过复算|无法恢复该回合起点)：#(?<step>\d+) P(?<seat>\d+) (?<move>.+?) · (?<cause>.*)$",
+        RegexOptions.Compiled|RegexOptions.Singleline);
     private static readonly Regex graphEffectState=new(
-        @"facts-unavailable:(?:missing-captured-power-state|unqualified-internal-power-state):(?<type>[\w.]+)",
+        @"facts-unavailable:(?<cause>missing-captured-power-state|unqualified-internal-power-state|unqualified-field):(?<type>[\w.]+)",
         RegexOptions.Compiled);
 
-    internal static string Status(string raw)
+    internal static string Warning(string raw)
     {
+        const string legacyHoverSuffix="悬停查看详情。";
+        if(raw.EndsWith(legacyHoverSuffix,StringComparison.Ordinal))
+            raw=raw[..^legacyHoverSuffix.Length].TrimEnd();
+        if(raw=="内存已达到搜索上限，计算暂停。")return "";
         var graph=legacyGraphError.Match(raw);
         if(graph.Success)
         {
-            string reason=Status(graph.Groups["reason"].Value);
-            reason=graphEffectState.Replace(reason,match=>
+            if(graph.Groups["status"].Value=="仅支持原顺序")return "";
+            string rawReason=graph.Groups["reason"].Value.Trim();
+            const string missingEndpoint="原路线终点缺少可比较的盘面";
+            if(rawReason.StartsWith(missingEndpoint,StringComparison.Ordinal))
+                rawReason=rawReason[missingEndpoint.Length..].Trim().TrimStart('·','：',':').TrimStart();
+            var step=graphStepFailure.Match(rawReason);
+            string rawCause=step.Success?step.Groups["cause"].Value.Trim():rawReason;
+            if(rawCause=="无法复算原行动顺序")rawCause="";
+            string? cause=GraphFailureReason(rawCause);
+            string label=cause??Text("notice.graph_unknown_cause");
+            if(step.Success)
             {
-                string type=match.Groups["type"].Value.Split('.')[^1];
-                var power=MegaCrit.Sts2.Core.Models.ModelDb.All.OfType<MegaCrit.Sts2.Core.Models.PowerModel>()
-                    .FirstOrDefault(model=>model.GetType().Name==type);
-                return power?.Title.GetFormattedText() is {Length:>0} name?name+" ("+type+")":type;
-            });
-            string key=graph.Groups["status"].Value=="仅支持原顺序"?"extra.round_original_order":"extra.round_graph_error";
-            return Text(key,graph.Groups["round"].Value,reason);
+                string move=step.Groups["move"].Value;
+                string? name=move=="结束回合"?Text("route.end_turn"):
+                    MegaCrit.Sts2.Core.Localization.LocString.GetIfExists("cards",move+".title")?.GetFormattedText()??
+                    MegaCrit.Sts2.Core.Localization.LocString.GetIfExists("potions",move+".title")?.GetFormattedText();
+                label=Text("notice.graph_step",step.Groups["step"].Value,step.Groups["seat"].Value,
+                    name is {Length:>0}?" "+name:"",label);
+            }
+            return Text("extra.round_graph_error",graph.Groups["round"].Value,label);
         }
-        // Match against the original string. Translated text is never parsed again.
-        return legacyStatusPattern.Replace(raw,match=>
+        int separator=raw.IndexOf('：');
+        if(separator>=0 && legacyStatuses.TryGetValue(raw[..(separator+1)],out var keyForPrefix))
+        {
+            string details=raw[(separator+1)..].Trim();
+            if(legacyStatuses.TryGetValue(details,out var reason))
+                return Text(keyForPrefix)+Text(reason);
+            if(keyForPrefix=="status.055")
+            {
+                string[] mod=details.Split(" · ",2,StringSplitOptions.None);
+                return Text(keyForPrefix)+mod[0];
+            }
+            const string enemyMove="enemy-move-unmodeled:";
+            if(keyForPrefix=="status.057" && details.StartsWith(enemyMove,StringComparison.Ordinal) &&
+                details[enemyMove.Length..].Split('/',2)[0] is {Length:>0} enemy &&
+                MegaCrit.Sts2.Core.Localization.LocString.GetIfExists("monsters",enemy+".name")?.GetFormattedText() is {Length:>0} name)
+                return Text(keyForPrefix)+name;
+            return WarningTitle(Text(keyForPrefix));
+        }
+        return WarningPunctuation(Status(raw));
+    }
+
+    private static string? GraphFailureReason(string raw)
+    {
+        string? key=raw switch
+        {
+            "手牌身份变化" or "planned-card-not-found"=>"notice.graph_card_missing",
+            "卡牌目标变化" or "药水目标变化" or "invalid-target" or "potion-target-invalid"=>"notice.graph_target_invalid",
+            "玩家行动状态变化" or "行动者已变化" or "owner-ended" or "already-ended"=>"notice.graph_player_unavailable",
+            "unplayable"=>"notice.graph_card_unplayable",
+            "药水槽变化" or "generated-potion-slot-changed" or "potion-not-captured"=>"notice.graph_potion_missing",
+            "选牌菜单或选择已变化" or "选牌在原牌堆中的位置已变化" or "药水选牌变化" or "选牌步骤消失"=>"status.050",
+            "回合编号与记录不同"=>"notice.graph_round_changed",
+            _=>legacyStatuses.GetValueOrDefault(raw)
+        };
+        if(key!=null)return Text(key);
+        var match=graphEffectState.Match(raw);
+        if(!match.Success || match.Length!=raw.Length)return null;
+        string type=match.Groups["type"].Value.Split('.')[^1];
+        string cause=match.Groups["cause"].Value;
+        if(cause=="unqualified-field")return Text("notice.graph_state_type",type);
+        var power=MegaCrit.Sts2.Core.Models.ModelDb.All.OfType<MegaCrit.Sts2.Core.Models.PowerModel>()
+            .FirstOrDefault(model=>model.GetType().Name==type);
+        key=cause=="missing-captured-power-state"?"notice.graph_power_state_missing":"notice.graph_power_state_unverified";
+        return Text(key,power?.Title.GetFormattedText() is {Length:>0} name?name:type);
+    }
+
+    private static string WarningPunctuation(string text)=>text.Replace(" · ",Language switch
+    {
+        "zhs" or "zht" or "jpn"=>"：",
+        "fra"=>" : ",
+        _=>": "
+    },StringComparison.Ordinal);
+
+    private static string WarningTitle(string text)=>text.TrimEnd().TrimEnd(':','：').TrimEnd();
+
+    // Match against the original string. Translated text is never parsed again.
+    private static string Status(string raw)=>
+        legacyStatusPattern.Replace(raw,match=>
         {
             var played=match.Groups["played"];
             var early=match.Groups["early"];
@@ -153,5 +229,4 @@ internal static partial class Ui
             if(early.Success)return Text("format.035",early.Value);
             return visits.Success?Text("format.036",visits.Value):Text(legacyStatuses[match.Value]);
         });
-    }
 }

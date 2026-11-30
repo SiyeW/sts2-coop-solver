@@ -5,14 +5,17 @@ using System.Threading.Tasks;
 using CoopBots.Kernel;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Entities.Multiplayer;
+using MegaCrit.Sts2.Core.Entities.Models;
+using MegaCrit.Sts2.Core.Entities.Creatures;
+using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Models.Monsters;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.GameActions;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Actions;
-using MegaCrit.Sts2.Core.Models;
-using MegaCrit.Sts2.Core.Nodes.Combat;
 using MegaCrit.Sts2.Core.Runs;
 
 namespace CoopSolver;
@@ -25,16 +28,75 @@ internal sealed partial class Advisor
     private readonly Dictionary<GenericHookGameAction,PendingHand> potionHooks=new();
     private PendingHand? turnStartPending;
     private CombatState? turnStartRoom;
+    private CombatState? openingMenuRoom;
+    private KernelSession? openingMenuRoot;
+    private OpeningChoiceProbe? openingMenuProbe;
+    private readonly HashSet<ulong> reservingDominionChoice=new();
+    private readonly HashSet<(ulong Owner,uint Id)> openingMenuIds=new();
+    private readonly Dictionary<ulong,int> openingMenuAnswers=new();
 
     private void InstallNativeMenus()
     {
         menuObserver=this;
         var harmony=new Harmony("coopsolver.native-choice-observation");
+        harmony.Patch(AccessTools.DeclaredMethod(typeof(CombatManager),"SetupPlayerTurn"),
+            prefix:new HarmonyMethod(typeof(Advisor),nameof(OnBeforePlayerSetup)));
+        harmony.Patch(AccessTools.Method(typeof(CardSelectCmd),nameof(CardSelectCmd.FromChooseACardScreen)),
+            prefix:new HarmonyMethod(typeof(Advisor),nameof(OnChooseOneStarted)),
+            postfix:new HarmonyMethod(typeof(Advisor),nameof(OnChooseOneReserved)));
         harmony.Patch(AccessTools.Method(typeof(PlayerChoiceSynchronizer),nameof(PlayerChoiceSynchronizer.ReserveChoiceId)),
             postfix:new HarmonyMethod(typeof(Advisor),nameof(OnChoiceReserved)));
         harmony.Patch(AccessTools.Method(typeof(PlayerChoiceSynchronizer),nameof(PlayerChoiceSynchronizer.WaitForRemoteChoice)),
             postfix:new HarmonyMethod(typeof(Advisor),nameof(OnRemoteChoiceWaiting)));
     }
+    // The choice ID is reserved synchronously by FromChooseACardScreen. Keep the
+    // call's actual offers so a first-turn relic's selector cannot claim this ID.
+    private static void OnChooseOneStarted(IReadOnlyList<CardModel> __1,Player __2,out bool __state)
+    {
+        var advisor=menuObserver;
+        __state=advisor?.openingMenuRoot!=null && __1.Count==2 &&
+            __1.Any(card=>card.Id.Entry=="SLOTH") && __1.Any(card=>card.Id.Entry=="AMNESIA") &&
+            advisor.reservingDominionChoice.Add(__2.NetId);
+    }
+
+    private static void OnChooseOneReserved(Player __2,bool __state)
+    {
+        if(__state)menuObserver?.reservingDominionChoice.Remove(__2.NetId);
+    }
+
+    private static void OnBeforePlayerSetup()
+    {
+        var advisor=menuObserver;
+        if(advisor==null || CombatManager.Instance.DebugOnlyGetState() is not {} room ||
+            room.RoundNumber!=1 || !KernelSession.HasOpeningChoice(room) ||
+            ReferenceEquals(advisor.openingMenuRoom,room))return;
+        advisor.ClearOpeningMenu();
+        advisor.openingMenuRoom=room;
+        try{advisor.openingMenuRoot=KernelSession.Capture(room);}
+        catch(Exception error) when(error is not OutOfMemoryException)
+        {Godot.GD.PrintErr("[CoopSolver] Opening choice capture: "+error.GetBaseException().Message);}
+    }
+
+    private void ClearOpeningMenu()
+    {
+        openingMenuProbe?.Cancel();openingMenuProbe=null;openingMenuRoot=null;
+        reservingDominionChoice.Clear();openingMenuIds.Clear();openingMenuAnswers.Clear();
+    }
+
+    private void RefreshOpeningMenu(CombatState room)
+    {
+        if(openingMenuRoom!=null && !ReferenceEquals(openingMenuRoom,room))
+        {ClearOpeningMenu();openingMenuRoom=null;}
+        if(!ReferenceEquals(openingMenuRoom,room) || openingMenuRoot is not {} before)return;
+        if(room.RoundNumber!=1 || room.Players.All(player=>!player.Creature.IsAlive ||
+            player.PlayerCombatState?.Phase==PlayerTurnPhase.Play) && !NativeAutoMenu.SelectionVisible())
+        {ClearOpeningMenu();nextHud=0;return;}
+        if(resultsHidden || manuallyPaused || FollowingHost ||
+            openingMenuIds.Count==0 && !NativeAutoMenu.SelectionVisible())return;
+        openingMenuProbe??=new(before,Memory,evaluation,new Dictionary<ulong,int>(openingMenuAnswers));
+        openingMenuProbe.Pump();
+    }
+
     private static void OnChoiceReserved(PlayerChoiceSynchronizer __instance,Player __0,uint __result)
     {
         var advisor=menuObserver;
@@ -58,18 +120,56 @@ internal sealed partial class Advisor
         if(observedExecutor?.CurrentlyRunningAction is {} action)
             openChoices.TryGetValue(action,out pending);
         pending??=openChoices.Values.LastOrDefault(s=>s.Waiting && s.Action.OwnerId==player.NetId);
+        bool enemyTurn=hudRoom.CurrentSide==CombatSide.Enemy;
+        bool sideEnding=enemyTurn || player.PlayerCombatState?.Phase==PlayerTurnPhase.End;
         if(pending==null && ReferenceEquals(turnStartRoom,hudRoom) && turnStartPending?.Root is {} start &&
-            hudRoom.RoundNumber>start.TurnNumber)
+            (hudRoom.RoundNumber>start.TurnNumber ||
+             hudRoom.RoundNumber==start.TurnNumber && sideEnding))
             pending=turnStartPending;
-        if(pending==null)return;
+        if(pending==null)
+        {
+            if(openingMenuRoot!=null && ReferenceEquals(hudRoom,openingMenuRoom) &&
+                reservingDominionChoice.Contains(player.NetId) && !openingMenuAnswers.ContainsKey(player.NetId))
+                openingMenuIds.Add(key);
+            return;
+        }
+        if(sideEnding && ReferenceEquals(pending,turnStartPending) &&
+            hudRoom.RoundNumber==pending.Root?.TurnNumber)
+            pending.EndMenus.Add(key);
         nativeChoices[key]=pending;
         if(!pending.ObservedMenus.Contains(key))pending.ObservedMenus.Add(key);
         OnChoiceWaiting(pending);
         nextHud=nextChoicePaint=0;share?.RefreshGraph();
     }
-    private void OnNativeChoiceReceived(Player player,uint id,NetPlayerChoiceResult _)
+    private void OnNativeChoiceReceived(Player player,uint id,NetPlayerChoiceResult result)
     {
-        if(!nativeChoices.Remove((player.NetId,id),out var pending))return;
+        var key=(player.NetId,id);
+        if(openingMenuIds.Remove(key) && result.type==PlayerChoiceType.Index && result.indexes is {Count:1} openingIndexes)
+        {
+            openingMenuAnswers[player.NetId]=openingIndexes[0];
+            openingMenuProbe?.Cancel();openingMenuProbe=null;nextHud=0;share?.RefreshGraph();
+        }
+        if(!nativeChoices.Remove(key,out var pending))return;
+        if(pending.EndMenus.Contains(key) && result.type==PlayerChoiceType.Index &&
+            result.indexes is {Count:1} indexes && hudRoom?.Enemies.Any(enemy=>
+                enemy.Monster is KnowledgeDemon { NextMove.Id:"CURSE_OF_KNOWLEDGE_MOVE" })==true)
+        {
+            pending.ResolvedEnemyChoices[player.NetId]=indexes[0];
+            if(nativeChoices.Keys.Any(pending.EndMenus.Contains))
+            {
+                pending.Probe?.Cancel();pending.Probe=null;
+                pending.PotionRows=Array.Empty<PotionRoute<DisplayedPotion>>();pending.LastOptions=null;
+                if(!pending.Accepts(pending.ActiveRecommendations))pending.ActiveRecommendations=Array.Empty<KernelChoice>();
+                if(!pending.Accepts(pending.Choices))pending.Choices=Array.Empty<KernelChoice>();
+                if(pending.Rendered!=null && !pending.Accepts(HandChoiceProbe.FirstChoices(pending.Rendered)))
+                {pending.Rendered=null;pending.Display=null;}
+            }
+        }
+        FinishSettledChoice(pending);
+    }
+
+    private void FinishSettledChoice(PendingHand pending)
+    {
         if(!openChoices.ContainsKey(pending.Action) && !nativeChoices.Values.Contains(pending))
         {
             pending.Waiting=false;
@@ -78,42 +178,89 @@ internal sealed partial class Advisor
         nextHud=nextChoicePaint=0;share?.RefreshGraph();
     }
 
+    private void CloseImplicitBoundaryChoices(CombatState room)
+    {
+        if(room.CurrentSide!=CombatSide.Player || turnStartPending is not {Waiting:true} boundary)return;
+        // Some native commands reserve an ID before deciding there is nothing
+        // to choose. That case never publishes a PlayerChoiceReceived event.
+        foreach(var seat in room.Players)
+        {
+            if(seat.PlayerCombatState?.Phase!=PlayerTurnPhase.Play)continue;
+            foreach(var entry in nativeChoices.Where(entry=>entry.Key.Owner==seat.NetId &&
+                ReferenceEquals(entry.Value,boundary)).ToArray())
+            {
+                nativeChoices.Remove(entry.Key);
+                FinishSettledChoice(boundary);
+            }
+        }
+    }
+
     private PendingHand? ChoiceFor(ulong viewer)=>
         nativeChoices.LastOrDefault(p=>p.Key.Owner==viewer).Value??
         WaitingChoices.LastOrDefault(p=>p.Action.OwnerId==viewer)??
         WaitingChoices.LastOrDefault();
 
-    private bool MatchesVisibleHand(KernelChoice choice)
+    private ChoiceAdvice ChoiceStatusFor(ulong viewer)
     {
-        if(choice.Pile!=PileType.Hand || choice.Owner!=RunManager.Instance.NetService.NetId ||
-            NPlayerHand.Instance is not {IsInCardSelection:true} hand ||
-            hudRoom?.Players.FirstOrDefault(player=>player.NetId==choice.Owner)?.PlayerCombatState is not {} combat)
-            return true;
-        var filter=AccessTools.Field(typeof(NPlayerHand),"_currentSelectionFilter").GetValue(hand) as Func<CardModel,bool>;
-        var options=KernelChoice.MenuTokens(combat.Hand.Cards.Where(card=>filter==null || filter(card)).ToArray());
-        return (choice.Options==null || choice.Options.SequenceEqual(options)) &&
-            choice.Cards.All(card=>CardPresentation.MenuIndex(choice,card,options)>=0);
+        if(openingMenuIds.Any(menu=>menu.Owner==viewer))
+            return openingMenuProbe?.Finished==true?ChoiceAdvice.NoRecommendation:ChoiceAdvice.Unavailable;
+        var pending=nativeChoices.LastOrDefault(menu=>menu.Key.Owner==viewer).Value;
+        if(pending?.Root==null || pending.Move==null)return ChoiceAdvice.Unknown;
+        return pending.Probe?.Finished==true?ChoiceAdvice.NoRecommendation:ChoiceAdvice.Unavailable;
     }
 
-    private HudPotionMenu? PotionMenu(CombatState room)
+    private static bool IsEndChoice(KernelChoice choice)=>choice.Timing is "PlayerTurnEnd" or "EnemyTurn";
+
+    private void RefreshVisibleOffer(PendingHand pending)
+    {
+        ulong local=RunManager.Instance.NetService.NetId;
+        var latest=pending.ObservedMenus.LastOrDefault(menu=>menu.Owner==local &&
+            nativeChoices.TryGetValue(menu,out var slot) && ReferenceEquals(slot,pending));
+        if(latest==default || hudRoom?.Players.FirstOrDefault(player=>player.NetId==local) is not {} actor ||
+            NativeAutoMenu.ObserveOffer(actor) is not {} offer)return;
+        bool end=pending.EndMenus.Contains(latest);
+        int ordinal=pending.ObservedMenus.TakeWhile(opened=>opened!=latest).Count(opened=>
+            opened.Owner==local && pending.EndMenus.Contains(opened)==end);
+        pending.ObserveOffer(local,ordinal,end,offer);
+    }
+
+    private HudPotionMenu? ChoiceMenu(CombatState room)
     {
         var prompts=new List<HudPotionPrompt>();
         foreach(var pending in PendingChoices)
         {
-            if(pending.Action is not UsePotionAction action || HudName.From(pending.Potion?.Title) is not {} potion)continue;
+            var action=pending.Action;
+            var potion=action as UsePotionAction;
+            var potionName=potion==null?null:HudName.From(pending.Potion?.Title);
             var active=pending.ObservedMenus.Where(menu=>nativeChoices.TryGetValue(menu,out var owner) &&
                 ReferenceEquals(owner,pending)).ToArray();
-            var visible=active.Length>0?active:pending.ObservedMenus.TakeLast(1);
+            var visible=active.Length>0?active:potionName!=null?pending.ObservedMenus.TakeLast(1):
+                Enumerable.Empty<(ulong Owner,uint Id)>();
             foreach(var menu in visible)
             {
-                int index=pending.ObservedMenus.TakeWhile(opened=>opened!=menu).Count(opened=>opened.Owner==menu.Owner);
-                var choice=active.Length>0?pending.ActiveRecommendations
-                    .Where(pick=>pick.Owner==menu.Owner).ElementAtOrDefault(index):null;
-                var cards=choice!=null && MatchesVisibleHand(choice)?ChoiceCards(choice,live:true):null;
-                prompts.Add(new(action.OwnerId,menu.Owner,potion,checked((int)action.PotionIndex),
-                    cards,choice?.Effect is "Discard" or "DiscardAndDraw",action.State==GameActionState.Finished));
+                bool beforeNextTurn=pending.EndMenus.Contains(menu);
+                int ordinal=pending.ObservedMenus.TakeWhile(opened=>opened!=menu).Count(opened=>
+                    opened.Owner==menu.Owner && pending.EndMenus.Contains(opened)==beforeNextTurn);
+                var choice=active.Length==0?null:pending.ActiveRecommendations.Where(pick=>
+                    pick.Owner==menu.Owner && IsEndChoice(pick)==beforeNextTurn && pick.Options is {Count:>0})
+                    .ElementAtOrDefault(ordinal);
+                if(choice!=null && !NativeAutoMenu.MatchesVisibleOffer(choice))choice=null;
+                if(choice==null && potionName==null)continue;
+                prompts.Add(new(action.OwnerId,menu.Owner,potionName,potion==null?-1:checked((int)potion.PotionIndex),
+                    choice==null?null:ChoiceCards(choice,live:true),choice?.Effect is "Discard" or "DiscardAndDraw",
+                    potion?.State==GameActionState.Finished,choice,(action as PlayCardAction)?.CardModelId.Entry,
+                    choice==null?null:ChoiceLayout.For(choice)));
             }
         }
+        if(openingMenuProbe?.Recommendation is {} opening)
+            foreach(var choice in opening)
+            {
+                if(openingMenuAnswers.ContainsKey(choice.Owner) ||
+                    !openingMenuIds.Any(menu=>menu.Owner==choice.Owner) &&
+                    choice.Owner!=RunManager.Instance.NetService.NetId ||
+                    !NativeAutoMenu.MatchesVisibleOffer(choice))continue;
+                prompts.Add(new(choice.Owner,choice.Owner,null,-1,ChoiceCards(choice,live:true),false,Contract:choice));
+            }
         if(prompts.Count==0)return null;
         var party=room.Players.Select((player,index)=>new HudSeat(player.NetId,playerNames.ElementAtOrDefault(index)??$"P{index+1}",
             "",null,null,false,false,null,Color:CharacterInk(player.Character))).ToArray();

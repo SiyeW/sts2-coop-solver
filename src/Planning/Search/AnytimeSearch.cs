@@ -181,8 +181,9 @@ internal sealed partial class AnytimeSearch : IDisposable
     internal event Action? IncumbentChanged;
 
     internal Move? RequiredFirst;
+    internal Func<IReadOnlyList<KernelChoice>,bool>? RequiredChoices;
     private ActionFrontier NewFrontier(KernelSession state,bool first)=>first && RequiredFirst is {} forced?
-        new ActionFrontier(state,forced):new ActionFrontier(state,Boundary);
+        new ActionFrontier(state,forced,RequiredChoices):new ActionFrontier(state,Boundary);
     private readonly bool useRollouts;
 
     internal AnytimeSearch(KernelSession start,bool useRollouts=true,bool useRoundSearch=true,int roundSeed=171)

@@ -59,7 +59,8 @@ internal sealed partial class Advisor(SceneTree tree)
         if(window.Panel is {} detached && hudFrame!=null && hudRoom!=null && hudNet!=null)
             detached.Update(hudFrame,hudNet.NetId,!FollowingHost,canSolve,hudRoom.RoundNumber,
                 hudNet.Type==MegaCrit.Sts2.Core.Multiplayer.Game.NetGameType.Client,
-                hudNet.Type==MegaCrit.Sts2.Core.Multiplayer.Game.NetGameType.Host?broadcastRoutes:null,targetNames);
+                hudNet.Type==MegaCrit.Sts2.Core.Multiplayer.Game.NetGameType.Host?broadcastRoutes:null,targetNames,
+                (RunManager.Instance.ActionQueueSet.NextActionId,KernelSession.LiveRevision));
         if(keepFocus)tree.Root.GrabFocus();
     }
 
@@ -101,14 +102,18 @@ internal sealed partial class Advisor(SceneTree tree)
     {
         if(TickHud())return;
         window?.TickGeometry();
+        if(hudRoom is {} room)
+        {
+            CloseImplicitBoundaryChoices(room);
+            RefreshOpeningMenu(room);
+        }
         RefreshChoice();
         if (openingChecked && observedBoard!=null && !running && liveAdvisor?.running!=true && search==null && replay==null && !requested && !switchRequested && Environment.TickCount64<nextCheck && !Input.IsKeyPressed(Key.F8))return;
         nextCheck = Environment.TickCount64 + 100;
         var manager = CombatManager.Instance;
         var live = hudRoom; // TickHud already selected the combat and handled remote clients.
         bool playing = live != null && !SelectingHand && !manager.IsPaused && !manager.IsEnding
-            && RunManager.Instance.ActionQueueSynchronizer.CombatState == MegaCrit.Sts2.Core.Entities.Multiplayer.ActionSynchronizerCombatState.PlayPhase
-            && RunManager.Instance.ActionExecutor.CurrentlyRunningAction == null && RunManager.Instance.ActionQueueSet.IsEmpty
+            && NativeInputSettled(live)
             && live.Players.Any(p => p.Creature.IsAlive && p.PlayerCombatState?.Phase == PlayerTurnPhase.Play);
         if(playing)CloseSettledTurnStart(live!);
         canSolve=playing;
@@ -127,7 +132,8 @@ internal sealed partial class Advisor(SceneTree tree)
             if(Environment.GetEnvironmentVariable("STS2_CASE_AUDIT_ONLY")=="1")return;
             WatchNativeInput(live);
             ObserveOpening(live,playing);
-            if(sharedOpening && playing && live!=null && (tapeInputs.Count>0 || Environment.TickCount64>=nextStampCheck))
+            if(sharedOpening && playing && live!=null && (tapeInputs.Count>0 || !CurrentInputRevision ||
+                Environment.TickCount64>=nextStampCheck))
             {
                 nextStampCheck=Environment.TickCount64+300;
                 if(tapeInputs.Count>0 || BoardStamp(live)!=stamp)
@@ -144,6 +150,11 @@ internal sealed partial class Advisor(SceneTree tree)
                     side.savedResult=savedResult;side.meter=meter;
                     // Force capture even if the visible stamp happened to cycle back.
                     side.stamp="";
+                }
+                else
+                {
+                    initialActionId=RunManager.Instance.ActionQueueSet.NextActionId;
+                    revision=KernelSession.LiveRevision;
                 }
             }
             if(playing && exchange!=null && tapeInputs.Count>0)
@@ -268,7 +279,7 @@ internal sealed partial class Advisor(SceneTree tree)
 
     private bool captureDeferred;
     private string[] captureWarnings=Array.Empty<string>();
-    private (CombatState Room,uint Action,int Round)? rejectedPosition;
+    private (CombatState Room,uint Action,int Round,long Revision)? rejectedPosition;
     private string? tickError;
     private long tickErrorAt;
 
@@ -279,7 +290,7 @@ internal sealed partial class Advisor(SceneTree tree)
     private KernelSession? CaptureStable(CombatState live)
     {
         var host=owner??this;
-        var position=(live,RunManager.Instance.ActionQueueSet.NextActionId,live.RoundNumber);
+        var position=(live,RunManager.Instance.ActionQueueSet.NextActionId,live.RoundNumber,KernelSession.LiveRevision);
         if(host.rejectedPosition==position)return null;
         if(host.rejectedPosition.HasValue)host.ClearCaptureWarnings();
         try
@@ -319,6 +330,8 @@ internal sealed partial class Advisor(SceneTree tree)
         var capturedStamp=BoardStamp(live);
         caseStarted=true;board=live;participants=players;actors=active;root=captured;
         stamp=capturedStamp;rootRound=live.RoundNumber;
+        initialActionId=RunManager.Instance.ActionQueueSet.NextActionId;
+        revision=KernelSession.LiveRevision;
         if (caseOutput != null)
             File.WriteAllText(caseOutput + ".opening.json", JsonSerializer.Serialize(new {
                 round = board.RoundNumber, seats = players.Select(p => new { character = p.Character.Id.Entry,
@@ -363,7 +376,7 @@ internal sealed partial class Advisor(SceneTree tree)
     internal static string ChoiceNames(KernelChoice choice,bool live=false)=>
         choice.Cards.Count==0?"（跳过）":string.Join("、",ChoiceCards(choice,live).Select(card=>card.Text(legacy:true)));
 
-    private static HudCardLabel[] ChoiceCards(KernelChoice choice,bool live=false)
+    internal static HudCardLabel[] ChoiceCards(KernelChoice choice,bool live=false)
     {
         return choice.Cards.Select(c=>{
             var model=ModelDb.GetById<CardModel>(new ModelId("CARD",c.Id));
@@ -417,8 +430,9 @@ internal sealed partial class Advisor(SceneTree tree)
                 foreach (var c in action.Choices) AppendChoice(c);
             if (action.TurnStartChoices is {} t)
             {
+                foreach(var choice in t.Choices.Where(IsEndChoice))AppendChoice(choice);
                 if (t.ToRound != t.FromRound) s.Append("\n第 ").Append(t.ToRound).Append(" 回合");
-                foreach (var choice in t.Choices) AppendChoice(choice);
+                foreach(var choice in t.Choices.Where(choice=>!IsEndChoice(choice)))AppendChoice(choice);
             }
         }
         return s.ToString();

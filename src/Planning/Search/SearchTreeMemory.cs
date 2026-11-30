@@ -16,8 +16,11 @@ internal sealed class SearchTreeMemory
     private WeakReference<BattleExchange>? battle;
     private Survey? survey;
     private long bytes,next,estimateRevision;
-    internal readonly record struct Estimate(long Revision,long Bytes);
+    internal readonly record struct WorkPoint(SimulationMeter? Meter,long Visits);
+    internal readonly record struct Estimate(long Revision,long Bytes,WorkPoint Opening,WorkPoint Live);
     private readonly Queue<Estimate> publishedEstimates=new(16);
+    private (SimulationMeter? Opening,BattleExchange? Exchange,SimulationMeter? Live) workSources;
+    private const int SurveySliceMs=3,SurveyContinueMs=12,SurveyIntervalMs=180;
     private bool scheduled,idleMeasured,reclaimScheduled,recountAfterReclaim;
     private long nextReclaim,blockedLimit,blockedBytes;
     private int blockedGeneration;
@@ -53,6 +56,13 @@ internal sealed class SearchTreeMemory
     internal void BattleRoot(AnytimeSearch.Node root,BattleExchange? owner=null)
     {lock(planners){battleRoot=root;battle=owner==null?null:new(owner);Invalidate(false);}}
     internal void Reset(){lock(planners){Invalidate(true);nextReclaim=blockedLimit=0;recountAfterReclaim=false;}}
+    internal bool ReclamationBlocked(long limit)
+    {
+        lock(planners)
+            return limit>0 && bytes>=limit && blockedLimit==limit && blockedBytes==bytes &&
+                blockedGeneration==generation && !reclaimScheduled && !recountAfterReclaim;
+    }
+
     internal void RequestReclamation(long limit)
     {
         lock(planners)
@@ -124,7 +134,12 @@ internal sealed class SearchTreeMemory
     private void Invalidate(bool zero)
     {
         survey=null;next=0;idleMeasured=false;generation++;
-        if(zero){bytes=0;publishedEstimates.Clear();}
+        if(zero){bytes=0;publishedEstimates.Clear();workSources=default;}
+    }
+
+    internal void ObserveWork(SimulationMeter? opening,BattleExchange? exchange,SimulationMeter? live)
+    {
+        lock(planners)workSources=(opening,exchange,live);
     }
 
     internal void CopyEstimatesAfter(long revision,List<Estimate> target)
@@ -133,21 +148,16 @@ internal sealed class SearchTreeMemory
         lock(planners)
         {
             if(publishedEstimates.Count==0 || revision==estimateRevision)return;
-            if(revision<0)
-            {
-                target.Add(new(estimateRevision,bytes));
-                return;
-            }
             foreach(var estimate in publishedEstimates)
                 if(estimate.Revision>revision)target.Add(estimate);
         }
     }
 
-    private void PublishEstimate(long used)
+    private void PublishEstimate(long used,WorkPoint opening,WorkPoint live)
     {
         bytes=used;
         if(publishedEstimates.Count==16)publishedEstimates.Dequeue();
-        publishedEstimates.Enqueue(new(++estimateRevision,used));
+        publishedEstimates.Enqueue(new(++estimateRevision,used,opening,live));
     }
 
     internal long Read(bool active)
@@ -196,10 +206,12 @@ internal sealed class SearchTreeMemory
     {
         int version;bool recount;
         Survey? current;AnytimeSearch.Node? root;BattleExchange? exchange;AnytimeSearch[] owners;
+        (SimulationMeter? Opening,BattleExchange? Exchange,SimulationMeter? Live) work;
         lock(planners)
         {
             version=generation;recount=recountAfterReclaim;current=survey;root=battleRoot;exchange=null;battle?.TryGetTarget(out exchange);
             owners=current==null?System.Linq.Enumerable.ToArray(planners):Array.Empty<AnytimeSearch>();
+            work=workSources;
         }
         if(current==null)
         {
@@ -207,12 +219,18 @@ internal sealed class SearchTreeMemory
             exchange?.MeasureRetained(current);
             foreach(var lane in lanes.Values)current.Board(Volatile.Read(ref lane.Current));
         }
-        bool done=current.Advance(recount?4:1);
+        bool done=current.Advance(recount?4:SurveySliceMs);
+        WorkPoint opening=default,live=default;
+        if(done)
+        {
+            if(work.Opening is {} first)opening=new(first,first.Actions+(work.Exchange?.ConnectedWork??0));
+            if(work.Live is {} second)live=new(second,second.Fresh.Total);
+        }
         lock(planners)
         {
             if(version==generation)
             {
-                if(done){PublishEstimate(current.Bytes);survey=null;idleMeasured=!active;recountAfterReclaim=false;}
+                if(done){PublishEstimate(current.Bytes,opening,live);survey=null;idleMeasured=!active;recountAfterReclaim=false;}
                 else
                 {
                     survey=current;
@@ -221,9 +239,10 @@ internal sealed class SearchTreeMemory
                         InteractiveSearch.Dispatcher.Post(()=>Sample(active));
                         return;
                     }
-                    if(current.Bytes>bytes)PublishEstimate(current.Bytes);
                 }
-                next=Environment.TickCount64+(done?500:8);
+                // A partial walk cannot tell how much was added or removed.
+                // Publish its reconciled estimate only after the walk finishes.
+                next=Environment.TickCount64+(done?SurveyIntervalMs:SurveyContinueMs);
             }
             scheduled=false;
         }
