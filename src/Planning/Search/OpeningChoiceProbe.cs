@@ -10,7 +10,16 @@ namespace CoopSolver;
 // the normal combat search only after the native opening sequence has settled.
 internal sealed class OpeningChoiceProbe
 {
+    internal const string Dominion="KNOWLEDGE_DEMON_DOMINION",GamblingChip="GAMBLING_CHIP";
+    internal sealed record Resolved(ulong Owner,string Source,int? Index=null,KernelChoiceCard[]? Cards=null)
+    {
+        internal bool Matches(KernelChoice choice)=>choice.Owner==Owner && choice.Source==Source &&
+            (Index is int index?choice.Options is {} options && (uint)index<(uint)options.Count &&
+                choice.Cards.Count==1 && choice.Cards[0]==options[index]:
+                Cards!=null && choice.Cards.SequenceEqual(Cards));
+    }
     private sealed record Branch(KernelChoice[] Choices,AnytimeSearch Search);
+    internal readonly SimulationMeter Meter=new();
     private readonly SearchMemoryBudget memory;
     private readonly IEnumerator<bool> work;
     private volatile bool cancelled,finished;
@@ -20,10 +29,10 @@ internal sealed class OpeningChoiceProbe
     internal bool Finished=>finished && !cancelled;
 
     internal OpeningChoiceProbe(KernelSession root,SearchMemoryBudget memory,FightEvaluation evaluation,
-        IReadOnlyDictionary<ulong,int> alreadyChosen)
+        IReadOnlyList<Resolved> alreadyChosen,((ulong Owner,string Source) Key,NativeAutoMenu.Offer Offer)? localOffer)
     {
         this.memory=memory;
-        work=Run(root,evaluation,alreadyChosen).GetEnumerator();
+        work=Run(root,evaluation,alreadyChosen,localOffer).GetEnumerator();
         Pump();
     }
 
@@ -36,7 +45,11 @@ internal sealed class OpeningChoiceProbe
 
     private void Step()
     {
-        try{finished=cancelled || !work.MoveNext();}
+        try
+        {
+            using var count=Meter.Enter();
+            finished=cancelled || !work.MoveNext();
+        }
         catch(Exception error)
         {
             finished=true;
@@ -50,52 +63,65 @@ internal sealed class OpeningChoiceProbe
         }
     }
 
-    private IEnumerable<bool> Run(KernelSession root,FightEvaluation evaluation,IReadOnlyDictionary<ulong,int> alreadyChosen)
+    private IEnumerable<bool> Run(KernelSession root,FightEvaluation evaluation,IReadOnlyList<Resolved> alreadyChosen,
+        ((ulong Owner,string Source) Key,NativeAutoMenu.Offer Offer)? localOffer)
     {
         var vectors=new Queue<int[]>();
         vectors.Enqueue(Array.Empty<int>());
         var branches=new List<Branch>();
+        var active=new Queue<Branch>();
+        Branch? best=null;
+        int tested=0;
         try
         {
-            // The Dominion provides two options per living seat. Leave room
-            // for other first-turn menus without starving a player's two options.
-            for(int tested=0;tested<64 && vectors.TryDequeue(out var digits);tested++)
+            while(true)
             {
-                var state=root.ForkForReplay();
-                IReadOnlyList<KernelChoice> choices;
-                using(var menus=new ExactMenus(state,digits))
+                // Search the available options while the remaining setup branches are generated.
+                bool expanded=false;
+                if(tested<64 && vectors.TryDequeue(out var digits))
                 {
-                    bool settled=state.ForecastOpeningSetup(out choices);
-                    foreach(var next in menus.Alternatives())vectors.Enqueue(next);
-                    if(!settled || !menus.Consumed){yield return false;continue;}
-                }
-                var curse=choices.Where(choice=>choice.Source=="KNOWLEDGE_DEMON_DOMINION").ToArray();
-                if(curse.Length>0 && alreadyChosen.All(pair=>curse.Any(choice=>choice.Owner==pair.Key &&
-                    choice.Options is {} options && (uint)pair.Value<(uint)options.Count &&
-                    choice.Cards.Count==1 && choice.Cards[0]==options[pair.Value])))
-                {
-                    var search=new AnytimeSearch(state){Evaluation=evaluation};
-                    search.TrackTree(memory.Trees);
-                    branches.Add(new(curse,search));
-                }
-                yield return false;
-            }
-            while(branches.Any(branch=>!branch.Search.Finished))
-            {
-                foreach(var branch in branches)
-                {
-                    if(!branch.Search.Finished)branch.Search.Advance(TimeSpan.FromMilliseconds(2));
+                    tested++;
+                    var state=root.ForkForReplay();
+                    IReadOnlyList<KernelChoice> choices;
+                    bool settled;
+                    using(var menus=new ExactMenus(state,digits,opening:true))
+                    {
+                        settled=state.ForecastOpeningSetup(out choices) && menus.Consumed;
+                        foreach(var next in menus.Alternatives())vectors.Enqueue(next);
+                    }
+                    if(settled)
+                    {
+                        var openings=choices.Where(choice=>choice.Source is Dominion or GamblingChip).ToArray();
+                        if(openings.Length>0 && alreadyChosen.All(answer=>openings.Any(answer.Matches)) &&
+                            (localOffer is not {} menu || openings.Any(choice=>
+                                (choice.Owner,choice.Source)==menu.Key && menu.Offer.Matches(choice))))
+                        {
+                            Meter.BeginRoot(state);
+                            var search=new AnytimeSearch(state){Evaluation=evaluation,HelperMeter=Meter};
+                            search.TrackTree(memory.Trees);
+                            var branch=new Branch(openings,search);
+                            branches.Add(branch);
+                            active.Enqueue(branch);
+                        }
+                    }
+                    expanded=true;
                     yield return false;
                 }
-                Branch? best=null;
-                foreach(var branch in branches)
+                if(active.TryDequeue(out var candidate))
                 {
-                    if(branch.Search.Best is not {Record:{Verified:true},Script:not null} result)continue;
-                    if(best?.Search.Best is not {Record:{} previous,Script:{} moves} ||
-                        AnytimeSearch.ComparePlans(result.Record,result.Script.Count,previous,moves.Count,
-                            branch.Search.BestRoundHp,best.Search.BestRoundHp)>0)best=branch;
+                    candidate.Search.Advance(TimeSpan.FromMilliseconds(2));
+                    if(!candidate.Search.Finished)active.Enqueue(candidate);
+                    if(candidate.Search.Best is {Record:{Verified:true} result,Script:{} script} &&
+                        (best?.Search.Best is not {Record:{} previous,Script:{} moves} ||
+                            AnytimeSearch.ComparePlans(result,script.Count,previous,moves.Count,
+                                candidate.Search.BestRoundHp,best.Search.BestRoundHp)>0))
+                    {
+                        best=candidate;
+                        Volatile.Write(ref recommendation,best.Choices);
+                    }
+                    yield return false;
                 }
-                if(best!=null)Volatile.Write(ref recommendation,best.Choices);
+                else if(!expanded)break;
             }
         }
         finally{foreach(var branch in branches)branch.Search.Dispose();}

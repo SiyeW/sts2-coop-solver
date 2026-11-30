@@ -9,7 +9,7 @@ internal sealed class HudDependencyView
 {
     internal const int PlayerTitleInset=5;
     private const int Gap=12,StandardColumns=4,CellPadding=2*HudTypography.RowInset,WaitLineSpace=34;
-    private const float ArrowDepth=9,ArrowHalfWidth=5.5f;
+    private const float ArrowDepth=9,ArrowHalfWidth=5.5f,WaitTextGap=4,ArrowInset=12;
     private static float Line=>HudTypography.ActionRowHeight();
     private float SmallLine=>HudTypography.SingleLineHeight(container,true);
     private static readonly Color DependencyColor=new("#e6b86f"),Dim=new("#c5d6dc");
@@ -48,7 +48,17 @@ internal sealed class HudDependencyView
     }
     internal bool HasActions=>tiles.Count>0 || potionMenu?.Prompts.Any(prompt=>prompt.Cards!=null)==true;
     private sealed record Tile(PanelContainer Box,ActionText Text,ColumnLayout Layout,float Width,bool Even,bool Header=false);
-    private sealed record WaitCell(PanelContainer Box,Control Label,bool Right,HudRouteProjection.Source[] Sources);
+    private sealed record WaitCell(Control Box,Control Label,float TextWidth,bool Right,HudRouteProjection.Source[] Sources)
+    {
+        internal Rect2 TextBounds=>new(Box.Position+Label.Position,Label.Size);
+
+        internal void Fit()
+        {
+            float width=Math.Min(TextWidth,Math.Max(0,Box.Size.X-CellPadding-WaitLineSpace));
+            Label.Size=new(width,Box.Size.Y);
+            Label.Position=new(Right?Box.Size.X-HudTypography.RowInset-width:HudTypography.RowInset,0);
+        }
+    }
     internal Control Panel=>container;
     internal float ContentHeight=>grid.GetCombinedMinimumSize().Y+
         (footer.Visible?footer.GetCombinedMinimumSize().Y+container.GetThemeConstant("separation"):0);
@@ -149,6 +159,7 @@ internal sealed class HudDependencyView
             cell.Position=new(offsets[i],cell.Position.Y);
             cell.Size=new(widths[i],cell.CustomMinimumSize.Y);
         }
+        foreach(var wait in waitBoxes.Values)wait.Fit();
         grid.CustomMinimumSize=new(offsets[^1]+widths[^1],grid.CustomMinimumSize.Y);
         grid.QueueRedraw();
     }
@@ -300,26 +311,12 @@ internal sealed class HudDependencyView
     private static PanelContainer Cell(float height)=>new(){CustomMinimumSize=new(0,height),
         MouseFilter=Control.MouseFilterEnum.Ignore};
 
-    private PanelContainer MakeWait(int step,string[] words,bool right,HudRouteProjection.Source[] sources)
+    private Control MakeWait(int step,string[] words,bool right,HudRouteProjection.Source[] sources)
     {
-        var box=Cell(Line);
-        box.Name="HudGraphWait"+step;
-        box.AddThemeStyleboxOverride("panel",new StyleBoxEmpty{
-            ContentMarginLeft=HudTypography.RowInset,ContentMarginRight=HudTypography.RowInset});
-        var layout=new Control{MouseFilter=Control.MouseFilterEnum.Ignore};
-        box.AddChild(layout);
+        var box=new Control{Name="HudGraphWait"+step,CustomMinimumSize=new(0,Line),MouseFilter=Control.MouseFilterEnum.Ignore};
         var label=TextFields(words,DependencyColor,small:true,right:right);
-        layout.AddChild(label);
-        float textWidth=FieldsWidth(words,HudTypography.Detail);
-        void Align()
-        {
-            float width=Math.Min(textWidth,Math.Max(0,layout.Size.X-WaitLineSpace));
-            label.Size=new(width,Line);
-            label.Position=new(right?layout.Size.X-width:0,(layout.Size.Y-Line)/2);
-        }
-        layout.Resized+=Align;
-        Align();
-        waitBoxes.Add(step,new(box,label,right,sources));
+        box.AddChild(label);
+        waitBoxes.Add(step,new(box,label,FieldsWidth(words,HudTypography.Detail),right,sources));
         return box;
     }
 
@@ -402,7 +399,7 @@ internal sealed class HudDependencyView
             action.EnemyTargetId is uint id && targetNames?.TryGetValue(id,out var live)==true?live:null,
             plan?.Party??shown?.Party);
     private static string? ChoicesCaption(HudGraphAction action,HudPlan? plan)=>
-        action.Move?.Choices()??(action.Choices is {} old?Ui.Route(old,plan):null);
+        action.Move?.Choices()??(action.Choices is {} old?Ui.Route(old,plan,cardCaption:true):null);
     private static string? OtherKillsCaption(HudGraphAction action,HudPlan? plan)=>
         action.Defeated is {} names?string.Join(Ui.Text("ui.044"),names.Select(target=>HudTargetLabel.For(target,null,plan)?.Text())):
         action.OtherKills is {} old?Ui.Route(old,plan):null;
@@ -537,42 +534,66 @@ internal sealed class HudDependencyView
     private void DrawConnectors()
     {
         if(shown==null)return;
-        var local=grid.GetGlobalTransform().AffineInverse();
         for(int i=1;i<columns && i<grid.GetChildCount();i++)
         {
-            var title=local*grid.GetChild<Control>(i).GetGlobalRect();
-            float x=title.Position.X-Gap/2f;
+            float x=grid.GetChild<Control>(i).Position.X-Gap/2f;
             HudTypography.DrawVerticalRule(grid,x,grid.Size.Y,new Color("#9aafb867"));
         }
+        TraceConnectors(
+            (start,end)=>grid.DrawLine(start,end,DependencyColor,1.3f,true),
+            tip=>{
+                var headBase=tip+new Vector2(0,-ArrowDepth);
+                grid.DrawColoredPolygon(new[]{tip,headBase+new Vector2(-ArrowHalfWidth,0),
+                    headBase+new Vector2(ArrowHalfWidth,0)},DependencyColor);
+            });
+    }
+
+    internal void TraceConnectors(Action<Vector2,Vector2> segment,Action<Vector2> arrow)
+    {
+        // These controls are direct children of the grid. Reading their local rectangles
+        // keeps the strokes aligned during resize and avoids a second layout pass for the label.
+        var covered=waitBoxes.Values.Select(wait=>wait.TextBounds).Where(rect=>rect.HasArea()).Select(rect=>rect.Grow(WaitTextGap))
+            .Concat(tiles.Values.Concat(headerTiles).Select(tile=>tile.Box.GetRect()))
+            .OrderBy(rect=>rect.Position.X).ToArray();
         foreach(var (after,wait) in waitBoxes)
         {
             if(!tiles.TryGetValue(after,out var destination))continue;
-            var r=local*destination.Box.GetGlobalRect();
-            var strip=local*wait.Box.GetGlobalRect();
-            var text=local*wait.Label.GetGlobalRect();
-            float arrowX=r.GetCenter().X;
-            if(arrowX>text.Position.X-6 && arrowX<text.End.X+6)
-                arrowX=wait.Right?strip.Position.X+12:strip.End.X-12;
-            var end=new Vector2(arrowX,r.Position.Y);
-            var headBase=end+new Vector2(0,-ArrowDepth);
+            var target=destination.Box.GetRect();
+            var strip=wait.Box.GetRect();
+            var text=wait.TextBounds;
+            float arrowX=target.GetCenter().X;
+            float clearance=ArrowHalfWidth+WaitTextGap;
+            if(text.HasArea() && arrowX>text.Position.X-clearance && arrowX<text.End.X+clearance)
+                arrowX=wait.Right?strip.Position.X+ArrowInset:strip.End.X-ArrowInset;
+            var tip=new Vector2(arrowX,target.Position.Y);
+            var headBase=tip+new Vector2(0,-ArrowDepth);
             float y=Math.Min(strip.GetCenter().Y,headBase.Y);
-            float left=Math.Min(arrowX,wait.Right?text.Position.X-4:text.End.X+4);
-            float right=Math.Max(arrowX,wait.Right?text.Position.X-4:text.End.X+4);
+            float dock=wait.Right?text.Position.X-WaitTextGap:text.End.X+WaitTextGap;
+            float left=Math.Min(arrowX,dock),right=Math.Max(arrowX,dock);
             foreach(var prerequisite in wait.Sources)
             {
                 if(!tiles.TryGetValue(prerequisite.Step,out var source))continue;
-                var from=local*source.Box.GetGlobalRect();
-                float side=from.Position.X<r.Position.X?1:-1;
+                var from=source.Box.GetRect();
+                float side=from.Position.X<target.Position.X?1:-1;
                 var start=new Vector2(side>0?from.End.X:from.Position.X,from.GetCenter().Y);
-                float lineStart=start.X+side*Gap*.35f;
-                grid.DrawPolyline(new[]{start,new Vector2(lineStart,start.Y),new Vector2(lineStart,y)},DependencyColor,1.3f,true);
-                left=Math.Min(left,lineStart);right=Math.Max(right,lineStart);
+                var elbow=new Vector2(start.X+side*Gap*.35f,start.Y);
+                segment(start,elbow);
+                if(elbow.Y!=y)segment(elbow,new(elbow.X,y));
+                left=Math.Min(left,elbow.X);right=Math.Max(right,elbow.X);
             }
-            float beforeText=Math.Min(right,text.Position.X-4),afterText=Math.Max(left,text.End.X+4);
-            if(left<beforeText)grid.DrawLine(new(left,y),new(beforeText,y),DependencyColor,1.3f,true);
-            if(afterText<right)grid.DrawLine(new(afterText,y),new(right,y),DependencyColor,1.3f,true);
-            grid.DrawLine(new Vector2(arrowX,y),headBase,DependencyColor,1.3f,true);
-            grid.DrawColoredPolygon(new[]{end,headBase+new Vector2(-ArrowHalfWidth,0),headBase+new Vector2(ArrowHalfWidth,0)},DependencyColor);
+            // A connector may pass across several columns. Leave gaps for all
+            // intervening actions and wait labels, including other connectors' labels.
+            foreach(var block in covered)
+            {
+                if(block.Position.X>=right)break;
+                if(block.End.X<=left || y<block.Position.Y || y>=block.End.Y)continue;
+                if(left<block.Position.X)segment(new(left,y),new(block.Position.X,y));
+                left=block.End.X;
+                if(left>=right)break;
+            }
+            if(left<right)segment(new(left,y),new(right,y));
+            if(y<headBase.Y)segment(new(arrowX,y),headBase);
+            arrow(tip);
         }
     }
 }

@@ -26,41 +26,67 @@ internal sealed partial class Advisor
             if(Kind=="end")return expected.EndTurn;
             if(Kind=="potion")return expected.Potion is {} bottle && bottle.Id.Entry==Id && origin!=null && CapturedBelt.Slot(origin,bottle)==Slot;
             if(expected.Card?.Id.Entry!=Id)return false;
-            if(Copy!=null)return expected.CardStateKey==Copy.Key;
-            // When both physical copies exist in this hand, their different state can matter.
+            if(Copy!=null && expected.CardStateKey==Copy.Key)return true;
+            // Both sides of this comparison use the same frozen board. A native card
+            // key can differ from its simulated snapshot even for the exact physical card.
             if(Physical!=null && origin!=null && origin.Hand(expected.Player).Contains(Physical) &&
-                origin.Hand(expected.Player).Contains(expected.Card!))return origin.CardStateKey(Physical)==origin.CardStateKey(expected.Card!);
-            return origin!=null && origin.Hand(expected.Player).Where(c=>c.Id.Entry==Id).Select(origin.CardStateKey).Distinct().SequenceEqual(new[]{expected.CardStateKey});
+                origin.Hand(expected.Player).Contains(expected.Card!))
+                return origin.CardStateKey(Physical)==origin.CardStateKey(expected.Card!) &&
+                    (ReferenceEquals(Physical,expected.Card) || origin.CardStateKey(Physical)==expected.CardStateKey);
+            return Copy==null && origin!=null && origin.Hand(expected.Player).Where(c=>c.Id.Entry==Id)
+                .Select(origin.CardStateKey).Distinct().SequenceEqual(new[]{expected.CardStateKey});
         }
     }
     private readonly List<Played> completedInputs=new();
-    private sealed record PresentedRoute(HudPlan Plan,KernelSession Origin,HudExecuted Progress);
-    private PresentedRoute? presentedRoute;
+    private sealed record PresentedRoute(HudPlan Plan,KernelSession Origin,HudExecuted Progress,
+        InteractiveSearch.Line? Line=null,RouteGraphBook.VerifiedRound? Proof=null);
+    private PresentedRoute? presentedRoute,startingRoute;
 
     private void ObservePresentedStep(Played input)
     {
-        if(input.Kind is not ("card" or "potion"))return;
-        var advisor=sharedOpening?this:liveAdvisor!;
-        if(advisor.root is not {} origin)return;
-        var potion=ReferenceEquals(advisor.potionRoot,origin)?advisor.displayedPotion:null;
-        var chosen=potion?.Result??advisor.savedResult;
-        if(chosen?.Hud is not {} plan)return;
-        var prior=presentedRoute;
-        int[] used=ReferenceEquals(prior?.Plan,plan) && ReferenceEquals(prior.Origin,origin)
-            ?prior.Progress.Steps:System.Array.Empty<int>();
-        var line=potion?.Line??advisor.shownLine;
-        int[]? consumed=null;
-        if(line!=null && dependencyGraphs.TryGet(plan,origin,line,origin.TurnNumber,out var proof) &&
-            proof is {Entry:{Graph:{Verified:true},Round:{Start:0}}})
-            consumed=ConsumeOrder(line,proof,used,new[]{input},origin);
-        else if(chosen.Seed?.Steps.ElementAtOrDefault(used.Length) is {} next &&
-            next.Seat==input.Seat && next.Id==input.Id && next.Target==input.Target &&
-            (input.Kind=="potion"?next.Slot==input.Slot:next.Slot<0 && input.Copy?.Key==next.Key))
-            consumed=used.Append(used.Length).ToArray();
-        if(consumed!=null)presentedRoute=new(plan,origin,new(origin.TurnNumber,consumed));
+        if(FollowingHost){ObserveSharedStep(input);return;}
+        presentedRoute=MatchPresentedStep(input);
     }
 
-    private HudExecuted? PresentedSteps(HudPlan? plan)=>presentedRoute is {} shown &&
+    private PresentedRoute? MatchPresentedStep(Played input)
+    {
+        var prior=presentedRoute;
+        if(input.Kind is not ("card" or "potion"))return null;
+        var advisor=sharedOpening?this:liveAdvisor!;
+        if(advisor.root is not {} origin)return null;
+        var potion=ReferenceEquals(advisor.potionRoot,origin)?advisor.displayedPotion:null;
+        var chosen=potion?.Result??advisor.savedResult;
+        int[] Used(HudPlan plan,KernelSession root)=>ReferenceEquals(prior?.Plan,plan) && ReferenceEquals(prior.Origin,root)
+            ?prior.Progress.Steps:System.Array.Empty<int>();
+        PresentedRoute? Match(HudPlan plan,KernelSession root,InteractiveSearch.Line line,RouteGraphBook.VerifiedRound proof)
+        {
+            if(proof.Entry is not {Graph.Verified:true,Round.Start:0} ||
+                ConsumeOrder(line,proof,Used(plan,root),new[]{input},root) is not {} consumed)return null;
+            return new(plan,root,new(root.TurnNumber,consumed),line,proof);
+        }
+        if(chosen?.Hud is {} plan && (potion?.Line??advisor.shownLine) is {} current &&
+            dependencyGraphs.TryGet(plan,origin,current,origin.TurnNumber,out var proof) && proof!=null &&
+            Match(plan,origin,current,proof) is {} matched)return matched;
+        if(ReferenceEquals(advisor.recommendationsRoot,origin))
+            for(int i=advisor.displayedRounds.Count-1;i>=0;i--)
+            {
+                var shown=advisor.displayedRounds[i];
+                if(Match(shown.Plan,origin,shown.Line,shown.Proof) is {} displayed)return displayed;
+            }
+
+        if(prior is {Line:{} old,Proof:{} retained} && prior.Origin.TurnNumber==origin.TurnNumber &&
+            Match(prior.Plan,prior.Origin,old,retained) is {} continuation)return continuation;
+
+        if(chosen?.Hud is not {} linear)return null;
+        int[] used=Used(linear,origin);
+        if(chosen.Seed?.Steps.ElementAtOrDefault(used.Length) is {} next &&
+            next.Seat==input.Seat && next.Id==input.Id && next.Target==input.Target &&
+            (input.Kind=="potion"?next.Slot==input.Slot:next.Slot<0 && input.Copy?.Key==next.Key))
+            return new(linear,origin,new(origin.TurnNumber,used.Append(used.Length).ToArray()));
+        return null;
+    }
+
+    private HudExecuted? PresentedSteps(HudPlan? plan)=>(startingRoute??presentedRoute) is {} shown &&
         ReferenceEquals(shown.Plan,plan)?shown.Progress:null;
     // AfterFinished can remove the choice prompt before the executor publishes AfterActionExecuted.
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<PlayCardAction,Played> startedCards=new();
@@ -209,11 +235,26 @@ internal sealed partial class Advisor
     }
     private void CaptureNativeBegin(GameAction action)
     {
+        startingRoute=null;startingSharedProgress=null;
         if(action is not (PlayCardAction or UsePotionAction or EndPlayerTurnAction) || openChoices.ContainsKey(action))return;
         var room=CombatManager.Instance.DebugOnlyGetState();
         if(action is EndPlayerTurnAction && (room==null || room.Players.Any(p=>p.NetId!=action.OwnerId &&
             p.Creature.IsAlive && !CombatManager.Instance.IsPlayerReadyToEndTurn(p))))return;
         var played=action is PlayCardAction play?startedCards.GetValue(play,CapturePlay):null;
+        if(played!=null)
+        {
+            if(FollowingHost)
+            {
+                startingSharedProgress=MatchSharedStep(played);
+                if(startingSharedProgress!=null)sharedCarryAt=System.Environment.TickCount64;
+                else sharedProgress=null;
+            }
+            else
+            {
+                startingRoute=MatchPresentedStep(played);
+                if(startingRoute==null)presentedRoute=null;
+            }
+        }
         var view=sharedOpening?this:liveAdvisor!;
         var previous=view.displayedPotion?.Line??view.shownLine;
         var planned=previous?.Steps.FirstOrDefault();
@@ -387,6 +428,7 @@ internal sealed partial class Advisor
         if(action.State.ToString() is "GatheringPlayerChoice" or "ReadyToResumeExecuting")return;
         openChoices.TryGetValue(action,out var input);
         FinishChoice(action);
+        startingRoute=null;startingSharedProgress=null;
         if(action.Exception!=null)return;
         Played? observed=action switch
         {

@@ -630,8 +630,9 @@ internal sealed class CombatHud
         SetSeatValues(row[1],party,false);
         row[2].Text=party.Length==0?Ui.Text("ui.051"):Ui.Text("ui.052");
         SetSeatValues(row[2],party,true);
-        row[3].Text=Ui.Text("route.turn_ratio",round??currentCombatRound,best?.End?.ToString(Ui.Culture)??Ui.Missing)
-            +" "+(best?.Goal is {Kind:CombatGoal.Training,Escaped:true}?Ui.Text("ui.054"):Ui.Outcome(best?.Outcome));
+        string turn=Ui.Text("route.turn_ratio",round??currentCombatRound,best?.End?.ToString(Ui.Culture)??Ui.Missing);
+        string result=best?.Goal is {Kind:CombatGoal.Training,Escaped:true}?Ui.Text("ui.054"):Ui.Outcome(best?.Outcome);
+        row[3].Text=turn+Ui.CaptionSuffix(turn,result);
     }
     private void SetSeatValues(Label heading,HudSeat[] party,bool potions)
     {
@@ -784,8 +785,8 @@ internal sealed class CombatHud
             menus.SetReadOnly(openingPots,!host);menus.SetReadOnly(livePots,!host);
             previousController=host;ResetLiveDisplay();
         }
-        var menu=!f.Live || f.Hidden || f.PotionMenu?.Round!=combatRound?null:f.PotionMenu;
-        bool nativeChoosing=f.Live && !f.Hidden && NativeAutoMenu.SelectionVisible();
+        var menu=f.Hidden || f.PotionMenu?.Round!=combatRound?null:f.PotionMenu;
+        bool nativeChoosing=(f.Live || f.ChoiceStatus!=ChoiceAdvice.Unknown) && !f.Hidden && NativeAutoMenu.SelectionVisible();
         if(nativeChoosing && menu!=null)menu=menu.VerifyLocalMenu(me);
         bool noChoiceHint=nativeChoosing && menu?.HasHint(me)!=true;
         if(noChoiceHint)
@@ -815,13 +816,15 @@ internal sealed class CombatHud
         bool hostUnavailable=f.State is "主机已关闭广播" or "等待房主共享";
         bool sameInput=!f.Live || (inputRevision.HasValue && inputRevision==lastDetailInput && f.LiveBoard==lastDetailBoard);
         bool keepPreviousPlan=!choosing && !lastDetailChoosing && !f.Hidden && !hostUnavailable &&
-            lastDetailLive==f.Live && lastDetailCombatRound==combatRound && sameInput;
+            lastDetailLive==f.Live && (!f.Live || lastDetailCombatRound==combatRound) && sameInput;
         bool keepPendingPayload=keepPreviousPlan && f.LiveHold==LiveRouteHold.WaitingForPayload &&
             lastDetailGraph!=null && (!f.Live || f.LiveBoard!=null);
         // Older hosts omit their plan during native action settlement.
         bool keepLegacy=!nativeChoosing && f.LiveHold==LiveRouteHold.None && f.Live && !departed && !f.Hidden && !hostUnavailable && f.Plan==null &&
             (f.Realtime?.Checking==true || f.State.StartsWith("等待实战结算",StringComparison.Ordinal));
-        var p=departed?null:f.Plan??(keepPendingPayload || keepLegacy && lastDetailLive?lastDetail:null);
+        bool keepOpening=keepPreviousPlan && !f.Live && lastDetailGraph!=null &&
+            (f.LiveSettling || f.LiveHold is LiveRouteHold.Settling or LiveRouteHold.WaitingForPayload);
+        var p=departed?null:f.Plan??(keepOpening || keepPendingPayload || keepLegacy && lastDetailLive?lastDetail:null);
         if(departed && lastDetail!=null)
         {
             route.CloseOverview();graph.Clear();

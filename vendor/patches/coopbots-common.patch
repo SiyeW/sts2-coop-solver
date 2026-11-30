@@ -3006,3 +3006,109 @@ index 151566f..2ce7ade 100644
              if (value is CardModel card) { AppendCardAddress(card); return; }
              if (value is PredictedCard predicted) { AppendCardAddress(predicted.Original); return; }
              if (value is Creature creature) { text.Append(CreatureAddress(creature)); return; }
+diff --git a/src/CoopBots.Kernel/KernelPlanningState.Facts.cs b/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
+--- a/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
++++ b/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
+@@ -432,5 +432,6 @@
+                     text.Append('[');
+                     foreach (var creature in session.Combat.KnownEnemies.Concat(session.Combat.Allies)
+-                        .Where(creature => !IsCompletedDeparted(creature)).Distinct())
++                        .Where(creature => !IsCompletedDeparted(creature)).Distinct()
++                        .OrderBy(CreatureAddress, StringComparer.Ordinal))
+                         text.Append(CreatureAddress(creature)).Append('/').Append(CapturedDeathPhase(creature)).Append(',');
+                     text.Append(']');
+diff --git a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
+@@ -2982,4 +2982,8 @@
+         for (int index = 0; index < ordered.Length; index++)
+             _enemies[index] = ordered[index];
++        // Match native slot order for the lifecycle roster after a summon.
++        var known = _knownEnemies.OrderBy(creature => GetSlotIndex(_encounterSlots, creature.SlotName)).ToArray();
++        for (int index = 0; index < known.Length; index++)
++            _knownEnemies[index] = known[index];
+         InvalidateBaseHookListeners();
+     }
+diff --git a/src/CoopBots.Kernel/KernelPlanningState.Facts.cs b/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
+--- a/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
++++ b/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
+@@ -487,7 +487,9 @@
+             // AI continuation text already includes StateLog. Initial-roll and
+             // captured static parameters also govern subsequent native moves.
+             if (ReadField(session.Combat, "_monsterAiStates") is IEnumerable ais)
+-                foreach (var pair in ais)
++                foreach (var pair in ais.Cast<object>()
++                    .OrderBy(pair => CreatureAddress(pair is null ? null : CapturedProperty(pair, "Key") as Creature),
++                        StringComparer.Ordinal))
+                 {
+                     if (pair is null) throw new InvalidOperationException("Captured AI map contains a null entry.");
+                     var key = CapturedProperty(pair, "Key") as Creature
+diff --git a/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs b/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs
+--- a/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs
+@@ -315,7 +315,8 @@
+             {
+                 combat.SetMonsterBool(move.Owner, "_isHatched", true);
+-                combat.SetMonsterBool(move.Owner, "_hatched", true);
++                // _hatched controls the native title and audio. Only IsHatched
++                // is captured as a combat field on a freshly observed creature.
+                 foreach (PowerModel power in combat.EffectivePowers()
+                              .Where(power => power.Owner == move.Owner && power is not MinionPower)
+                              .ToArray())
+                 {
+diff --git a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
+@@ -782,7 +782,7 @@
+         bool alreadyPresent = EffectivePowers().Any(power =>
+             power.GetType() == powerType && ReferenceEquals(power.Owner, target) && power.Amount > 0);
+         ApplyPower(powerType, target, amount, applier);
+-        if (!PowerLifecycleSupport.UsesNativeDurationSkip(powerType) && !alreadyPresent && amount > 0)
++        if (UsesSyntheticDurationSkip(powerType) && !alreadyPresent && amount > 0)
+             (_skipNextDurationTick ??= []).Add((target, powerType));
+     }
+ 
+@@ -851,9 +851,13 @@
+     {
+         bool alreadyPresent = GetAmount<T>(target) > 0;
+         Apply<T>(target, amount, applier);
+-        if (!PowerLifecycleSupport.UsesNativeDurationSkip(typeof(T)) && !alreadyPresent && amount > 0 && GetAmount<T>(target) > 0)
++        if (UsesSyntheticDurationSkip(typeof(T)) && !alreadyPresent && amount > 0 && GetAmount<T>(target) > 0)
+             (_skipNextDurationTick ??= []).Add((target, typeof(T)));
+     }
++
++    // Only powers settled by TickDuration can consume a synthetic marker.
++    private static bool UsesSyntheticDurationSkip(Type type)
++        => type == typeof(IntangiblePower) || type == typeof(DoubleDamagePower) || type == typeof(BlurPower);
+ 
+     public void TickDuration<T>(Creature target) where T : PowerModel
+     {
+diff --git a/src/CoopBots.Kernel/KernelTurns.cs b/src/CoopBots.Kernel/KernelTurns.cs
+--- a/src/CoopBots.Kernel/KernelTurns.cs
++++ b/src/CoopBots.Kernel/KernelTurns.cs
+@@ -167,7 +167,6 @@
+             }
+             extraTurnParticipants = takingExtraTurn.Select(p => p.NetId).ToHashSet();
+             if (Combat.HasPendingChoice) return Pending(out boundary, "enemy-phase-pending");
+-            LastActionHadEnvironmentalRisk |= PredictionCoverage.Collect(simulator).Any(g => !g.Compensated);
+             failedBoundary = null;
+         }
+         catch (Exception error)
+@@ -188,7 +187,16 @@
+             return false;
+         }
+         finally { Combat.EndActionChoices(); }
+-        return CompleteReadySideBoundary(maxRounds, out boundary);
++        if (!CompleteReadySideBoundary(maxRounds, out boundary))
++            return false;
++        var uncovered = PredictionCoverage.Collect(simulator).Where(gap => !gap.Compensated).ToArray();
++        if (uncovered.Length > 0)
++        {
++            LastActionHadEnvironmentalRisk = true;
++            string detail = DescribeUncompensated(uncovered, Array.Empty<PredictionGap>());
++            LastActionRiskDetail = LastActionRiskDetail.Length == 0 ? detail : LastActionRiskDetail + ";" + detail;
++        }
++        return true;
+     }
+ 
+     private bool CompleteReadySideBoundary(int maxRounds, out string boundary)

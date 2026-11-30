@@ -4864,3 +4864,13 @@ index c1d47cb..142d014 100644
 -        => type.GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)
 -           ?? throw new MissingFieldException(type.FullName, name);
  }
+diff --git a/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs b/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs
+--- a/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs
+@@ -321,5 +321,5 @@
+                 // is captured as a combat field on a freshly observed creature.
+                 foreach (PowerModel power in combat.EffectivePowers()
+-                             .Where(power => power.Owner == move.Owner && power is not MinionPower)
++                             .Where(power => power.Owner == move.Owner && power is not MinionPower and not ImpaledPower)
+                              .ToArray())
+                 {

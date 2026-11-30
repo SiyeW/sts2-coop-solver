@@ -45,10 +45,11 @@ internal sealed record HudTarget(HudName? Name,int Seat=0,HudPosition? Position=
 
 internal sealed record HudCardModifier(bool Enchantment,string Id,int? Amount)
 {
-    internal string Text()
+    internal string Text(bool legacy=false)
     {
         string table=Enchantment?"enchantments":"afflictions";
-        return new HudName(table,Id+".title").Read()+(Amount is int n?" "+n:"");
+        string title=new HudName(table,Id+".title").Read();
+        return Amount is int n?Ui.NumberedCaption(title,n.ToString(legacy?CultureInfo.CurrentCulture:Ui.Culture),legacy):title;
     }
 }
 
@@ -59,12 +60,16 @@ internal sealed record HudCardLabel(string Id,int Upgrade,HudCardModifier[]? Mod
 
     internal string Suffix(bool legacy)
     {
-        bool han=legacy || Ui.UsesHanSpacing;
-        var parts=Modifiers?.Select(m=>m.Text()).ToList()??new List<string>();
-        if(Replay>0)parts.Add((legacy?"重放":Ui.Text("format.018"))+(Replay>1?" "+Replay:""));
+        bool fullWidth=legacy || Ui.UsesCompactCaptionSpacing;
+        var parts=Modifiers?.Select(m=>m.Text(legacy)).ToList()??new List<string>();
+        if(Replay>0)
+        {
+            string title=legacy?"重放":Ui.Text("format.018");
+            parts.Add(Replay==1?title:Ui.NumberedCaption(title,Replay.ToString(legacy?CultureInfo.CurrentCulture:Ui.Culture),legacy));
+        }
         if(Fee.Length!=0)parts.Add(legacy?Fee+"费":Ui.Text("format.013",Fee));
-        string result=parts.Count==0?"":(han?"（":" (")+string.Join(legacy?"、":Ui.Text("ui.044"),parts)+(han?"）":")");
-        if(Copy>0)result+=(han?"（":" (")+(legacy?$"第{Copy}张":Ui.Text("format.011",Copy))+(han?"）":")");
+        string result=parts.Count==0?"":(fullWidth?"（":" (")+string.Join(legacy?"、":Ui.Text("ui.044"),parts)+(fullWidth?"）":")");
+        if(Copy>0)result+=(fullWidth?"（":" (")+(legacy?$"第{Copy}张":Ui.Text("format.011",Copy))+(fullWidth?"）":")");
         return legacy?result:Ui.Punctuation(result);
     }
 }
@@ -73,9 +78,10 @@ internal sealed record HudPick(int Seat,HudCardLabel[] Cards)
 {
     internal string Text(int actor=0,bool legacy=false)
     {
+        string cards=string.Join(legacy?"、":Ui.Text("ui.044"),Cards.Select(card=>card.Text(legacy)));
         string label=Cards.Length==0?(legacy?"跳过选择":Ui.Text("format.025")):
-            (legacy?"选 ":Ui.Text("route.choose"))+string.Join(legacy?"、":Ui.Text("ui.044"),Cards.Select(card=>card.Text(legacy)));
-        return (Seat!=actor?$"P{Seat} ":"")+label;
+            legacy?"选 "+cards:Ui.AfterCaptionPrefix(Ui.Text("route.choose"),cards);
+        return Seat==actor?label:legacy?$"P{Seat} {label}":Ui.SeatCaption(Seat,label);
     }
 }
 
@@ -92,7 +98,7 @@ internal sealed record HudMove(int Seat,HudMoveKind Kind,HudCardLabel? Card=null
         if(!IsPotion)return legacy?"选择":Ui.Text("route.choice");
         string title=Potion?.Read()??Ui.Missing;
         string slot=PotionSlot is int n?
-            legacy?$"（药水槽 {n}）":Ui.UsesHanSpacing?"（"+Ui.Text("format.006",n)+"）":" ("+Ui.Text("format.006",n)+")":"";
+            legacy?$"（药水槽 {n}）":Ui.UsesCompactCaptionSpacing?"（"+Ui.Text("format.006",n)+"）":" ("+Ui.Text("format.006",n)+")":"";
         return (legacy?"用药 ":"")+title+slot;
     }
 

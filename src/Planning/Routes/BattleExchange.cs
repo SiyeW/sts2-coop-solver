@@ -598,7 +598,8 @@ internal sealed partial class AnytimeSearch
         if(prefix==null)yield break;
         var state=exchange.Opening.ForkForReplay();
         var events=new RouteDeaths(state);var risks=new HashSet<string>();
-        var actions=new List<KernelTeamSearch.Action>();var recipes=new List<TreeStep?>();int[]? firstHp=null;
+        var actions=new List<KernelTeamSearch.Action>();var recipes=new List<TreeStep?>();
+        var trail=new List<KernelPlanningState>();int[]? firstHp=null;
         for(int i=0;i<prefix.Length+seed.Steps.Length;i++)
         {
             if(state.HasTerminal){exchange.Failure($"Turn {state.TurnNumber}, step {i+1}: combat ended before the recorded route.");yield break;}
@@ -615,6 +616,7 @@ internal sealed partial class AnytimeSearch
             state=child;
             if(!ok){exchange.Failure($"Turn {state.TurnNumber}, step {i+1} ({saved?.Id??recipe?.Move.Key}): {reason}");yield break;}
             actions.Add(actual!);recipes.Add(recipe);events.Observe(state,i,actual);
+            trail.Add(state.PlanningState(controlled));
             if(firstHp==null && (state.HasTerminal || state.TurnNumber!=exchange.Opening.TurnNumber))
                 firstHp=party.Select(p=>state.Hp(p.Creature)).ToArray();
             yield return true;
@@ -629,7 +631,7 @@ internal sealed partial class AnytimeSearch
         }
         Descend(exchange.Tree,actions.Select((a,i)=>new Edge(recipes[i],recipes[i]==null?a:null)));
         var ending=DeathSaves.WithInventory(TerminalRecord.Capture(state,party,true,""),exchange.Opening,state);
-        exchange.PublishLine(new(actions.ToArray(),Array.Empty<KernelPlanningState>(),ending,state.TurnNumber,
+        exchange.PublishLine(new(actions.ToArray(),trail.ToArray(),ending,state.TurnNumber,
             ending.PostCombatHp.ToArray(),ending.RemainingEnemies,ending.RemainingEnemyHp,bottles,ReplayCoverage.RouteDetails(risks.ToArray(),actions),0,
             exchange.ConnectedWork,Nodes,firstHp,recipes.ToArray(),Kills:events.Freeze(),Rounds:events.Rounds()));
     }

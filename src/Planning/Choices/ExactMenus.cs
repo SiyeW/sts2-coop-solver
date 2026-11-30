@@ -14,13 +14,14 @@ internal sealed class ExactMenus : IDisposable
 {
     private readonly KernelSession session;
     private readonly int[] digits;
+    private readonly bool opening;
     private readonly List<int> radices = new();
     private readonly List<KernelChoice> observed = new();
-    internal ExactMenus(KernelSession session,int[] digits)
+    internal ExactMenus(KernelSession session,int[] digits,bool opening=false)
     {
         if(session.MenuSelector!=null) throw new InvalidOperationException("Overlapping menu enumeration");
         this.session=session;
-        this.digits=digits;
+        this.digits=digits;this.opening=opening;
         session.MenuSelector=Select;
     }
     public void Dispose()=>session.MenuSelector=null;
@@ -56,6 +57,19 @@ internal sealed class ExactMenus : IDisposable
         var max=Math.Min(spec.MaxCount,options.Count);
         IReadOnlyList<PredictedCard> selection;
         if(spec.IsImplicitAllSelection) selection=options;
+        else if(opening && request.SourceId==OpeningChoiceProbe.GamblingChip)
+        {
+            // Try every discard count (including zero) before sampling the
+            // individual subsets. A recommended subset uses hand order.
+            int take=min+Digit(max-min+1),first=0;
+            var chosen=new List<PredictedCard>(take);
+            for(int i=0;i<take;i++)
+            {
+                int at=first+Digit(options.Count-first-(take-i)+1);
+                chosen.Add(options[at]);first=at+1;
+            }
+            selection=chosen;
+        }
         else
         {
             // Descending cardinality gives a useful first proposal for retrieval.

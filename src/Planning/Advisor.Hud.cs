@@ -40,6 +40,65 @@ internal sealed partial class Advisor
     }
     private long nextHud;
     private bool guestLocal,resumeGuestSearch=true,broadcastRoutes=true;
+    private HudFrame? sharedPresentation;
+    private HudExecuted? sharedProgress,startingSharedProgress;
+    private long sharedCarryAt;
+
+    private static HudGraph? VerifiedSharedGraph(HudFrame? frame,int round)=>frame?.Graphs?
+        .FirstOrDefault(report=>report.Round==round)?.Graph is {Conservative:false} graph?graph:null;
+
+    private HudExecuted? MatchSharedStep(Played input)
+    {
+        if(input.Kind!="card" || input.Physical==null || input.Copy==null ||
+            sharedPresentation is not {Plan:not null,Live:true} shown || hudRoom?.RoundNumber!=shown.Round ||
+            VerifiedSharedGraph(shown,shown.Round) is not {} graph)return null;
+        var progress=sharedProgress??shown.Executed;
+        bool Used(int step)=>progress?.Includes(shown.Round,step)==true;
+        int seat=System.Array.FindIndex(graph.Party,player=>player.Id==input.Seat);
+        var next=graph.Actions.FirstOrDefault(action=>action.Seat==seat && !Used(action.Step));
+        if(next?.Move is not {Kind:HudMoveKind.Card,Card:{} expected} move || expected.Id!=input.Id ||
+            graph.Dependencies.Any(edge=>edge.After==next.Step && !Used(edge.Before)))return null;
+        uint? target=next.EnemyTargetId;
+        if(move.Target is {Seat:>0} player && player.Seat<=graph.Party.Length)
+            target=hudRoom.Players.FirstOrDefault(member=>member.NetId==graph.Party[player.Seat-1].Id)?.Creature.CombatId;
+        else if(move.Target!=null && target==null)return null;
+        var actual=CardPresentation.Capture(input.Physical,input.Copy.Key);
+        if(target!=input.Target || actual.Upgrade!=expected.Upgrade || actual.Replay!=expected.Replay || expected.Fee.Length!=0 ||
+            !(actual.Modifiers??System.Array.Empty<HudCardModifier>())
+                .SequenceEqual(expected.Modifiers??System.Array.Empty<HudCardModifier>()))return null;
+        int[] prior=progress?.Round==shown.Round?progress.Steps:System.Array.Empty<int>();
+        return new(shown.Round,prior.Append(next.Step).ToArray());
+    }
+
+    private void ObserveSharedStep(Played input)
+    {
+        if(input.Kind is not ("card" or "potion" or "end" or "undo"))return;
+        sharedProgress=MatchSharedStep(input);
+        if(sharedProgress==null)sharedPresentation=null;
+        else sharedCarryAt=System.Environment.TickCount64;
+    }
+
+    private HudFrame KeepSharedGraph(HudFrame frame,int round,string board,long now)
+    {
+        if(!frame.Live || frame.Hidden || frame.RouteDiverged ||
+            frame.State is "主机已关闭广播" or "等待房主共享" ||
+            frame.LiveHold==LiveRouteHold.Unverified)
+        {
+            sharedPresentation=null;sharedProgress=null;startingSharedProgress=null;
+            return frame;
+        }
+        if(frame.Plan!=null && VerifiedSharedGraph(frame,round)!=null)
+        {
+            if(frame.LiveHold==LiveRouteHold.None && !frame.LiveSettling)
+            {sharedPresentation=frame;sharedProgress=null;}
+            return frame;
+        }
+        var progress=startingSharedProgress??sharedProgress;
+        return sharedPresentation is {Plan:not null} old && progress?.Round==round && now-sharedCarryAt<6000
+            ?frame with {Plan=old.Plan,Graphs=old.Graphs,Executed=progress,LiveBoard=board,
+                LiveHold=LiveRouteHold.Settling,LiveSettling=true}
+            :frame;
+    }
     private string? guestPauseReason;
     private void SetBroadcast(bool enabled)
     {
@@ -57,6 +116,7 @@ internal sealed partial class Advisor
             guestPauseReason=pauseReason;
         }
         guestLocal=enabled;
+        presentedRoute=startingRoute=null;sharedPresentation=null;sharedProgress=startingSharedProgress=null;
         if(!enabled){dependencyGraphs.CancelPending();share?.ChooseGraphs(RequestedGraphRounds());}
         hudFrame=null;nextHud=nextCheck=0;requested=switchRequested=false;
         searchEnabled=enabled && resumeGuestSearch;
@@ -342,7 +402,8 @@ internal sealed partial class Advisor
                 SetGuestLocal(false);
             if(openingMenuRoom!=null && room==null && ReferenceEquals(hudRoom,openingMenuRoom))
             {ClearOpeningMenu();openingMenuRoom=null;}
-            ResetNativeChoices();dependencyGraphs.Clear();endActionRounds.Clear();beforeReady.Clear();presentedRoute=null;
+            ResetNativeChoices();dependencyGraphs.Clear();endActionRounds.Clear();beforeReady.Clear();
+            presentedRoute=startingRoute=null;sharedPresentation=null;sharedProgress=startingSharedProgress=null;
             openingHistory.Clear();ClearLiveHistory();guestOpeningHistory.Clear();guestLiveHistory.Clear();remoteHistoryRevision=-1;remoteDiverged=false;
             StopPlayback();ClearCaptureWarnings();tickError=null;archiveError=null;liveAdvisor!.archiveError=null;
             openingChanges.Reset();liveChanges.Reset();
@@ -433,7 +494,8 @@ internal sealed partial class Advisor
                 {
                     var pending=ChoiceFor(viewer);
                     var frame=raw.Hidden?raw:raw with {Live=live,Plan=live?livePlan:openingPlan,ChoiceStatus=ChoiceStatusFor(viewer)};
-                    if(!live)frame=frame with {PotionMenu=null,ChoiceStatus=ChoiceAdvice.Unknown};
+                    bool choosingOpening=pending==null && openingMenuIds.Keys.Any(menu=>menu.Owner==viewer);
+                    if(!live && !choosingOpening)frame=frame with {PotionMenu=null,ChoiceStatus=ChoiceAdvice.Unknown};
                     if(!frame.Hidden && pending!=null && frame.Realtime is {} liveRow)
                     {
                         var display=pending.Rendered?.Ending?.Verified==true?pending.Display:null;
@@ -447,6 +509,14 @@ internal sealed partial class Advisor
                             MemoryWaiting=searchEnabled && Memory.Waiting(),Checking=false,Exhausted=false,MinimumLossProven=false,ZeroLossProven=false,
                             ProofPercent=null,ProofDone=0,ProofTotal=0,ProofBlocked=false,ProofCoverage=null};
                         frame=frame with {Realtime=liveRow,Plan=live?display:frame.Plan,State=live?"正在评估当前选牌":frame.State};
+                    }
+                    if(!frame.Hidden && choosingOpening && openingMenuProbe is {} openingProbe)
+                    {
+                        long visits=openingProbe.Meter.Actions;
+                        long rate=openingProbe.Meter.Rate(now,!openingProbe.Finished && !Memory.Waiting());
+                        frame=frame with {Visits=visits,Rate=rate,
+                            Opening=frame.Opening is {} firstRow?firstRow with {Visits=visits,Rate=rate}:null,
+                            Realtime=frame.Realtime is {} secondRow?secondRow with {Visits=visits,Rate=rate}:null};
                     }
                     frame=PotionView(frame,live,first,second,local,pending);
                     if(!currentLive && pending==null)
@@ -482,9 +552,18 @@ internal sealed partial class Advisor
                             frame=AddWarnings(frame,new[]{$"第{round}回合分列图生成失败：{failure.Reason}"});
                     }
                     for(int slot=rounds.Length;slot<2;slot++)dependencyGraphs.Cancel(viewer,slot);
+                    if(live && !frame.Hidden && !diverged && pending==null &&
+                        (startingRoute??presentedRoute) is {Proof:{} carried} progress && progress.Progress.Round==room.RoundNumber &&
+                        (frame.Plan==null || graphs.Any(report=>report.Round==room.RoundNumber && report.Updating)))
+                    {
+                        frame=frame with {Plan=progress.Plan,LiveHold=LiveRouteHold.Settling};
+                        for(int slot=0;slot<rounds.Length;slot++)
+                            graphs[slot]=new(rounds[slot],rounds[slot]==carried.View.Round?carried.View:null,false);
+                    }
                     var trace=history && !frame.Hidden?(live?liveHistory:openingHistory).Snapshot(SearchCapacity.MemoryLimitMb):null;
                     return WithReadyEnds(frame with {Graphs=graphs,History=trace,RouteDiverged=diverged,LiveHistoryRevision=liveHistoryRevision,
-                        Executed=live?PresentedSteps(frame.Plan):null,LiveSettling=!diverged && !liveGraphSettled});
+                        Executed=live?PresentedSteps(frame.Plan):null,
+                        LiveSettling=!diverged && (!liveGraphSettled || frame.LiveHold==LiveRouteHold.Settling)});
                 }
                 hudFrame=ForViewer(net.NetId,showLive,openingPotion,livePotion,true,RequestedGraphRounds(),WantsHistory);
                 // Verify the live turn for recognizing equivalent input even in list mode.
@@ -501,7 +580,8 @@ internal sealed partial class Advisor
             else
             {
                 hudFrame=share?.Remote??new(0,null,room.RoundNumber,"等待房主共享","",true,false,null);
-                hudFrame=hudFrame.ForLocalBoard(room.RoundNumber,ShareBoard(room));
+                string localBoard=ShareBoard(room);
+                hudFrame=KeepSharedGraph(hudFrame.ForLocalBoard(room.RoundNumber,localBoard),room.RoundNumber,localBoard,now);
                 hudFrame=WithReadyEnds(AddWarnings(hudFrame,captureWarnings,tickError));
                 if(!hudFrame.Hidden && hudFrame.State!="主机已关闭广播")
                 {

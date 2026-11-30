@@ -81,6 +81,7 @@ internal sealed partial class Advisor
             controller.ClearLiveHistory();
         }
         routeDiverged|=deviated && transitionPlan!=null;
+        (owner??this).presentedRoute=null;
         transitionPlan=null;pendingCheckVisible=false;shownLine=pendingSuffix=null;orderedMove=null;savedResult=null;
         pendingInputMatched=false;
         liveMessage=deviated?"实战偏离原路线":"正在搜索当前盘面";
@@ -126,6 +127,19 @@ internal sealed partial class Advisor
     private sealed record OrderedMove(HudPlan Plan,InteractiveSearch.Line Original,KernelSession Origin,
         RouteGraphBook.VerifiedRound Turn,int[] Consumed,InteractiveSearch.Line Tail,KernelSession Observed);
     private OrderedMove? orderedMove;
+    private sealed record OpeningCursor(InteractiveSearch.Line Line,KernelSession At,int Used);
+    private OpeningCursor? openingCursor;
+    private KernelSession? openingGuideRoot;
+    private readonly List<InteractiveSearch.Line> openingGuides=new();
+
+    private void RememberOpeningGuide(InteractiveSearch.Line line)
+    {
+        if(Follow || root==null)return;
+        if(!ReferenceEquals(openingGuideRoot,root))
+        {openingGuides.Clear();openingGuideRoot=root;}
+        openingGuides.Add(line);
+        if(openingGuides.Count>6)openingGuides.RemoveAt(0);
+    }
     private OrderedMove? ConfirmedOrder=>orderedMove is {} order && ReferenceEquals(order.Observed,root) &&
         (pausedRoute?.OrderConfirmed==true ||
             engine?.Latest is {OrderConfirmed:true} published && published.Generation==generation)?order:null;
@@ -151,6 +165,9 @@ internal sealed partial class Advisor
     private bool PrepareOrderedMove(KernelSession actual,KernelSession previous,HudPlan? earlierPlan,OrderedMove? active)
     {
         if(completedInputs.Count==0 || owner==null)return false;
+        if(owner.presentedRoute is {Line:{} displayed,Proof:{} certificate} presented &&
+            ReferenceEquals(presented.Origin,previous) &&
+            ContinueOrderedMove(actual,presented.Plan,displayed,previous,certificate,Array.Empty<int>()))return true;
         if(active!=null && ReferenceEquals(active.Observed,previous) && ReferenceEquals(active.Tail,shownLine) &&
             ContinueOrderedMove(actual,active.Plan,active.Original,active.Origin,active.Turn,active.Consumed,
                 active.Tail.OrderProof?.PlayedCards))return true;
@@ -202,6 +219,7 @@ internal sealed partial class Advisor
         pendingSuffix=null;lastPublication=null;pendingCheckVisible=pendingInputMatched=false;lastTrim="";
         transitionPlan=earlierPlan;
         var actual=fresh.PlanningState(fresh.Party.Select(p=>p.NetId));
+        AdvanceOpeningCursor(fresh,previousRoot,actual);
         if(owner is {} controller)
         {
             foreach(var undo in completedInputs.Where(input=>input.Kind=="undo"))
@@ -240,7 +258,8 @@ internal sealed partial class Advisor
         ClearRecommendations();
         if(shownLine==null)
         {
-            if(transitionPlan!=null)RejectLiveRoute();
+            if(TryContinueOpeningRoute())return;
+            if(transitionPlan!=null)RejectLiveRoute(deviated:false);
             else {savedResult=null;liveMessage="正在搜索当前盘面";}
             return;
         }
@@ -259,6 +278,7 @@ internal sealed partial class Advisor
             lastTrim=liveMessage=$"已执行 {used} 步 · "+(exact?"盘面匹配，复核余线":"动作匹配，复核余线");
             return;
         }
+        if(TryContinueOpeningRoute())return;
         if(previousRoot!=null && TryEarlyEnd(fresh,previousRoot))return;
         // Test one nearby alternative only when the player actually deviates.
         // No end-turn, forced choice or potion is crossed, and an ambiguous
@@ -290,7 +310,82 @@ internal sealed partial class Advisor
                 return;
             }
         }
-        RejectLiveRoute();
+        // A changed board with no observed input is not a player deviation.
+        RejectLiveRoute(deviated:completedInputs.Count!=0);
+    }
+
+    private void AdvanceOpeningCursor(KernelSession fresh,KernelSession? previous,KernelPlanningState actual)
+    {
+        var retained=openingCursor;
+        openingCursor=null;
+        if(previous==null || owner is not {root:{} openingRoot} controller ||
+            !ReferenceEquals(controller.board,board))return;
+        if(completedInputs.Count==0)
+        {
+            // The turn barrier and enemy actions can cause a second capture
+            // without any new player command. Retain the command cursor;
+            // compatibility of its suffix still requires a new replay.
+            if(retained is {} quietCursor && ReferenceEquals(quietCursor.At,previous))
+                openingCursor=quietCursor with {At=fresh};
+            return;
+        }
+
+        bool Follow(InteractiveSearch.Line route,int start)
+        {
+            if(start<0 || start+completedInputs.Count>route.Steps.Length)return false;
+            for(int i=0;i<completedInputs.Count;i++)
+                if(!completedInputs[i].Matches(route.Steps[start+i],previous))return false;
+            openingCursor=new(route,fresh,start+completedInputs.Count);
+            return true;
+        }
+        if(retained is {} cursor && ReferenceEquals(cursor.At,previous) && Follow(cursor.Line,cursor.Used))return;
+        IReadOnlySet<CardModel>? original=null;
+        bool RestoreAtObservedState(InteractiveSearch.Line route)
+        {
+            if(route.Trail.Length==0)return false;
+            original??=openingRoot.PlanningState(fresh.Party.Select(p=>p.NetId)).CardIdentities();
+            int used=Array.FindIndex(route.Trail,state=>state.Matches(actual,original))+1;
+            if(used<=0)return false;
+            openingCursor=new(route,fresh,used);
+            return true;
+        }
+        if(retained!=null && RestoreAtObservedState(retained.Line))return;
+
+        var option=ReferenceEquals(controller.potionRoot,openingRoot)?controller.displayedPotion:null;
+        var line=option?.Line??controller.shownLine;
+        var opening=option?.Result??controller.savedResult;
+        bool atOpening=ReferenceEquals(openingRoot,previous);
+        if(line is {Ending.Verified:true})
+        {
+            if(atOpening && Follow(line,0) || RestoreAtObservedState(line))return;
+            int used=livePosition is {} position && controller.exchange is {} exchange &&
+                opening?.Seed is {} seed && seed.Steps.Length==line.Steps.Length?exchange.MatchedPrefix(position,seed):-1;
+            if(used>0){openingCursor=new(line,fresh,used);return;}
+        }
+        if(!ReferenceEquals(controller.openingGuideRoot,openingRoot))return;
+        for(int i=controller.openingGuides.Count-1;i>=0;i--)
+        {
+            var previousGuide=controller.openingGuides[i];
+            if(ReferenceEquals(previousGuide,line) || ReferenceEquals(previousGuide,retained?.Line))continue;
+            if(atOpening && Follow(previousGuide,0) || RestoreAtObservedState(previousGuide))return;
+        }
+    }
+
+    private bool TryContinueOpeningRoute()
+    {
+        if(openingCursor is not {} cursor || !ReferenceEquals(cursor.At,root) || cursor.Used>=cursor.Line.Steps.Length)return false;
+
+        // Live search may prefer a different route. Replay the still-valid
+        // opening suffix from the native position before classifying departure.
+        var (line,_,used)=cursor;
+        ClearRecommendations();
+        shownLine=pendingSuffix=line with {
+            Steps=line.Steps[used..],Recipes=line.Recipes.Skip(used).ToArray(),
+            Trail=line.Trail.Skip(used).ToArray(),Kills=null,Rounds=null,FirstHp=null
+        };
+        savedResult=null;pendingCheckVisible=pendingInputMatched=true;
+        lastTrim=liveMessage="正在核对开局路线的余下步骤";
+        return true;
     }
 
     private bool TryReadyBeforeVictory(KernelSession fresh,KernelSession previous,HudPlan? plan)
@@ -414,7 +509,7 @@ internal sealed partial class Advisor
         ClearCaptureWarnings();tickError=null;
         requested=false;searchEnabled=true;manuallyPaused=false;pauseReason=null;nextHud=nextCheck=0;
         StopPlayback();CancelArchivedRoute();beforeReady.Clear();dependencyGraphs.Clear();
-        presentedRoute=null;
+        presentedRoute=startingRoute=null;
         openingHistory.Clear();ClearLiveHistory();
         openingChanges.Reset();liveChanges.Reset();
         openingPotion.Manual=livePotion.Manual=null;playbackCandidate=null;
@@ -433,7 +528,8 @@ internal sealed partial class Advisor
             side.engine?.RetireForRestart();side.engine=null;side.boundRoot=null;side.meter=new SimulationMeter();
             side.savedResult=null;side.archivedSeed=null;side.pendingRouteArchive=null;
             side.shownLine=side.pendingSuffix=side.lastPublication=null;
-            side.ClearRecommendations();side.orderedMove=null;
+            side.ClearRecommendations();side.orderedMove=null;side.openingCursor=null;
+            side.openingGuides.Clear();side.openingGuideRoot=null;
             side.transitionPlan=null;side.routeDiverged=side.pendingCheckVisible=side.pendingInputMatched=false;side.lastTrim=side.liveMessage="";
             side.potions.Clear();side.displayedPotion=null;side.lastSaved=side.lastOffers=side.lastPromotions=null;
             side.running=false;side.activeTime.Stop();side.openingWanted=side.followWanted=false;
@@ -530,7 +626,7 @@ internal sealed partial class Advisor
             if(shownLine==null && savedResult?.Seed!=null && seed!=null &&
                 savedResult.Seed.Steps.Length==seed.Steps.Length && record.Route==savedResult.Route)
             {
-                shownLine=value;RememberRecommendation(value);
+                shownLine=value;RememberRecommendation(value);RememberOpeningGuide(value);
                 if(savedResult.Hud is {} archived && root!=null)
                 {
                     (owner??this).dependencyGraphs.Track(archived,root,value);
@@ -539,7 +635,7 @@ internal sealed partial class Advisor
             }
             return;
         }
-        RememberRecommendation(value);
+        RememberRecommendation(value);RememberOpeningGuide(value);
         if(ConfirmedOrder is {} confirmed && root!=null && value.Steps.Length==confirmed.Tail.Steps.Length &&
             value.Steps.Zip(confirmed.Tail.Steps,AnytimeSearch.Edge.SameAction).All(same=>same))
         {

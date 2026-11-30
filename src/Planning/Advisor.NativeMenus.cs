@@ -11,6 +11,7 @@ using MegaCrit.Sts2.Core.Entities.Models;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Models.Monsters;
+using MegaCrit.Sts2.Core.Models.Relics;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.GameActions;
 using MegaCrit.Sts2.Core.GameActions.Multiplayer;
@@ -31,9 +32,11 @@ internal sealed partial class Advisor
     private CombatState? openingMenuRoom;
     private KernelSession? openingMenuRoot;
     private OpeningChoiceProbe? openingMenuProbe;
-    private readonly HashSet<ulong> reservingDominionChoice=new();
-    private readonly HashSet<(ulong Owner,uint Id)> openingMenuIds=new();
-    private readonly Dictionary<ulong,int> openingMenuAnswers=new();
+    private readonly Dictionary<ulong,string> reservingOpeningChoice=new();
+    private readonly Dictionary<(ulong Owner,uint Id),string> openingMenuIds=new();
+    private readonly List<OpeningChoiceProbe.Resolved> openingMenuAnswers=new();
+    private ((ulong Owner,string Source) Key,NativeAutoMenu.Offer Offer)? openingOffer;
+    private bool openingAnswerUnverified;
 
     private void InstallNativeMenus()
     {
@@ -44,6 +47,9 @@ internal sealed partial class Advisor
         harmony.Patch(AccessTools.Method(typeof(CardSelectCmd),nameof(CardSelectCmd.FromChooseACardScreen)),
             prefix:new HarmonyMethod(typeof(Advisor),nameof(OnChooseOneStarted)),
             postfix:new HarmonyMethod(typeof(Advisor),nameof(OnChooseOneReserved)));
+        harmony.Patch(AccessTools.Method(typeof(CardSelectCmd),nameof(CardSelectCmd.FromHandForDiscard)),
+            prefix:new HarmonyMethod(typeof(Advisor),nameof(OnOpeningDiscardStarted)),
+            postfix:new HarmonyMethod(typeof(Advisor),nameof(OnOpeningDiscardReserved)));
         harmony.Patch(AccessTools.Method(typeof(PlayerChoiceSynchronizer),nameof(PlayerChoiceSynchronizer.ReserveChoiceId)),
             postfix:new HarmonyMethod(typeof(Advisor),nameof(OnChoiceReserved)));
         harmony.Patch(AccessTools.Method(typeof(PlayerChoiceSynchronizer),nameof(PlayerChoiceSynchronizer.WaitForRemoteChoice)),
@@ -56,22 +62,36 @@ internal sealed partial class Advisor
         var advisor=menuObserver;
         __state=advisor?.openingMenuRoot!=null && __1.Count==2 &&
             __1.Any(card=>card.Id.Entry=="SLOTH") && __1.Any(card=>card.Id.Entry=="AMNESIA") &&
-            advisor.reservingDominionChoice.Add(__2.NetId);
+            advisor.reservingOpeningChoice.TryAdd(__2.NetId,OpeningChoiceProbe.Dominion);
     }
 
     private static void OnChooseOneReserved(Player __2,bool __state)
     {
-        if(__state)menuObserver?.reservingDominionChoice.Remove(__2.NetId);
+        if(__state)menuObserver?.reservingOpeningChoice.Remove(__2.NetId);
+    }
+
+    private static void OnOpeningDiscardStarted(Player __1,AbstractModel __4,out bool __state)
+    {
+        var advisor=menuObserver;
+        __state=__4 is GamblingChip && advisor?.openingMenuRoot!=null &&
+            ReferenceEquals(advisor.openingMenuRoom,CombatManager.Instance.DebugOnlyGetState()) &&
+            advisor.reservingOpeningChoice.TryAdd(__1.NetId,OpeningChoiceProbe.GamblingChip);
+    }
+
+    private static void OnOpeningDiscardReserved(Player __1,bool __state)
+    {
+        if(__state)menuObserver?.reservingOpeningChoice.Remove(__1.NetId);
     }
 
     private static void OnBeforePlayerSetup()
     {
         var advisor=menuObserver;
         if(advisor==null || CombatManager.Instance.DebugOnlyGetState() is not {} room ||
-            room.RoundNumber!=1 || !KernelSession.HasOpeningChoice(room) ||
-            ReferenceEquals(advisor.openingMenuRoom,room))return;
+            room.RoundNumber!=1 || ReferenceEquals(advisor.openingMenuRoom,room) ||
+            !KernelSession.HasOpeningChoice(room) && !room.Players.Any(player=>player.Relics.Any(relic=>relic is GamblingChip)))return;
         advisor.ClearOpeningMenu();
         advisor.openingMenuRoom=room;
+        advisor.WatchNativeInput(room);
         try{advisor.openingMenuRoot=KernelSession.Capture(room);}
         catch(Exception error) when(error is not OutOfMemoryException)
         {Godot.GD.PrintErr("[CoopSolver] Opening choice capture: "+error.GetBaseException().Message);}
@@ -80,8 +100,13 @@ internal sealed partial class Advisor
     private void ClearOpeningMenu()
     {
         openingMenuProbe?.Cancel();openingMenuProbe=null;openingMenuRoot=null;
-        reservingDominionChoice.Clear();openingMenuIds.Clear();openingMenuAnswers.Clear();
+        reservingOpeningChoice.Clear();openingMenuIds.Clear();openingMenuAnswers.Clear();
+        openingOffer=null;openingAnswerUnverified=false;
     }
+
+    private bool CanSearchOpeningMenu(CombatState? room)=>
+        room!=null && ReferenceEquals(room,openingMenuRoom) && openingMenuRoot!=null &&
+        openingMenuIds.Count!=0 && !openingAnswerUnverified;
 
     private void RefreshOpeningMenu(CombatState room)
     {
@@ -91,9 +116,23 @@ internal sealed partial class Advisor
         if(room.RoundNumber!=1 || room.Players.All(player=>!player.Creature.IsAlive ||
             player.PlayerCombatState?.Phase==PlayerTurnPhase.Play) && !NativeAutoMenu.SelectionVisible())
         {ClearOpeningMenu();nextHud=0;return;}
-        if(resultsHidden || manuallyPaused || FollowingHost ||
-            openingMenuIds.Count==0 && !NativeAutoMenu.SelectionVisible())return;
-        openingMenuProbe??=new(before,Memory,evaluation,new Dictionary<ulong,int>(openingMenuAnswers));
+        if(resultsHidden || manuallyPaused || FollowingHost || openingAnswerUnverified ||
+            !ReferenceEquals(observedBoard,room) || openingMenuIds.Count==0 ||
+            !searchEnabled && openingMenuIds.Values.Contains(OpeningChoiceProbe.GamblingChip))return;
+
+        ulong local=RunManager.Instance.NetService.NetId;
+        var active=openingMenuIds.LastOrDefault(entry=>entry.Key.Owner==local);
+        if(active.Key!=default && room.Players.FirstOrDefault(player=>player.NetId==local) is {} player)
+        {
+            if(NativeAutoMenu.ObserveOffer(player) is not {} offer)return;
+            var key=(local,active.Value);
+            if(openingOffer is not {} known || known.Key!=key || !known.Offer.Same(offer))
+            {
+                openingOffer=(key,offer);
+                openingMenuProbe?.Cancel();openingMenuProbe=null;
+            }
+        }
+        openingMenuProbe??=new(before,Memory,evaluation,openingMenuAnswers.ToArray(),openingOffer);
         openingMenuProbe.Pump();
     }
 
@@ -113,7 +152,13 @@ internal sealed partial class Advisor
     private void ObserveNativeChoice(Player player,uint id)
     {
         var key=(player.NetId,id);
-        if(nativeChoices.ContainsKey(key) || hudRoom==null)return;
+        if(openingMenuRoot!=null && reservingOpeningChoice.TryGetValue(player.NetId,out string? openingSource))
+        {
+            if(openingMenuIds.TryAdd(key,openingSource))
+            {openingMenuProbe?.Cancel();openingMenuProbe=null;nextHud=0;share?.RefreshGraph();}
+            return;
+        }
+        if(openingMenuIds.ContainsKey(key) || nativeChoices.ContainsKey(key) || hudRoom==null)return;
         // The enemy/turn-start transition runs outside the EndPlayerTurnAction.
         // Replay it from the frozen board captured before the last player ended.
         PendingHand? pending=null;
@@ -126,13 +171,7 @@ internal sealed partial class Advisor
             (hudRoom.RoundNumber>start.TurnNumber ||
              hudRoom.RoundNumber==start.TurnNumber && sideEnding))
             pending=turnStartPending;
-        if(pending==null)
-        {
-            if(openingMenuRoot!=null && ReferenceEquals(hudRoom,openingMenuRoom) &&
-                reservingDominionChoice.Contains(player.NetId) && !openingMenuAnswers.ContainsKey(player.NetId))
-                openingMenuIds.Add(key);
-            return;
-        }
+        if(pending==null)return;
         if(sideEnding && ReferenceEquals(pending,turnStartPending) &&
             hudRoom.RoundNumber==pending.Root?.TurnNumber)
             pending.EndMenus.Add(key);
@@ -144,10 +183,13 @@ internal sealed partial class Advisor
     private void OnNativeChoiceReceived(Player player,uint id,NetPlayerChoiceResult result)
     {
         var key=(player.NetId,id);
-        if(openingMenuIds.Remove(key) && result.type==PlayerChoiceType.Index && result.indexes is {Count:1} openingIndexes)
+        if(openingMenuIds.Remove(key,out var source))
         {
-            openingMenuAnswers[player.NetId]=openingIndexes[0];
+            if(ReadOpeningAnswer(player,source,result) is {} answer)openingMenuAnswers.Add(answer);
+            else openingAnswerUnverified=true;
+            openingOffer=null;
             openingMenuProbe?.Cancel();openingMenuProbe=null;nextHud=0;share?.RefreshGraph();
+            return;
         }
         if(!nativeChoices.Remove(key,out var pending))return;
         if(pending.EndMenus.Contains(key) && result.type==PlayerChoiceType.Index &&
@@ -166,6 +208,24 @@ internal sealed partial class Advisor
             }
         }
         FinishSettledChoice(pending);
+    }
+
+    private static OpeningChoiceProbe.Resolved? ReadOpeningAnswer(Player player,string source,NetPlayerChoiceResult result)
+    {
+        if(source==OpeningChoiceProbe.Dominion && result.type==PlayerChoiceType.Index && result.indexes is {Count:1} indexes)
+            return new(player.NetId,source,Index:indexes[0]);
+        if(source!=OpeningChoiceProbe.GamblingChip || result.type!=PlayerChoiceType.CombatCard ||
+            result.combatCards is not {} cards || player.PlayerCombatState?.Hand.Cards is not {} hand)return null;
+        var options=hand.ToArray();
+        var tokens=KernelChoice.MenuTokens(options);
+        var picked=new List<KernelChoiceCard>(cards.Count);
+        foreach(var id in cards)
+        {
+            int slot=Array.IndexOf(options,id.ToCardModelOrNull());
+            if(slot<0)return null;
+            picked.Add(tokens[slot]);
+        }
+        return new(player.NetId,source,Cards:picked.ToArray());
     }
 
     private void FinishSettledChoice(PendingHand pending)
@@ -202,7 +262,7 @@ internal sealed partial class Advisor
 
     private ChoiceAdvice ChoiceStatusFor(ulong viewer)
     {
-        if(openingMenuIds.Any(menu=>menu.Owner==viewer))
+        if(openingMenuIds.Keys.Any(menu=>menu.Owner==viewer))
             return openingMenuProbe?.Finished==true?ChoiceAdvice.NoRecommendation:ChoiceAdvice.Unavailable;
         var pending=nativeChoices.LastOrDefault(menu=>menu.Key.Owner==viewer).Value;
         if(pending?.Root==null || pending.Move==null)return ChoiceAdvice.Unknown;
@@ -255,11 +315,10 @@ internal sealed partial class Advisor
         if(openingMenuProbe?.Recommendation is {} opening)
             foreach(var choice in opening)
             {
-                if(openingMenuAnswers.ContainsKey(choice.Owner) ||
-                    !openingMenuIds.Any(menu=>menu.Owner==choice.Owner) &&
-                    choice.Owner!=RunManager.Instance.NetService.NetId ||
+                if(!openingMenuIds.Any(menu=>menu.Key.Owner==choice.Owner && menu.Value==choice.Source) ||
                     !NativeAutoMenu.MatchesVisibleOffer(choice))continue;
-                prompts.Add(new(choice.Owner,choice.Owner,null,-1,ChoiceCards(choice,live:true),false,Contract:choice));
+                prompts.Add(new(choice.Owner,choice.Owner,null,-1,ChoiceCards(choice,live:true),
+                    choice.Effect=="DiscardAndDraw",Contract:choice));
             }
         if(prompts.Count==0)return null;
         var party=room.Players.Select((player,index)=>new HudSeat(player.NetId,playerNames.ElementAtOrDefault(index)??$"P{index+1}",

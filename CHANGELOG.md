@@ -1,5 +1,27 @@
 # 更新记录
 
+## 0.10.46
+
+<div lang="zh-CN">
+
+### 简体中文
+
+- 修复部分情况下误判路线偏离的问题。
+- 修复某些情况下选牌时搜索进度不显示的问题。
+- 修正部分敌人机制的模拟。
+
+</div>
+
+<div lang="en">
+
+### English
+
+- Fixed false route deviation alerts in some situations.
+- Fixed cases where search progress was missing during card selection.
+- Corrected the simulation of some enemy mechanics.
+
+</div>
+
 ## 0.10.45
 
 <div lang="zh-CN">
