@@ -259,6 +259,7 @@ internal sealed partial class Advisor
                 {
                     engine?.Pump(false);
                     var previousRoot=root;
+                    long priorWork=meter.Actions;
                     if(previousRoot?.TurnNumber==live.RoundNumber && owner is {} controller)
                     {
                         var selected=ReferenceEquals(potionRoot,previousRoot)?displayedPotion:null;
@@ -271,7 +272,7 @@ internal sealed partial class Advisor
                     if(!Capture(live)){waitingForStable=true;if(!captureDeferred)root=null;return;}
                     meter=new SimulationMeter();
                     capturedWitness=SlCache.Witness(live);livePosition=owner?.exchange?.Current(capturedWitness);
-                    ReconcileLive(root!,previousRoot);boundRoot=null;
+                    ReconcileLive(root!,previousRoot,priorWork);boundRoot=null;
                     if(followWanted && !start){running=true;activeTime.Start();}
                 }
                 else
@@ -345,7 +346,7 @@ internal sealed partial class Advisor
         HudGraph[]? graphs=null;
         if(result.Hud is {Party.Length:>1} plan)
         {
-            if(local.dependencyGraphs.Request(ArchiveGraphViewer,plan,plan.Start,out _,pending.Opening?0:1)==null)return;
+            if(local.dependencyGraphs.Request(ArchiveGraphViewer,plan,plan.Start,out _,pending.Opening?0:1,interactive:false)==null)return;
             graphs=local.dependencyGraphs.Snapshot(plan);
             if(graphs.Length<=pending.GraphCount)return;
             result=result with {RoundGraphs=graphs};

@@ -10,14 +10,25 @@ internal static class HudTypography
     internal const int RowInset=6;
     internal static readonly Color Ink=new("#edf2ef"),Loss=new("#f1a49d"),Damage=new("#efd095"),Heal=new("#a7dfba"),Kill=new("#ffedbf");
     internal static Color LossInk(int? value,Color neutral)=>value switch {>0=>Loss,<0=>Heal,_=>neutral};
-    internal static StyleBoxFlat Row(bool alternate,int verticalPadding=1)=>HudSurface.Box(alternate?"#92a7b420":"#23344148","",RowInset,verticalPadding);
-    internal static float SingleLineHeight(Control context,bool small)
-    {
-        int size=small?Detail:Body;
-        return Mathf.Max(small?DetailHeight:RowHeight,Mathf.Ceil(context.GetThemeFont("font","Label").GetHeight(size))+2);
-    }
+    internal static StyleBoxFlat Row(bool alternate)=>HudSurface.Box(alternate?"#92a7b420":"#23344148","",RowInset,0);
 
     internal static float ActionRowHeight()=>Mathf.Max(RowHeight,Mathf.Ceil(Face().GetHeight(Body))+2);
+
+    internal static Label ChoiceCaption(string text)
+    {
+        var label=CombatHud.Caption(text,Damage,small:true);
+        SizeRouteLines(label,1);
+        return label;
+    }
+
+    internal static void SizeRouteLines(Label label,int count)
+    {
+        float height=ActionRowHeight();
+        var font=label.GetThemeFont("font");
+        int size=label.GetThemeFontSize("font_size");
+        label.AddThemeConstantOverride("line_spacing",Math.Max(0,(int)(height-Mathf.Ceil(font.GetHeight(size)))));
+        label.CustomMinimumSize=new(label.CustomMinimumSize.X,height*count);
+    }
     internal static float ExtraGapBeforeMetrics(string text,int size=Body)=>
         ExtraMetricGap(text,size,false);
     internal static float ExtraGapAfterMetricRule(string text)=>ExtraMetricGap(text,Detail,true);

@@ -40,7 +40,7 @@ internal sealed class SearchWarnings
             if(frame.Plan!=null && frame.Graphs!=null)
                 foreach(var round in frame.Graphs)
                     if(round is {Graph:null,Updating:false,OriginalOrderVerified:false,Error:not null})
-                        Add($"第{round.Round}回合分列图生成失败：{round.Error}");
+                        Add($"第{round.Round}回合路线图生成失败：{round.Error}");
             if(frame.Plan?.Risks is {Length:>0} risks)
                 foreach(string risk in risks.Split('\n',StringSplitOptions.RemoveEmptyEntries))
                     if(ReplayCoverage.HasEffectDetail(risk.Trim()))Add("未覆盖的效果："+risk.Trim());

@@ -220,6 +220,8 @@
   "extra.checking": "確認中",
   "extra.waiting_search": "等待搜尋",
   "extra.host_disabled": "主機已關閉同步",
+  "route.graph_calculating": "正在計算路線圖",
+  "route.graph_syncing": "正在同步路線圖",
   "extra.round_graph_error": "第{0}回合：{1}",
   "notice.routes_read_failed": "未能讀取本機路線：",
   "notice.routes_save_failed": "未能儲存本機路線：",

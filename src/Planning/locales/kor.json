@@ -220,6 +220,8 @@
   "extra.checking": "확인 중",
   "extra.waiting_search": "탐색 대기 중",
   "extra.host_disabled": "호스트가 공유를 끔",
+  "route.graph_calculating": "경로도 계산 중",
+  "route.graph_syncing": "경로도 동기화 중",
   "extra.round_graph_error": "{0}턴: {1}",
   "notice.routes_read_failed": "로컬 경로를 불러올 수 없음: ",
   "notice.routes_save_failed": "로컬 경로를 저장할 수 없음: ",

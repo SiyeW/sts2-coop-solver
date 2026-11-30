@@ -220,6 +220,8 @@
   "extra.checking": "確認中",
   "extra.waiting_search": "探索待ち",
   "extra.host_disabled": "ホストが共有を停止",
+  "route.graph_calculating": "ルート図を計算中",
+  "route.graph_syncing": "ルート図を同期中",
   "extra.round_graph_error": "第{0}ターン：{1}",
   "notice.routes_read_failed": "ローカルの手順を読み込めません: ",
   "notice.routes_save_failed": "ローカルの手順を保存できません: ",

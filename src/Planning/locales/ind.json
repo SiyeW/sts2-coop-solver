@@ -220,6 +220,8 @@
   "extra.checking": "Memeriksa",
   "extra.waiting_search": "Menunggu pencarian",
   "extra.host_disabled": "Host menonaktifkan berbagi",
+  "route.graph_calculating": "Menghitung diagram rute",
+  "route.graph_syncing": "Menyinkronkan diagram rute",
   "extra.round_graph_error": "Giliran {0}: {1}",
   "notice.routes_read_failed": "Gagal memuat rute lokal: ",
   "notice.routes_save_failed": "Gagal menyimpan rute lokal: ",

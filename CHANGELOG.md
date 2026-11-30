@@ -1,5 +1,25 @@
 # 更新记录
 
+## 0.10.47
+
+<div lang="zh-CN">
+
+### 简体中文
+
+- 修复联机操作时路线图短暂消失的问题。
+- 改进联机路线同步，加入路线图计算和同步提示。
+
+</div>
+
+<div lang="en">
+
+### English
+
+- Fixed route diagrams briefly disappearing during multiplayer combat.
+- Improved multiplayer route syncing and added indicators for when route diagrams are being calculated or synced.
+
+</div>
+
 ## 0.10.46
 
 <div lang="zh-CN">

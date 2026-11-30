@@ -220,6 +220,8 @@
   "extra.checking": "Denetleniyor",
   "extra.waiting_search": "Arama bekleniyor",
   "extra.host_disabled": "Sunucu paylaşımı kapattı",
+  "route.graph_calculating": "Rota şeması hesaplanıyor",
+  "route.graph_syncing": "Rota şeması eşitleniyor",
   "extra.round_graph_error": "{0}. tur: {1}",
   "notice.routes_read_failed": "Yerel rotalar yüklenemedi: ",
   "notice.routes_save_failed": "Yerel rotalar kaydedilemedi: ",
