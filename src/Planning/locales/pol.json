@@ -1,5 +1,5 @@
 {
-  "settings.author": "Autor {0}",
+  "settings.author": "Autor-{0}",
   "settings.project_github": "Projekt na GitHubie",
   "settings.bug_report": "Zgłoś błąd",
   "ui.001": "Ty",
@@ -11,8 +11,7 @@
   "ui.007": "Złoto zachowane",
   "ui.008": "Czas minął · bez nagrody",
   "ui.009": "Wygrana w czasie · nagroda",
-  "ui.010": "Maks. PŻ −{0}",
-  "ui.011": "Maks. PŻ zachowane",
+  "ui.010": "Maks. PŻ -{0}",
   "ui.013": "Start",
   "ui.014": "Bieżący",
   "ui.015": "Start",

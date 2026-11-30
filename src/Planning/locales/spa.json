@@ -1,5 +1,5 @@
 {
-  "settings.author": "Autor {0}",
+  "settings.author": "Autor-{0}",
   "settings.project_github": "Proyecto en GitHub",
   "settings.bug_report": "Informar de un error",
   "ui.001": "Tú",
@@ -11,8 +11,7 @@
   "ui.007": "Oro a salvo",
   "ui.008": "Tiempo agotado · sin recompensa",
   "ui.009": "Victoria a tiempo · recompensa",
-  "ui.010": "PV máx. −{0}",
-  "ui.011": "PV máx. intactos",
+  "ui.010": "PV máx. -{0}",
   "ui.013": "Inicio",
   "ui.014": "Actual",
   "ui.015": "Inicio",

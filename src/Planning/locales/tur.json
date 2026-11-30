@@ -1,5 +1,5 @@
 {
-  "settings.author": "Yazar {0}",
+  "settings.author": "Yazar-{0}",
   "settings.project_github": "Projenin GitHub sayfası",
   "settings.bug_report": "Hata bildir",
   "ui.001": "Sen",
@@ -11,8 +11,7 @@
   "ui.007": "Altın korundu",
   "ui.008": "Süre doldu · ödül yok",
   "ui.009": "Süresinde zafer · ödül",
-  "ui.010": "Azami CP −{0}",
-  "ui.011": "Azami CP korundu",
+  "ui.010": "Azami CP -{0}",
   "ui.013": "Başlangıç",
   "ui.014": "Güncel",
   "ui.015": "Başlangıç",

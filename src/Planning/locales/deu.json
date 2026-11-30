@@ -1,5 +1,5 @@
 {
-  "settings.author": "Autor {0}",
+  "settings.author": "Autor-{0}",
   "settings.project_github": "Projekt auf GitHub",
   "settings.bug_report": "Fehler melden",
   "ui.001": "Du",
@@ -11,8 +11,7 @@
   "ui.007": "Gold behalten",
   "ui.008": "Zeit abgelaufen · kein Lohn",
   "ui.009": "Rechtzeitig besiegt · Belohnung",
-  "ui.010": "Max. LP −{0}",
-  "ui.011": "Max. LP erhalten",
+  "ui.010": "Max. LP -{0}",
   "ui.013": "Start",
   "ui.014": "Aktuell",
   "ui.015": "Start",

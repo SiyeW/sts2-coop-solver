@@ -92,6 +92,8 @@ internal sealed record HudRoundHp(int Round,int[] Loss,int[] EndHp,int[]? Damage
 internal sealed record HudPlan(int Start,int End,HudSeat[] Party,string Steps,string Result,string Risks,HudKill[]? Kills=null,HudRoundHp[]? Rounds=null,int? EndEnemyHp=null,int? TeamLoss=null,HudTerm[]? Terms=null,string? Language=null,GoalResult? Goal=null,Dictionary<int,uint>? EnemyTargets=null,
     HudMove[]? Moves=null,HudOutcome? ResultKind=null)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public GoalResult? BattleGoal {get;init;}
     [System.Text.Json.Serialization.JsonIgnore]
     internal string Outcome
     {
@@ -125,6 +127,10 @@ internal sealed record HudFrame(long Visits,long? Pv,int Round,string State,stri
     internal bool NeedsRouteGraph(int round)=>Plan==null ||
         Graphs?.FirstOrDefault(report=>report.Round==round) is null or {Graph:null,Error:null,OriginalOrderVerified:false};
 
+    internal HudFrame CarryRoute(HudPlan plan,HudExecuted? progress)=>this with {
+        Plan=plan,Executed=progress,LiveHold=LiveRouteHold.Settling,LiveSettling=true
+    };
+
     internal HudFrame CarryRoute(HudPlan plan,HudGraph graph,HudExecuted? progress,string? board,
         IReadOnlyList<int> requested,IEnumerable<HudGraph> certificates)
     {
@@ -138,8 +144,7 @@ internal sealed record HudFrame(long Visits,long? Pv,int Round,string State,stri
             return new HudRoundGraph(round,verified.GetValueOrDefault(round),pending?.Updating==true,
                 Computing:pending?.Computing==true);
         }).ToArray();
-        return this with {Plan=plan,Graphs=reports,Executed=progress,LiveBoard=board,
-            LiveHold=LiveRouteHold.Settling,LiveSettling=true};
+        return CarryRoute(plan,progress) with {Graphs=reports,LiveBoard=board};
     }
 
     internal HudFrame HoldLive(LiveRouteHold reason)=>Hidden?this:this with {

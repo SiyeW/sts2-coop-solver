@@ -1,5 +1,5 @@
 {
-  "settings.author": "By {0}",
+  "settings.author": "By-{0}",
   "settings.project_github": "Project GitHub",
   "settings.bug_report": "Report a bug",
   "ui.001": "You",
@@ -11,8 +11,7 @@
   "ui.007": "Gold safe",
   "ui.008": "Timed out · no prize",
   "ui.009": "Beat timer · prize",
-  "ui.010": "Max HP −{0}",
-  "ui.011": "Max HP intact",
+  "ui.010": "Max HP -{0}",
   "ui.013": "Opening",
   "ui.014": "Live",
   "ui.015": "Opening",

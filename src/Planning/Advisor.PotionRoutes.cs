@@ -10,15 +10,16 @@ namespace CoopSolver;
 internal sealed partial class Advisor
 {
     private readonly Dictionary<Creature,Action<int,int>> hpObservers=new();
-    private readonly Dictionary<ulong,int> lostHp=new(),healedHp=new();
+    private readonly Dictionary<ulong,int> lostHp=new(),healedHp=new(),battleStartMaxHp=new();
     private int PastLoss(ulong seat)=>lostHp.GetValueOrDefault(seat);
     private void WatchHealth(CombatState? room)
     {
         foreach(var (creature,handler) in hpObservers)creature.CurrentHpChanged-=handler;
-        hpObservers.Clear();lostHp.Clear();healedHp.Clear();
+        hpObservers.Clear();lostHp.Clear();healedHp.Clear();battleStartMaxHp.Clear();
         if(room==null)return;
         foreach(var player in room.Players)
         {
+            battleStartMaxHp[player.NetId]=player.Creature.MaxHp;
             void Change(int before,int after)
             {
                 if(after<before)lostHp[player.NetId]=PastLoss(player.NetId)+before-after;
@@ -79,10 +80,12 @@ internal sealed partial class Advisor
             (root?.Party??Array.Empty<MegaCrit.Sts2.Core.Entities.Players.Player>()).SelectMany(p=>
                 PrefixFairies(liveAdvisor?.livePosition?.PastRevives,p.NetId))).ToArray();
         int lost=lostHp.Values.Sum();
-        int lostMax=root!=null && liveAdvisor?.root is {} current?root.Party.Sum(p=>Math.Max(0,root.MaxHp(p.Creature)-current.MaxHp(p.Creature))):0;
-        if(lost==0 && prefix.Length==0 && lostMax==0)return rows;
-        return rows.Select(row=>row with {Cost=row.Cost with {Loss=lost+row.Cost.Loss,Goal=row.Cost.Goal is {Kind:CombatGoal.MaxHp} g?g with {Lost=g.Lost+lostMax}:row.Cost.Goal,Bottles=prefix.Concat(row.Cost.Bottles)
-            .OrderBy(b=>b.Seat).ThenBy(b=>b.Id,StringComparer.Ordinal).ToArray()}}).ToArray();
+        if(lost==0 && prefix.Length==0 && rows.All(row=>row.Value.Result.Hud?.BattleGoal==null))return rows;
+        return rows.Select(row=>row with {Cost=row.Cost with {
+            Loss=lost+row.Cost.Loss,
+            Goal=row.Value.Result.Hud?.BattleGoal??row.Cost.Goal,
+            Bottles=prefix.Concat(row.Cost.Bottles).OrderBy(b=>b.Seat).ThenBy(b=>b.Id,StringComparer.Ordinal).ToArray()
+        }}).ToArray();
     }
     private static IEnumerable<SpentPotion> PrefixFairies(DeathSaves.Entry? entry,ulong id)
     {

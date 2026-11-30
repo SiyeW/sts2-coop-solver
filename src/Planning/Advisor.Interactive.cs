@@ -754,10 +754,9 @@ internal sealed partial class Advisor
             (value.FoundAt>=0?$"   |   发现时搜索 {Compact(value.FoundAt)} 次":"   |   发现时搜索量未记录");
         if(value.Ending?.Victory!=true)summary+=$"\n剩 {value.EnemyCount} 名敌人，共 {value.EnemyHp} 血";
         string route=label+"\n"+FormatSteps(board!,value.Steps,rootRound,root,targetNames);
-        if(GoalResult.For(value.Ending) is {} objective)summary=objective.Label()+"  ·  "+summary;
         var model=MakeHud(value,route,summary);
         var seed=SeedRoute.FromLine(root!,value);
-        return new OpeningResult(value.Ending,value.Steps.Length,value.Score,route,summary,value.Risks,model,seed,ResourceScoreVersion:4);
+        return new OpeningResult(value.Ending,value.Steps.Length,value.Score,route,model.Result,value.Risks,model,seed,ResourceScoreVersion:4);
     }
 
     private OpeningResult RefreshArchivedDisplay(OpeningResult saved)
