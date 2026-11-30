@@ -1,5 +1,5 @@
 {
-  "settings.author": "Par {0}",
+  "settings.author": "Par-{0}",
   "settings.project_github": "Projet sur GitHub",
   "settings.bug_report": "Signaler un bug",
   "ui.001": "Vous",
@@ -11,8 +11,7 @@
   "ui.007": "Or gardé",
   "ui.008": "Temps écoulé · sans récompense",
   "ui.009": "Vaincu à temps · récompense",
-  "ui.010": "PV max. −{0}",
-  "ui.011": "PV max. intacts",
+  "ui.010": "PV max. -{0}",
   "ui.013": "Départ",
   "ui.014": "Actuel",
   "ui.015": "Départ",

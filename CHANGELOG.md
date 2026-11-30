@@ -1,5 +1,23 @@
 # 更新记录
 
+## 0.10.48
+
+<div lang="zh-CN">
+
+### 简体中文
+
+- 修复单人操作时路线图短暂消失的问题。
+
+</div>
+
+<div lang="en">
+
+### English
+
+- Fixed route diagrams briefly disappearing during solo play.
+
+</div>
+
 ## 0.10.47
 
 <div lang="zh-CN">

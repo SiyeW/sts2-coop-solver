@@ -229,7 +229,12 @@ internal sealed partial class Advisor
                 Picks(transition?.Choices.Where(choice=>!IsEndChoice(choice))));
         }).ToArray();
         var outcome=line.Ending is {Verified:true} record?(record.Victory?HudOutcome.Win:HudOutcome.Loss):HudOutcome.Unknown;
-        var model=new HudPlan(choiceOrigin?.TurnNumber??rootRound,line.EndTurn,seats,route,summary,string.Join("\n",line.Risks),kills,line.Rounds,line.EnemyHp,seats.Sum(s=>(s.ToEnd??0)+(owner?.PastLoss(s.Id)??0)),Ui.Terms(line),Ui.Language,GoalResult.For(line.Ending),targets,moves,outcome);
+        var goal=GoalResult.For(line.Ending);
+        var battleGoal=origin!=null?goal?.FromBattleStart(origin,(owner??this).battleStartMaxHp):null;
+        if((battleGoal??goal)?.Label() is {Length:>0} objective)summary=objective+"  ·  "+summary;
+        var model=new HudPlan(choiceOrigin?.TurnNumber??rootRound,line.EndTurn,seats,route,summary,string.Join("\n",line.Risks),
+            kills,line.Rounds,line.EnemyHp,seats.Sum(s=>(s.ToEnd??0)+(owner?.PastLoss(s.Id)??0)),Ui.Terms(line),Ui.Language,
+            goal,targets,moves,outcome){BattleGoal=battleGoal==goal?null:battleGoal};
         if(origin!=null)(owner??this).dependencyGraphs.Track(model,origin,line);
         return model;
     }
@@ -613,10 +618,15 @@ internal sealed partial class Advisor
                     frame=frame with {Graphs=graphs,History=historyView,RouteDiverged=diverged,LiveHistoryRevision=liveHistoryRevision,
                         Executed=live?PresentedSteps(frame.Plan):null,
                         LiveSettling=!diverged && (!liveGraphSettled || frame.LiveHold==LiveRouteHold.Settling)};
-                    if(frame.CanCarryRoute && rounds.Length>0 && rounds.All(frame.NeedsRouteGraph) &&
-                        (startingRoute??presentedRoute) is {Proof:{} carried} progress && progress.Progress.Round==room.RoundNumber)
-                        frame=frame.CarryRoute(progress.Plan,carried.View,progress.Progress,shareBoard,rounds,
-                            dependencyGraphs.Snapshot(progress.Plan));
+                    if(frame.CanCarryRoute && (startingRoute??presentedRoute) is {} progress &&
+                        progress.Progress.Round==room.RoundNumber)
+                    {
+                        if(room.Players.Count==1 && frame.Plan==null)
+                            frame=frame.CarryRoute(progress.Plan,progress.Progress);
+                        else if(progress.Proof is {} carried && rounds.Length>0 && rounds.All(frame.NeedsRouteGraph))
+                            frame=frame.CarryRoute(progress.Plan,carried.View,progress.Progress,shareBoard,rounds,
+                                dependencyGraphs.Snapshot(progress.Plan));
+                    }
                     return WithReadyEnds(frame);
                 }
                 hudFrame=ForViewer(net.NetId,showLive,openingPotion,livePotion,true,RequestedGraphRounds(),WantsHistory);

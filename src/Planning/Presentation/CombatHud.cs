@@ -628,7 +628,7 @@ internal sealed class CombatHud
                     drugs.Add(Chip(text,owner));
                 }
                 if(drugs.Count==0)drugs.Add(new(Ui.Text("ui.045")));
-                if(o.Goal!=null)drugs.Add(new(o.Goal.Label()));
+                if(o.Goal?.Label() is {Length:>0} goal)drugs.Add(new(goal));
                 if(o.VictoryReturn>0)drugs.Add(new(Ui.Text("ui.046",o.VictoryReturn)));
                 return new InlineMenus.Item(i,"",Key:o.Key,Left:losses.ToArray(),Right:drugs.ToArray());
             }).OrderBy(item=>options[item.Id].EnemyHp??options[item.Id].Loss).Prepend(new(-1,options[0].EnemyHp.HasValue?Ui.Text("ui.047"):Ui.Text("ui.048"),row==openingNumbers?"HudPotionAutoOpening":"HudPotionAutoLive",
@@ -805,8 +805,10 @@ internal sealed class CombatHud
         bool nativeChoosing=(f.Live || f.ChoiceStatus!=ChoiceAdvice.Unknown) && !f.Hidden && NativeAutoMenu.SelectionVisible();
         if(nativeChoosing && menu!=null)menu=menu.VerifyLocalMenu(me);
         bool noChoiceHint=nativeChoosing && menu?.HasHint(me)!=true;
-        if(noChoiceHint && !(f.CanCarryRoute && menu?.Prompts.Any(prompt=>prompt.Chooser==me)==true &&
-            f.Graphs?.Any(report=>report.Round==combatRound && report.Graph is {Conservative:false})==true))
+        bool trustedMenuRoute=f.CanCarryRoute && menu?.Prompts.Any(prompt=>prompt.Chooser==me)==true &&
+            (f.Plan is {Party.Length:1} && f.Executed?.Round==combatRound ||
+                f.Graphs?.Any(report=>report.Round==combatRound && report.Graph is {Conservative:false})==true);
+        if(noChoiceHint && !trustedMenuRoute)
         {
             menu=null;
             f=f with {Plan=null,Realtime=f.Realtime?.WithoutRoute(),Graphs=null,RouteDiverged=false};
