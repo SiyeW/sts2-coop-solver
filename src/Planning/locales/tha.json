@@ -220,6 +220,8 @@
   "extra.checking": "กำลังตรวจสอบ",
   "extra.waiting_search": "กำลังรอการค้นหา",
   "extra.host_disabled": "โฮสต์ปิดการแชร์แล้ว",
+  "route.graph_calculating": "กำลังคำนวณแผนภาพเส้นทาง",
+  "route.graph_syncing": "กำลังซิงค์แผนภาพเส้นทาง",
   "extra.round_graph_error": "เทิร์น {0}: {1}",
   "notice.routes_read_failed": "โหลดเส้นทางในเครื่องไม่สำเร็จ: ",
   "notice.routes_save_failed": "บันทึกเส้นทางในเครื่องไม่สำเร็จ: ",

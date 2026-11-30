@@ -11,8 +11,7 @@ internal sealed class HudDependencyView
     private const int Gap=12,StandardColumns=4,CellPadding=2*HudTypography.RowInset,WaitLineSpace=34;
     private const float ArrowDepth=9,ArrowHalfWidth=5.5f,WaitTextGap=4,ArrowInset=12;
     private static float Line=>HudTypography.ActionRowHeight();
-    private float SmallLine=>HudTypography.SingleLineHeight(container,true);
-    private static readonly Color DependencyColor=new("#e6b86f"),Dim=new("#c5d6dc");
+    private static readonly Color Dim=new("#c5d6dc");
     private readonly VBoxContainer container=new(){Name="HudGraphContainer",Visible=false,SizeFlagsVertical=Control.SizeFlags.ExpandFill};
     private readonly HBoxContainer footer=new(){Name="HudGraphFooter",CustomMinimumSize=new(0,HudTypography.ControlHeight)};
     private readonly Button previous,next;
@@ -38,14 +37,18 @@ internal sealed class HudDependencyView
     private Tile? expanded;
     private sealed record Field(string Text,Color Ink,bool Lethal=false,HudTargetLabel? Target=null);
     private sealed record ActionText(Field[] Fields,Field? Damage,Field? Change,string? Choice=null);
-    private readonly record struct ColumnLayout(float Description,float Damage,float Change,float Wait,float Lead)
+    private readonly record struct ColumnLayout(float Description,float Damage,float Change,float Wait,float Lead,
+        float Heading,float ReferenceMetricsWidth)
     {
-        internal float MetricsWidth=>Damage>0 || Change>0
-            ?1+Lead+HudTypography.FieldGap+(Damage>0?Damage+HudTypography.FieldGap:0)+(Change>0?Change+HudTypography.FieldGap:0)
-            :0;
-        internal float PreferredWidth=>Math.Max(MinimumWidth,Math.Max(Description+MetricsWidth,Wait)+CellPadding);
-        internal float MinimumWidth=>Width(Ui.Text("ui.066"))+1+HudTypography.ExtraGapBeforeMetrics("")+MetricsWidth+CellPadding;
+        internal float MetricsWidth=>MeasureMetrics(Damage,Change,Lead);
+        internal float PreferredWidth=>Math.Max(MinimumWidth,
+            Math.Max(Heading,Math.Max(Description+MetricsWidth,Wait))+CellPadding);
+        internal float MinimumWidth=>Width(Ui.Text("ui.066"))+1+HudTypography.ExtraGapBeforeMetrics("")+
+            Math.Max(ReferenceMetricsWidth,MetricsWidth)+CellPadding;
     }
+    private static float MeasureMetrics(float damage,float change,float lead)=>damage>0 || change>0
+        ?1+lead+HudTypography.FieldGap+(damage>0?damage+HudTypography.FieldGap:0)+(change>0?change+HudTypography.FieldGap:0)
+        :0;
     internal bool HasActions=>tiles.Count>0 || potionMenu?.Prompts.Any(prompt=>prompt.Cards!=null)==true;
     private sealed record Tile(PanelContainer Box,ActionText Text,ColumnLayout Layout,float Width,bool Even,bool Header=false);
     private sealed record WaitCell(Control Box,Control Label,float TextWidth,bool Right,HudRouteProjection.Source[] Sources)
@@ -195,14 +198,17 @@ internal sealed class HudDependencyView
         ResetGrid();
         int count=graph.Party.Length;
         if(count==0)return;
-        float damage=Width(Ui.Text("ui.067"),HudTypography.Detail);
-        float change=Width(Ui.Text("ui.068"),HudTypography.Detail);
-        layouts=new ColumnLayout[count];
+        string damageSample=Ui.Text("ui.067"),changeSample=Ui.Text("ui.068");
+        float damage=Width(damageSample,HudTypography.Detail),change=Width(changeSample,HudTypography.Detail);
+        float referenceMetrics=MeasureMetrics(damage,change,
+            Math.Max(HudTypography.ExtraGapAfterMetricRule(damageSample),HudTypography.ExtraGapAfterMetricRule(changeSample)));
+        string[][] titleFields=graph.Party.Select((seat,i)=>new[]{$"P{i+1}",seat.Name}).ToArray();
+        layouts=titleFields.Select(fields=>new ColumnLayout(0,0,0,0,0,FieldsWidth(fields),referenceMetrics)).ToArray();
         var projection=HudRouteProjection.Create(graph,shownPlan,executed,readyRound,ready,potionMenu);
         var display=projection.Actions;
         var text=display.ToDictionary(action=>action.Step,Describe);
         var prompts=projection.Prompts.Select(prompt=>(prompt.Step,prompt.Seat,
-            Text:new ActionText(new[]{new Field(prompt.Text,HudTypography.Damage)},null,null))).ToArray();
+            Text:new ActionText(Array.Empty<Field>(),null,null,prompt.Text))).ToArray();
         foreach(var (_,seat,description) in prompts)
         {
             var layout=layouts[seat];
@@ -239,7 +245,7 @@ internal sealed class HudDependencyView
         visibleSeats=Enumerable.Range(firstSeat,columns).ToArray();
         footer.Visible=previous.Visible=next.Visible=count>columns;
         previous.Disabled=firstSeat==0;next.Disabled=firstSeat+columns>=count;
-        float line=Line,choiceLine=SmallLine;
+        float line=Line;
         void AddCell(int seat,Control box,float top)
         {
             grid.AddChild(box);
@@ -250,12 +256,12 @@ internal sealed class HudDependencyView
         {
             var title=Cell(line);
             title.AddThemeStyleboxOverride("panel",HudRouteView.SeatBox(graph.Party[i],PlayerTitleInset,0));
-            string[] titleFields={$"P{i+1}",graph.Party[i].Name};
-            title.AddChild(TextFields(titleFields,HudTypography.Ink));
+            var fields=titleFields[i];
+            title.AddChild(TextFields(fields,HudTypography.Ink));
             CombatHud.SeatUnderline(title,graph.Party[i].Id==me,HudTypography.Ink);
             AddCell(i,title,0);
-            var heading=new ActionText(titleFields.Select(value=>new Field(value,HudTypography.Ink)).ToArray(),null,null);
-            headerTiles.Add(new(title,heading,default,FieldsWidth(titleFields)+CellPadding,false,true));
+            var heading=new ActionText(fields.Select(value=>new Field(value,HudTypography.Ink)).ToArray(),null,null);
+            headerTiles.Add(new(title,heading,default,layouts[i].Heading+CellPadding,false,true));
         }
         var laneEnd=Enumerable.Repeat(line,count).ToArray();
         var laneActions=new int[count];
@@ -293,7 +299,7 @@ internal sealed class HudDependencyView
                 top+=line;
             }
             var description=text[action.Step];
-            float height=line+(description.Choice==null?0:choiceLine);
+            float height=description.Choice==null?line:2*line;
             ends.Add(action.Step,laneEnd[seat]=top+height);
             if(!visible)continue;
             bool even=laneActions[seat]++%2==0;
@@ -314,7 +320,7 @@ internal sealed class HudDependencyView
     private Control MakeWait(int step,string[] words,bool right,HudRouteProjection.Source[] sources)
     {
         var box=new Control{Name="HudGraphWait"+step,CustomMinimumSize=new(0,Line),MouseFilter=Control.MouseFilterEnum.Ignore};
-        var label=TextFields(words,DependencyColor,small:true,right:right);
+        var label=TextFields(words,HudTypography.Damage,small:true,right:right);
         box.AddChild(label);
         waitBoxes.Add(step,new(box,label,FieldsWidth(words,HudTypography.Detail),right,sources));
         return box;
@@ -323,14 +329,14 @@ internal sealed class HudDependencyView
     private Label Text(string value,Color ink,bool small=false)
     {
         var label=CombatHud.Caption(value,ink,small);
-        label.CustomMinimumSize=new(0,small?SmallLine:Line);
+        label.CustomMinimumSize=new(0,Line);
         label.ClipText=true;label.TextOverrunBehavior=TextServer.OverrunBehavior.TrimEllipsis;
         label.SizeFlagsHorizontal=Control.SizeFlags.ExpandFill;
         return label;
     }
     private Control TextFields(IReadOnlyList<string> fields,Color ink,bool small=false,bool right=false)
     {
-        var row=new Control{CustomMinimumSize=new(0,small?SmallLine:Line),ClipContents=true,
+        var row=new Control{CustomMinimumSize=new(0,Line),ClipContents=true,
             SizeFlagsVertical=Control.SizeFlags.ShrinkBegin,MouseFilter=Control.MouseFilterEnum.Ignore};
         var group=new HBoxContainer{MouseFilter=Control.MouseFilterEnum.Ignore};
         group.AddThemeConstantOverride("separation",HudTypography.FieldGap);
@@ -424,21 +430,62 @@ internal sealed class HudDependencyView
 
     private void AddFields(PanelContainer box,ActionText text,ColumnLayout layout,bool even)
     {
-        box.AddThemeStyleboxOverride("panel",HudTypography.Row(even,verticalPadding:0));
+        box.AddThemeStyleboxOverride("panel",HudTypography.Row(even));
         var row=new HBoxContainer{MouseFilter=Control.MouseFilterEnum.Ignore};
         row.AddThemeConstantOverride("separation",HudTypography.FieldGap);
         box.AddChild(row);
         var description=new VBoxContainer{SizeFlagsHorizontal=Control.SizeFlags.ExpandFill,MouseFilter=Control.MouseFilterEnum.Ignore};
         description.AddThemeConstantOverride("separation",0);row.AddChild(description);
+        if(text.Fields.Length>0)AddPrimaryFields(description,text.Fields);
+        if(text.Choice is {} choice)
+        {
+            var inset=new MarginContainer{CustomMinimumSize=new(0,Line),MouseFilter=Control.MouseFilterEnum.Ignore};
+            foreach(string side in new[]{"margin_top","margin_bottom","margin_left"})
+                inset.AddThemeConstantOverride(side,0);
+            var label=HudTypography.ChoiceCaption(choice);
+            label.Name="HudGraphChoice";
+            label.ClipText=true;label.TextOverrunBehavior=TextServer.OverrunBehavior.TrimEllipsis;
+            description.AddChild(inset);inset.AddChild(label);
+            float gap=HudTypography.ExtraGapBeforeMetrics(choice,HudTypography.Detail);
+            float preferred=Width(choice,HudTypography.Detail)+gap;
+            void FitChoice()
+            {
+                int padding=(int)(preferred<=inset.Size.X?gap:HudTypography.ExtraGapBeforeMetrics("",HudTypography.Detail));
+                if(!inset.HasThemeConstantOverride("margin_right") || inset.GetThemeConstant("margin_right")!=padding)
+                    inset.AddThemeConstantOverride("margin_right",padding);
+            }
+            inset.Resized+=FitChoice;FitChoice();
+        }
+        if(layout.MetricsWidth==0)return;
+        var divider=HudTypography.ActionMetricRule(continuous:true);
+        divider.Name="HudGraphMetricRule";
+        divider.CustomMinimumSize=new(1+layout.Lead,0);
+        row.AddChild(divider);
+        void Metric(string name,Field? field,float width)
+        {
+            if(width<=0)return;
+            var label=Text(field?.Text??"",field?.Ink??Dim,small:true);
+            label.Name=name;
+            label.SizeFlagsHorizontal=Control.SizeFlags.Fill;
+            label.SizeFlagsVertical=Control.SizeFlags.ShrinkBegin;
+            label.CustomMinimumSize=new(width,Line);
+            row.AddChild(label);
+        }
+        Metric("HudGraphDamage",text.Damage,layout.Damage);
+        Metric("HudGraphResource",text.Change,layout.Change);
+    }
+
+    private void AddPrimaryFields(VBoxContainer description,Field[] fields)
+    {
         var main=new Control{CustomMinimumSize=new(0,Line),ClipContents=true,MouseFilter=Control.MouseFilterEnum.Ignore};
         description.AddChild(main);
-        float natural=FirstLineWidth(text.Fields);
-        var targetField=text.Fields.FirstOrDefault(field=>field.Target is {HasParenthesizedName:true});
+        float natural=FirstLineWidth(fields);
+        var targetField=fields.FirstOrDefault(field=>field.Target is {HasParenthesizedName:true});
         float targetReserve=targetField?.Target is {} target?
             Width(target.Minimum)+Width("→")+2*HudTypography.FieldGap+(targetField.Lethal?9:1):0;
-        float firstWidth=text.Fields.Length==0?0:FieldWidth(text.Fields[0]);
+        float firstWidth=fields.Length==0?0:FieldWidth(fields[0]);
         float offset=0;
-        foreach(var field in text.Fields)
+        foreach(var field in fields)
         {
             var label=Text(field.Text,field.Ink);
             if(field.Target!=null)label.Name="HudGraphTarget";
@@ -468,38 +515,6 @@ internal sealed class HudDependencyView
             Fit();
             offset=end+HudTypography.FieldGap;
         }
-        if(text.Choice is {} choice)
-        {
-            var inset=new MarginContainer{MouseFilter=Control.MouseFilterEnum.Ignore};
-            var label=Text(choice,HudTypography.Damage,small:true);
-            description.AddChild(inset);inset.AddChild(label);
-            float gap=HudTypography.ExtraGapBeforeMetrics(choice,HudTypography.Detail);
-            float preferred=Width(choice,HudTypography.Detail)+gap;
-            void FitChoice()
-            {
-                int padding=(int)(preferred<=inset.Size.X?gap:HudTypography.ExtraGapBeforeMetrics("",HudTypography.Detail));
-                if(!inset.HasThemeConstantOverride("margin_right") || inset.GetThemeConstant("margin_right")!=padding)
-                    inset.AddThemeConstantOverride("margin_right",padding);
-            }
-            inset.Resized+=FitChoice;FitChoice();
-        }
-        if(layout.MetricsWidth==0)return;
-        var divider=HudTypography.ActionMetricRule(continuous:true);
-        divider.Name="HudGraphMetricRule";
-        divider.CustomMinimumSize=new(1+layout.Lead,0);
-        row.AddChild(divider);
-        void Metric(string name,Field? field,float width)
-        {
-            if(width<=0)return;
-            var label=Text(field?.Text??"",field?.Ink??Dim,small:true);
-            label.Name=name;
-            label.SizeFlagsHorizontal=Control.SizeFlags.Fill;
-            label.SizeFlagsVertical=Control.SizeFlags.ShrinkBegin;
-            label.CustomMinimumSize=new(width,Line);
-            row.AddChild(label);
-        }
-        Metric("HudGraphDamage",text.Damage,layout.Damage);
-        Metric("HudGraphResource",text.Change,layout.Change);
     }
 
     internal void UpdateHover(Control overlay,Vector2 mouse,bool active)
@@ -540,11 +555,11 @@ internal sealed class HudDependencyView
             HudTypography.DrawVerticalRule(grid,x,grid.Size.Y,new Color("#9aafb867"));
         }
         TraceConnectors(
-            (start,end)=>grid.DrawLine(start,end,DependencyColor,1.3f,true),
+            (start,end)=>grid.DrawLine(start,end,HudTypography.Damage,1.3f,true),
             tip=>{
                 var headBase=tip+new Vector2(0,-ArrowDepth);
                 grid.DrawColoredPolygon(new[]{tip,headBase+new Vector2(-ArrowHalfWidth,0),
-                    headBase+new Vector2(ArrowHalfWidth,0)},DependencyColor);
+                    headBase+new Vector2(ArrowHalfWidth,0)},HudTypography.Damage);
             });
     }
 

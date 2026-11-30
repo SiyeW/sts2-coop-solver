@@ -220,6 +220,8 @@
   "extra.checking": "Sprawdzanie",
   "extra.waiting_search": "Oczekiwanie na wyszukiwanie",
   "extra.host_disabled": "Host wyłączył udostępnianie",
+  "route.graph_calculating": "Obliczanie schematu trasy",
+  "route.graph_syncing": "Synchronizowanie schematu trasy",
   "extra.round_graph_error": "Tura {0}: {1}",
   "notice.routes_read_failed": "Nie udało się wczytać lokalnych planów: ",
   "notice.routes_save_failed": "Nie udało się zapisać lokalnych planów: ",

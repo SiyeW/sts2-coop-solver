@@ -67,10 +67,13 @@ internal sealed class CombatHud
         return line;
     }
     private readonly RouteOutcomeView outcome=new();
+    private readonly Label graphNotice=Caption("",Dim,small:true);
+    private (int Round,bool Live,bool Following)? graphWait;
+    private long graphWaitSince;
     private readonly SearchProgressView progress;
     private readonly Action? historyChanged;
     private bool chartsOpen;
-    private float chartWidth,chartHeaderHeight;
+    private float chartWidth,chartHeaderHeight,overviewWidth;
     private Vector2 backSize;
     internal bool WantsHistory {get;private set;}
     private void RequestHistory(bool value)
@@ -120,6 +123,7 @@ internal sealed class CombatHud
         displayedLiveNumbers=stableLiveNumbers=null;last=null;lastDetail=null;lastDetailGraph=null;lastDetailExecuted=null;detailInitialized=false;
         lastDetailInput=null;lastDetailBoard=null;lastDetailCombatRound=0;lastDetailChoosing=false;
         route.Reset();graph.Clear();outcome.Set(null);graphPreferenceKnown=false;
+        graphWait=null;graphNotice.Hide();
         chartsOpen=false;outcome.Button.SetPressedNoSignal(false);progress.HideTip();progress.Set(null,null);RequestHistory(false);
     }
     internal void SuspendGraphRequest()
@@ -247,7 +251,12 @@ internal sealed class CombatHud
         hideResults=Btn("HudHide",Ui.Text("ui.019"),hide,actionRow,HudIcons.EyeClosed);
         col.AddChild(roster);
         col.AddChild(route.Overview.Panel);
+        route.Round.Pressed+=()=>overviewWidth=route.Overview.Panel.Visible?pop.Size.X:0;
         col.AddChild(warnings.Panel);
+        graphNotice.Name="HudRouteGraphStatus";
+        graphNotice.AutowrapMode=TextServer.AutowrapMode.WordSmart;
+        graphNotice.Visible=false;
+        col.AddChild(graphNotice);
         col.AddChild(beforeActions);col.AddChild(route.Scroll);col.AddChild(graph.Panel);col.AddChild(progress.Panel);
         col.AddChild(afterActions);col.AddChild(actionRow);
         settings=Btn("HudOptions",Ui.Text("ui.025"),()=>options=!options,actionRow,HudIcons.Settings);settings.ToggleMode=true;
@@ -309,14 +318,13 @@ internal sealed class CombatHud
         opacityGroup.AddChild(opacitySlider);StyleSlider(opacitySlider);
 
         const string repository="https://github.com/SiyeW/sts2-coop-solver";
-        var credits=new HBoxContainer{Name="HudSettingsCredits"};
+        var credits=new HBoxContainer{Name="HudSettingsCredits",Alignment=BoxContainer.AlignmentMode.Center};
         credits.AddThemeConstantOverride("separation",10);
         var author=Caption(Ui.Text("settings.author",Ui.Language is "zhs" or "zht" or "jpn"?"司月":"4Y5"),Dim,small:true);
         author.Name="HudSettingsAuthor";
+        credits.AddChild(author);
         credits.AddChild(SettingsLink("HudSettingsGitHub",Ui.Text("settings.project_github"),repository));
         credits.AddChild(SettingsLink("HudSettingsBugReport",Ui.Text("settings.bug_report"),repository+"/issues"));
-        credits.AddSpacer(false);
-        credits.AddChild(author);
         optionsList.AddChild(credits);
 
         tip.AddThemeStyleboxOverride("panel",HudSurface.Box("#101c23ff","#839a9c88",7,3));
@@ -342,11 +350,13 @@ internal sealed class CombatHud
         var surface=new StyleBoxEmpty();
         foreach(string state in new[]{"normal","hover","pressed","hover_pressed"})
             link.AddThemeStyleboxOverride(state,surface);
-        foreach(string state in new[]{"hover","pressed","hover_pressed","focus"})
-            link.AddThemeColorOverride("font_"+state+"_color",Dim);
-        foreach(string state in new[]{"normal","hover","pressed","hover_pressed","focus"})
-            link.AddThemeColorOverride("icon_"+state+"_color",Dim);
         link.AddThemeColorOverride("font_color",Dim);
+        link.AddThemeColorOverride("icon_normal_color",Dim);
+        foreach(string state in new[]{"hover","pressed","hover_pressed","focus"})
+        {
+            link.AddThemeColorOverride("font_"+state+"_color",TextColor);
+            link.AddThemeColorOverride("icon_"+state+"_color",TextColor);
+        }
         link.Pressed+=()=>OS.ShellOpen(uri);
         return link;
     }
@@ -526,10 +536,11 @@ internal sealed class CombatHud
             numbers[i]=label;
             if(i>=4)
             {
-                // Keep the caption beside its value. Spare space belongs at the end of the cell.
+                // Fixed captions anchor the column. The numeric label takes up spare width on its left.
                 var strip=new HBoxContainer{MouseFilter=Control.MouseFilterEnum.Ignore};
                 strip.AddThemeConstantOverride("separation",HudTypography.FieldGap);box.AddChild(strip);
                 label.HorizontalAlignment=HorizontalAlignment.Right;
+                label.SizeFlagsHorizontal=Control.SizeFlags.ExpandFill;
                 Label? marker=null,caption=null;
                 if(i==4)
                 {
@@ -786,10 +797,16 @@ internal sealed class CombatHud
             previousController=host;ResetLiveDisplay();
         }
         var menu=f.Hidden || f.PotionMenu?.Round!=combatRound?null:f.PotionMenu;
+        if(!f.Live && menu!=null)
+        {
+            var prompts=menu.Prompts.Where(prompt=>prompt.BeforeCombatActions).ToArray();
+            menu=prompts.Length==0?null:menu with {Prompts=prompts};
+        }
         bool nativeChoosing=(f.Live || f.ChoiceStatus!=ChoiceAdvice.Unknown) && !f.Hidden && NativeAutoMenu.SelectionVisible();
         if(nativeChoosing && menu!=null)menu=menu.VerifyLocalMenu(me);
         bool noChoiceHint=nativeChoosing && menu?.HasHint(me)!=true;
-        if(noChoiceHint)
+        if(noChoiceHint && !(f.CanCarryRoute && menu?.Prompts.Any(prompt=>prompt.Chooser==me)==true &&
+            f.Graphs?.Any(report=>report.Round==combatRound && report.Graph is {Conservative:false})==true))
         {
             menu=null;
             f=f with {Plan=null,Realtime=f.Realtime?.WithoutRoute(),Graphs=null,RouteDiverged=false};
@@ -811,7 +828,11 @@ internal sealed class CombatHud
         TrackHover(mouse,choosing);
         indicator.Modulate=(nativeWindow?.AlwaysOnTop??pinned)?Accent:new Color(.69f,.75f,.77f,.75f);
         if(!pop.Visible)menus.Close();
-        if(!pop.Visible){tip.Hide();progress.HideTip();RequestHistory(false);graph.HideExpansion();SuspendGraphRequest();canvas.Update(root,menus);return;}
+        if(!pop.Visible)
+        {
+            graphWait=null;graphNotice.Hide();
+            tip.Hide();progress.HideTip();RequestHistory(false);graph.HideExpansion();SuspendGraphRequest();canvas.Update(root,menus);return;
+        }
         bool departed=f.Live && !f.Hidden && f.RouteDiverged;
         bool hostUnavailable=f.State is "主机已关闭广播" or "等待房主共享";
         bool sameInput=!f.Live || (inputRevision.HasValue && inputRevision==lastDetailInput && f.LiveBoard==lastDetailBoard);
@@ -915,6 +936,15 @@ internal sealed class CombatHud
         graph.Update(visibleGraph,p,graphRound,me,readyRound:f.Live?f.ReadyRound:0,ready:ended,enemyNames:liveNames,progress:executed,menu:shownMenu);
         graph.Panel.Visible=showGraph && graph.HasActions;
         bool endedTurn=f.Live && f.ReadyRound==graphRound && p is {Party.Length:>0} && p.Party.All(seat=>ended.Contains(seat.Id));
+        bool following=!host && guest;
+        bool pendingGraph=report?.Computing==true || following &&
+            (graphPending || f.LiveHold==LiveRouteHold.WaitingForPayload);
+        (int Round,bool Live,bool Following)? wait=details && !overview && !endedTurn && !hostUnavailable &&
+            f.LiveHold!=LiveRouteHold.Unverified && pendingGraph?(graphRound,f.Live,following):null;
+        if(wait!=graphWait){graphWait=wait;graphWaitSince=now;}
+        graphNotice.Visible=wait!=null && now-graphWaitSince>=250;
+        if(graphNotice.Visible)
+            graphNotice.Text=Ui.Text(following?"route.graph_syncing":"route.graph_calculating");
         beforeActions.Visible=afterActions.Visible=showCharts || route.Scroll.Visible || graph.Panel.Visible;
         solve.Visible=host;mode.Visible=!f.Hidden;mode.Disabled=!host;
         solve.Icon=f.Running?HudIcons.Pause:HudIcons.Start;
@@ -948,10 +978,11 @@ internal sealed class CombatHud
         {
             float above=bar.Position.Y,below=root.Size.Y-bar.GetRect().End.Y;
             float available=Math.Max(0,Math.Max(above,below)-PanelGap);
-            float contentWidth=graph.Panel.Visible?graph.IdealWidth:route.IdealWidth;
+            float contentWidth=overview?0:graph.Panel.Visible?graph.IdealWidth:route.IdealWidth;
             float desiredWidth=Math.Max(DetailsWidth,Math.Max(col.GetCombinedMinimumSize().X,contentWidth)+20);
             float roomToRight=root.Size.X-bar.Position.X;
-            float width=Math.Min(root.Size.X,showCharts?chartWidth:Math.Min(desiredWidth,Math.Max(DetailsWidth,roomToRight)));
+            float width=Math.Min(root.Size.X,showCharts?chartWidth:overview?
+                Math.Max(overviewWidth,desiredWidth):Math.Min(desiredWidth,Math.Max(DetailsWidth,roomToRight)));
             route.SizeForWidth(width-panelStyle.GetMinimumSize().X);
             var items=col.GetChildren().OfType<Control>().Where(control=>control.Visible).ToArray();
             float desired=items.Sum(control=>ReferenceEquals(control,graph.Panel)?graph.ContentHeight:

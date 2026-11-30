@@ -131,7 +131,7 @@ internal sealed partial class AnytimeSearch
         for(int i=0;i<proposal.Prefix.Length;i++)recipes[i]=proposal.Prefix[i].Exact;
         var candidate=new InteractiveSearch.Line(replayed.ToArray(),verifyingStates.ToArray(),record,state.TurnNumber,record.PostCombatHp.ToArray(),
             record.RemainingEnemies,record.RemainingEnemyHp,party.Sum(state.HeldPotionCount),ReplayCoverage.RouteDetails(replayRisks.ToArray(),replayed),0,HelperMeter?.Actions??0,Nodes,verifyingFirstHp,recipes,
-            Kills:verificationDeaths.Freeze(),Rounds:rounds);
+            Kills:verificationDeaths.Freeze(),Rounds:rounds,Formations:verificationDeaths.Formations());
         PotionRoutes.Offer(PotionCost.From(root,candidate),candidate,CompareLines);
     }
     private bool QueuePotionAlternative(Proposal proposal)

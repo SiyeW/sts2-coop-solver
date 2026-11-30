@@ -26,7 +26,7 @@ internal sealed class RouteGraphBook
     {
         internal readonly Source Source=source;
         internal readonly int Round=round;
-        internal volatile bool Cancelled,Finished;
+        internal volatile bool Cancelled,Finished,Visible;
         internal IEnumerator<bool>? Steps;
     }
 
@@ -138,7 +138,7 @@ internal sealed class RouteGraphBook
         return source.Session.Rounds.Any(entry=>entry.Number==round)?null:new("路线缺少该回合的动作");
     }
 
-    internal HudGraph? Request(ulong viewer,HudPlan? plan,int round,out bool waiting,int slot=0,bool settled=true)
+    internal HudGraph? Request(ulong viewer,HudPlan? plan,int round,out bool waiting,int slot=0,bool settled=true,bool interactive=true)
     {
         waiting=false;
         HudGraph? cached=plan!=null && restoredGraphs.TryGetValue(plan,out var restored)
@@ -156,13 +156,27 @@ internal sealed class RouteGraphBook
         {Cancel(viewer,slot);return cached;}
         if(source.Results.TryGetValue(round,out var already)){Cancel(viewer,slot);return already?.View;}
         waiting=cached==null;var key=(viewer,slot);
-        if(requests.TryGetValue(key,out var active) && ReferenceEquals(active.Source,source) && active.Round==round && !active.Finished)
+        bool SameWork(Work candidate)=>ReferenceEquals(candidate.Source,source) && candidate.Round==round && !candidate.Finished;
+        if(requests.TryGetValue(key,out var active) && SameWork(active))
+        {
+            if(interactive)active.Visible=true;
             return cached;
+        }
         Cancel(viewer,slot);
-        var shared=requests.Values.FirstOrDefault(other=>ReferenceEquals(other.Source,source) && other.Round==round && !other.Finished);
-        if(shared!=null){requests[key]=shared;return cached;}
-        var work=new Work(source,round);requests[key]=work;
+        var shared=requests.Values.FirstOrDefault(SameWork);
+        if(shared!=null)
+        {
+            if(interactive)shared.Visible=true;
+            requests[key]=shared;
+            return cached;
+        }
+        var work=new Work(source,round){Visible=interactive};requests[key]=work;
         void Finish(){work.Steps?.Dispose();work.Steps=null;work.Finished=true;Interlocked.Increment(ref revision);}
+        void Enqueue(Action slice)
+        {
+            if(work.Visible)InteractiveSearch.Dispatcher.PostGraph(slice);
+            else InteractiveSearch.Dispatcher.Post(slice,true);
+        }
         void Slice()
         {
             if(work.Cancelled || source.Results.ContainsKey(round)){Finish();return;}
@@ -181,8 +195,8 @@ internal sealed class RouteGraphBook
                 }).GetEnumerator();
                 long start=Stopwatch.GetTimestamp();
                 do { if(!work.Steps.MoveNext()){Finish();return;} }
-                while(!work.Cancelled && Stopwatch.GetElapsedTime(start).TotalMilliseconds<3);
-                InteractiveSearch.Dispatcher.Post(Slice,true);
+                while(!work.Cancelled && Stopwatch.GetElapsedTime(start).TotalMilliseconds<(work.Visible?8:3));
+                Enqueue(Slice);
             }
             catch(Exception e) when(e is not OutOfMemoryException)
             {
@@ -195,7 +209,7 @@ internal sealed class RouteGraphBook
                 Finish();
             }
         }
-        InteractiveSearch.Dispatcher.Post(Slice,true);
+        Enqueue(Slice);
         return cached;
     }
 

@@ -49,7 +49,9 @@ internal sealed partial class Advisor
         if(!ReferenceEquals(verified,pausedRoute.Result))return;
         pausedRouteRead=true;
         meter.InheritGraphWork(pausedRoute.BranchWork);
-        pendingCheckVisible=false;
+        if(pausedRoute.RequestedSuffixVerified && pendingReadyWork>0)
+            meter.PreserveVerifiedReadyWork(pendingReadyWork);
+        pendingReadyWork=0;pendingCheckVisible=false;
         if(verified==null)
         {
             RejectLiveRoute(deviated:!pendingInputMatched);
@@ -62,7 +64,7 @@ internal sealed partial class Advisor
     // visits or estimates. The published result is consumed on the game thread.
     internal sealed class PausedRoute
     {
-        internal volatile bool Cancelled,Done,OrderConfirmed;
+        internal volatile bool Cancelled,Done,OrderConfirmed,RequestedSuffixVerified;
         internal volatile InteractiveSearch.Line? Result;
         internal InteractiveSearch.Line? Published;
         internal long BranchWork;
@@ -100,7 +102,9 @@ internal sealed partial class Advisor
             if(line!=null)
             {
                 // Preserve the selected route, including a manual potion choice.
-                foreach(var tick in InteractiveSearch.ReplayKnown(board,line,null,Keep,checkedOrder:()=>OrderConfirmed=true))yield return tick;
+                foreach(var tick in InteractiveSearch.ReplayKnown(board,line,null,(value,state)=>{
+                    RequestedSuffixVerified=true;Keep(value,state);
+                },checkedOrder:()=>OrderConfirmed=true))yield return tick;
 
             }
             var roots=new HashSet<AnytimeSearch.Node>();

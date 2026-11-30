@@ -119,6 +119,29 @@ internal sealed record HudFrame(long Visits,long? Pv,int Round,string State,stri
     string? LiveBoard=null,LiveRouteHold LiveHold=LiveRouteHold.None,ChoiceAdvice ChoiceStatus=ChoiceAdvice.Unknown,
     bool MemoryBlocked=false)
 {
+    internal bool CanCarryRoute=>Live && !Hidden && !RouteDiverged && LiveHold!=LiveRouteHold.Unverified &&
+        State is not ("主机已关闭广播" or "等待房主共享" or "共享路线过大");
+
+    internal bool NeedsRouteGraph(int round)=>Plan==null ||
+        Graphs?.FirstOrDefault(report=>report.Round==round) is null or {Graph:null,Error:null,OriginalOrderVerified:false};
+
+    internal HudFrame CarryRoute(HudPlan plan,HudGraph graph,HudExecuted? progress,string? board,
+        IReadOnlyList<int> requested,IEnumerable<HudGraph> certificates)
+    {
+        // Plan and step identities travel together, including in a second view
+        // that is still requesting a historical round.
+        var verified=certificates.Prepend(graph).Where(g=>!g.Conservative).DistinctBy(g=>g.Round)
+            .ToDictionary(g=>g.Round);
+        var reports=requested.Take(2).Select(round=>
+        {
+            var pending=Graphs?.FirstOrDefault(report=>report.Round==round);
+            return new HudRoundGraph(round,verified.GetValueOrDefault(round),pending?.Updating==true,
+                Computing:pending?.Computing==true);
+        }).ToArray();
+        return this with {Plan=plan,Graphs=reports,Executed=progress,LiveBoard=board,
+            LiveHold=LiveRouteHold.Settling,LiveSettling=true};
+    }
+
     internal HudFrame HoldLive(LiveRouteHold reason)=>Hidden?this:this with {
         LiveHold=reason, Realtime=Realtime?.WithoutRoute(), Plan=Live?null:Plan, Graphs=Live?null:Graphs,
         Pv=Live?null:Pv, Executed=Live?null:Executed, History=Live?null:History
@@ -133,17 +156,19 @@ internal sealed record HudFrame(long Visits,long? Pv,int Round,string State,stri
         }
         else
         {
-            if(Plan==null && PotionMenu==null && Realtime?.End==null && ChoiceStatus==ChoiceAdvice.Unknown)return this;
+            if(Plan==null && PotionMenu==null && Realtime?.End==null && ChoiceStatus==ChoiceAdvice.Unknown && !RouteDiverged)return this;
             if(Round==round && (LiveBoard==null || LiveBoard==board))return this;
         }
         return HoldLive(LiveRouteHold.WaitingForHost) with {
-            PotionMenu=null,ChoiceStatus=ChoiceAdvice.Unknown,Warnings=null,SearchError=null
+            PotionMenu=null,ChoiceStatus=ChoiceAdvice.Unknown,Warnings=null,SearchError=null,RouteDiverged=false
         };
     }
 }
 // Standalone prompts have no originating potion or card row to replace.
 internal sealed record HudPotionPrompt(ulong Actor,ulong Chooser,HudName? Potion,int Slot,HudCardLabel[]? Cards,bool Discard,
-    bool UseCompleted=false,KernelChoice? Contract=null,string? CardId=null,ChoiceLayout? Layout=null)
+    bool UseCompleted=false,KernelChoice? Contract=null,string? CardId=null,ChoiceLayout? Layout=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    bool BeforeCombatActions=false,uint? NativeChoiceId=null)
 {
     internal string? Text()=>Cards switch {
         null=>null, {Length:0}=>Ui.Text("format.025"),
@@ -165,10 +190,12 @@ internal sealed record HudPotionMenu(int Round,HudSeat[] Party,HudPotionPrompt[]
         foreach(var prompt in Prompts)
         {
             if(prompt.Chooser!=chooser){verified.Add(prompt);continue;}
-            if(prompt.Contract is not {} contract || contract.Owner!=chooser)continue;
+            if(prompt.Contract is not {} contract || contract.Owner!=chooser)
+            {verified.Add(prompt with {Cards=null,Contract=null});continue;}
             ChoiceLayout.Attach(contract,prompt.Layout);
             if(NativeAutoMenu.MatchesVisibleOffer(contract))
                 verified.Add(prompt with {Cards=Advisor.ChoiceCards(contract,live:true)});
+            else verified.Add(prompt with {Cards=null,Contract=null});
         }
         return this with {Prompts=verified.ToArray()};
     }
@@ -222,4 +249,6 @@ internal sealed record HudDamageOptions(int[] Values,bool More=false)
 }
 internal sealed record HudGraph(int Round,HudSeat[] Party,HudGraphAction[] Actions,RouteDependencies.Edge[] Dependencies,
     bool Conservative=false,int VerificationVersion=0,HudDamageOptions[]? RoundDamageValues=null);
-internal sealed record HudRoundGraph(int Round,HudGraph? Graph,bool Updating,string? Error=null,bool OriginalOrderVerified=false);
+internal sealed record HudRoundGraph(int Round,HudGraph? Graph,bool Updating,string? Error=null,bool OriginalOrderVerified=false,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    bool Computing=false);

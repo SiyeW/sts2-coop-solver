@@ -37,6 +37,7 @@ internal sealed partial class Advisor
     }
     private void ClearTree()
     {
+        pendingReadyWork=0;
         ClearWorkerError();CancelPausedRoute();pausedInputs.Clear();pausedOrigin=null;
         engine?.Release();engine=null;boundRoot=null;shownLine=lastPublication=pendingSuffix=null;
         transitionPlan=null;routeDiverged=pendingCheckVisible=pendingInputMatched=false;orderedMove=null;

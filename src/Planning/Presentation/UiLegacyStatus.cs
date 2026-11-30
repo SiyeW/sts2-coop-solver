@@ -124,7 +124,7 @@ internal static partial class Ui
     private static readonly Regex legacyStatusPattern=new(
         @"已执行 (?<played>\d+) 步|提前执行第 (?<early>\d+) 步|累计模拟 (?<visits>[\d.kMB]+) 次|"+
         string.Join("|",legacyStatuses.Keys.OrderByDescending(value=>value.Length).Select(Regex.Escape)),RegexOptions.Compiled);
-    private static readonly Regex legacyGraphError=new(@"^第(?<round>\d+)回合(?<status>分列图生成失败|仅支持原顺序)：(?<reason>.*)$",
+    private static readonly Regex legacyGraphError=new(@"^第(?<round>\d+)回合(?<status>(?:路线图|分列图)生成失败|仅支持原顺序)：(?<reason>.*)$",
         RegexOptions.Compiled|RegexOptions.Singleline);
     private static readonly Regex graphStepFailure=new(
         @"^(?:原路线未通过复算|无法恢复该回合起点)：#(?<step>\d+) P(?<seat>\d+) (?<move>.+?) · (?<cause>.*)$",

@@ -220,6 +220,8 @@
   "extra.checking": "Проверка",
   "extra.waiting_search": "Ожидание поиска",
   "extra.host_disabled": "Хост отключил обмен",
+  "route.graph_calculating": "Расчёт схемы маршрута",
+  "route.graph_syncing": "Синхронизация схемы маршрута",
   "extra.round_graph_error": "Ход {0}: {1}",
   "notice.routes_read_failed": "Не удалось загрузить локальные маршруты: ",
   "notice.routes_save_failed": "Не удалось сохранить локальные маршруты: ",

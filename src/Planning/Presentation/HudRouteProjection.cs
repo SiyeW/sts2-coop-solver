@@ -57,7 +57,24 @@ internal sealed record HudRouteProjection(HudGraphAction[] Actions,HudRouteProje
         return new(actions,prompts.ToArray(),waits.ToLookup(pair=>pair.Destination,pair=>pair.Source));
     }
 
-    internal static string[] WaitFields(IEnumerable<Source> sources)=>
-        new[]{Ui.Text("route.wait_for",string.Join(Ui.Text("ui.044"),
-            sources.Select(source=>Ui.SeatCaption(source.Seat+1,source.Caption))))};
+    internal static string[] WaitFields(IEnumerable<Source> sources)
+    {
+        var moves=sources.ToArray();
+        if(moves.Length==0)return Array.Empty<string>();
+        const string argument="{0}";
+        string template=Ui.Text("route.wait_for",argument);
+        int at=template.IndexOf(argument,StringComparison.Ordinal);
+        if(at<0)return new[]{template};
+        var fields=new List<string>();
+        void Add(string value){if(!string.IsNullOrWhiteSpace(value))fields.Add(value.Trim());}
+        Add(template[..at]);
+        string separator=Ui.Text("ui.044").TrimEnd();
+        for(int i=0;i<moves.Length;i++)
+        {
+            Add($"P{moves[i].Seat+1}");
+            Add(moves[i].Caption+(i+1<moves.Length?separator:""));
+        }
+        Add(template[(at+argument.Length)..]);
+        return fields.ToArray();
+    }
 }

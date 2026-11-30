@@ -220,6 +220,8 @@
   "extra.checking": "Verificando",
   "extra.waiting_search": "Esperando búsqueda",
   "extra.host_disabled": "El anfitrión ha dejado de compartir",
+  "route.graph_calculating": "Calculando el diagrama de ruta",
+  "route.graph_syncing": "Sincronizando el diagrama de ruta",
   "extra.round_graph_error": "Turno {0}: {1}",
   "notice.routes_read_failed": "No se pudieron cargar las rutas locales: ",
   "notice.routes_save_failed": "No se pudieron guardar las rutas locales: ",

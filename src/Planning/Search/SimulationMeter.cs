@@ -28,7 +28,7 @@ internal sealed class SimulationMeter
         }
         return rate;
     }
-    private long retained,matchedWork;
+    private long retained,matchedWork,verifiedReadyWork;
     private int hasGraphCarry;
     internal void InheritGraphWork(long work)
     {
@@ -48,7 +48,9 @@ internal sealed class SimulationMeter
     internal long Plays=>Interlocked.Read(ref Fresh.Plays);
     internal long Potions=>Interlocked.Read(ref Fresh.Potions);
     internal long Ends=>Interlocked.Read(ref Fresh.Ends);
-    internal long Inherited=>Math.Max(Interlocked.Read(ref matchedWork),Interlocked.Read(ref retained));
+    internal void PreserveVerifiedReadyWork(long value)=>Interlocked.Exchange(ref verifiedReadyWork,value);
+    internal long Inherited=>Math.Max(Interlocked.Read(ref verifiedReadyWork),
+        Math.Max(Interlocked.Read(ref matchedWork),Interlocked.Read(ref retained)));
     internal long Actions=>Fresh.Total+Inherited;
     private readonly record struct FirstMove(ulong Seat,string Id,int Slot,uint? Target);
     private sealed class Bucket {internal long Count;}

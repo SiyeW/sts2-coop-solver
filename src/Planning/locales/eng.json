@@ -220,6 +220,8 @@
   "extra.checking": "Checking",
   "extra.waiting_search": "Waiting for search",
   "extra.host_disabled": "Host stopped sharing",
+  "route.graph_calculating": "Calculating route diagram",
+  "route.graph_syncing": "Syncing route diagram",
   "extra.round_graph_error": "Turn {0}: {1}",
   "notice.routes_read_failed": "Could not load local routes: ",
   "notice.routes_save_failed": "Could not save local routes: ",

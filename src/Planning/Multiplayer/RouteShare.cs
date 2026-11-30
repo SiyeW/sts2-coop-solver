@@ -126,13 +126,25 @@ internal sealed class RouteShare
         if(pending==null)return incoming;
         var newest=incoming.Sequence>pending.Sequence?incoming:pending;
         var other=ReferenceEquals(newest,incoming)?pending:incoming;
-        if(newest.Frame.Hidden || newest.PlanVersion==0 || newest.Frame.Plan!=null || other.Frame.Plan==null ||
+        if(newest.Frame.Hidden || newest.PlanVersion==0 ||
             newest.PlanVersion!=other.PlanVersion || newest.Battle!=other.Battle || newest.Token!=other.Token ||
             !SameBoard(newest.Frame,other.Frame))return newest;
-        return newest with {Frame=newest.Frame with {Plan=other.Frame.Plan}};
+        return newest with {Frame=CompleteFrame(newest.Frame,other.Frame)};
     }
     private static bool SameBoard(HudFrame a,HudFrame b)=>a.Live==b.Live &&
         (!a.Live || a.Round==b.Round && (a.LiveBoard==null || b.LiveBoard==null || a.LiveBoard==b.LiveBoard));
+
+    private static HudFrame CompleteFrame(HudFrame current,HudFrame prior)
+    {
+        var frame=current with {Plan=current.Plan??prior.Plan};
+        if(current.RouteDiverged || current.LiveHold==LiveRouteHold.Unverified ||
+            current.LiveBoard!=prior.LiveBoard || prior.Graphs==null)return frame;
+        var graphs=current.Graphs?.Select(report=>
+            report.Graph==null && report.Error==null &&
+            prior.Graphs.FirstOrDefault(old=>old.Round==report.Round)?.Graph is {Conservative:false} graph?
+                report with {Graph=graph}:report).ToArray()??prior.Graphs;
+        return frame with {Graphs=graphs};
+    }
 
     internal void Reset(INetGameService? net,string key)
     {
@@ -152,7 +164,8 @@ internal sealed class RouteShare
                     if(p.Frame.Plan!=null || reuse || p.PlanVersion==0)
                     {
                         received=null;lastSeen=p.Sequence;
-                        Remote=HudWire.Receive(p.Frame) with {Plan=p.PlanVersion==0?null:p.Frame.Plan??Remote?.Plan};
+                        var frame=p.PlanVersion==0?p.Frame with {Plan=null}:reuse?CompleteFrame(p.Frame,Remote!):p.Frame;
+                        Remote=HudWire.Receive(frame);
                         if(Remote.Plan is {} plan && plan.Outcome is not ("胜" or "败"))Remote=Remote with {Plan=null,Choice="",Pv=null};
                         if(have!=p.PlanVersion)nextHello=0;
                         have=p.PlanVersion;lastRemoteUpdate=now;
@@ -210,7 +223,7 @@ internal sealed class RouteShare
         }
         if(frame.Graphs is not {} graphs || !graphs.Any(round=>round.Graph!=null))yield break;
         HudRoundGraph WithoutGraph(HudRoundGraph round)=>round.Graph is {} graph?
-            round with {Graph=null,Updating=false,OriginalOrderVerified=!graph.Conservative || round.OriginalOrderVerified}:round;
+            round with {Graph=null,Updating=false,Computing=false,OriginalOrderVerified=!graph.Conservative || round.OriginalOrderVerified}:round;
         // When the detached window requested a second graph, keep the main
         // graph first. Each view can still show the verified ordered route.
         if(graphs.Length>1 && graphs[0].Graph!=null && graphs.Skip(1).Any(round=>round.Graph!=null))

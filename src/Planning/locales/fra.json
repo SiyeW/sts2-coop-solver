@@ -220,6 +220,8 @@
   "extra.checking": "Vérification",
   "extra.waiting_search": "En attente de recherche",
   "extra.host_disabled": "L’hôte a désactivé le partage",
+  "route.graph_calculating": "Calcul du diagramme de route",
+  "route.graph_syncing": "Synchronisation du diagramme de route",
   "extra.round_graph_error": "Tour {0} : {1}",
   "notice.routes_read_failed": "Impossible de charger les plans locaux : ",
   "notice.routes_save_failed": "Impossible d’enregistrer les plans locaux : ",

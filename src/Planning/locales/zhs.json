@@ -220,6 +220,8 @@
   "extra.checking": "核对中",
   "extra.waiting_search": "等待搜索",
   "extra.host_disabled": "主机已关闭广播",
+  "route.graph_calculating": "正在计算路线图",
+  "route.graph_syncing": "正在同步路线图",
   "extra.round_graph_error": "第{0}回合：{1}",
   "notice.routes_read_failed": "未能读取本机路线：",
   "notice.routes_save_failed": "未能保存本机路线：",

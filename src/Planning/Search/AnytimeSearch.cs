@@ -140,6 +140,7 @@ internal sealed partial class AnytimeSearch : IDisposable
     private RouteDeaths? verificationDeaths;
     internal HudRoundHp[] BestRoundHp {get;private set;}=Array.Empty<HudRoundHp>();
     internal RouteKill[] BestKills {get;private set;}=Array.Empty<RouteKill>();
+    internal EnemyFormation[]? BestFormations {get;private set;}
     internal KernelPlanningState[] BestTrail {get;private set;}=Array.Empty<KernelPlanningState>();
     private readonly ulong[] controlled;
     private int cadence, policies;
@@ -340,7 +341,7 @@ internal sealed partial class AnytimeSearch : IDisposable
     {
         if(!ReferenceEquals(root,previous.root))throw new InvalidOperationException("Incumbent root changed");
         if(previous.Best==null)return;
-        BestRoundHp=previous.BestRoundHp;BestKills=previous.BestKills;BestRecipes=previous.BestRecipes;BestFirstHp=previous.BestFirstHp;BestTrail=previous.BestTrail;Best=previous.Best;BestOrigin=previous.BestOrigin;BestRisks=previous.BestRisks;
+        BestRoundHp=previous.BestRoundHp;BestKills=previous.BestKills;BestFormations=previous.BestFormations;BestRecipes=previous.BestRecipes;BestFirstHp=previous.BestFirstHp;BestTrail=previous.BestTrail;Best=previous.Best;BestOrigin=previous.BestOrigin;BestRisks=previous.BestRisks;
         BestBottlesLeft=previous.BestBottlesLeft;BestTurnNumber=previous.BestTurnNumber;
         UpdateFocus();
         if(Best.Record is {} ending && Best.Script is {} tail)
@@ -670,7 +671,7 @@ internal sealed partial class AnytimeSearch : IDisposable
                     if(record.Victory)StartPotionSavings(Best.Script!);
                     BestOrigin=p.Origin;
                     bestJoinShapes=replayedShapes.ToArray();
-                    BestRoundHp=verificationDeaths!.Rounds();BestKills=verificationDeaths.Freeze();BestTrail=verifyingStates.ToArray();BestFirstHp=verifyingFirstHp;
+                    BestRoundHp=verificationDeaths!.Rounds();BestKills=verificationDeaths.Freeze();BestFormations=verificationDeaths.Formations();BestTrail=verifyingStates.ToArray();BestFirstHp=verifyingFirstHp;
                     UpdateFocus();
                     BestRecipes=new TreeStep?[replayed.Count];
                     for(int i=0;i<p.Prefix.Length;i++)BestRecipes[i]=p.Prefix[i].Exact;

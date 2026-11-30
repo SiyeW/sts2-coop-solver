@@ -15,7 +15,7 @@ internal sealed class InteractiveSearch
 {
     internal static class Dispatcher
     {
-        private static readonly Queue<Action> utility=new(),opening=new(),live=new();
+        private static readonly Queue<Action> utility=new(),opening=new(),live=new(),graphs=new();
         private static readonly AutoResetEvent wake=new(false);
         private static long balance,openingTicks,liveTicks;
         internal static (long Opening,long Live) Times=>(Interlocked.Read(ref openingTicks),Interlocked.Read(ref liveTicks));
@@ -25,7 +25,7 @@ internal sealed class InteractiveSearch
             lock(utility)if(split)balance+=elapsed*(follow?-SearchCapacity.OpeningPercent:100-SearchCapacity.OpeningPercent);
         }
         private static volatile bool split;
-        private static bool preferLive=true;
+        private static bool preferLive=true,preferGraph=true;
         internal static void Split(bool active){lock(utility){if(split!=active)balance=0;split=active;}}
         static Dispatcher()
         {
@@ -37,17 +37,32 @@ internal sealed class InteractiveSearch
             lock(utility)(follow==null?utility:follow.Value?live:opening).Enqueue(work);
             wake.Set();
         }
+        // A displayed round is interactive work, independent of the
+        // opening/live search allocation. It still uses the same simulation lane.
+        internal static void PostGraph(Action work)
+        {
+            lock(utility)graphs.Enqueue(work);
+            wake.Set();
+        }
         private static void Run()
         {
             while(true)
             {
-                Action? work;bool? follow=null;
+                Action? work;bool? follow=null;bool graph=false;
                 lock(utility)
                 {
                     if(!utility.TryDequeue(out work))
                     {
-                        bool takeLive=live.Count!=0 && (opening.Count==0 || (split?balance>0:preferLive));
-                        follow=takeLive;(takeLive?live:opening).TryDequeue(out work);preferLive=!takeLive;
+                        if(graphs.Count>0 && (preferGraph || live.Count==0 && opening.Count==0))
+                        {
+                            work=graphs.Dequeue();graph=true;preferGraph=false;
+                        }
+                        else
+                        {
+                            bool takeLive=live.Count!=0 && (opening.Count==0 || (split?balance>0:preferLive));
+                            follow=takeLive;(takeLive?live:opening).TryDequeue(out work);preferLive=!takeLive;
+                            preferGraph=true;
+                        }
                     }
                 }
                 if(work==null){wake.WaitOne();continue;}
@@ -61,20 +76,21 @@ internal sealed class InteractiveSearch
                 }
                 if(follow.HasValue)Charge(follow.Value,Stopwatch.GetTimestamp()-begin);
                 // Charge overruns to this worker instead of the game's frame.
-                Thread.Sleep(Math.Clamp((int)Stopwatch.GetElapsedTime(begin).TotalMilliseconds,5,60));
+                if(graph)Thread.Yield();
+                else Thread.Sleep(Math.Clamp((int)Stopwatch.GetElapsedTime(begin).TotalMilliseconds,5,60));
             }
         }
     }
 
     internal sealed record Line(KernelTeamSearch.Action[] Steps,KernelPlanningState[] Trail,TerminalRecord? Ending,
-        int EndTurn,int[] Hp,int EnemyCount,int EnemyHp,int Bottles,string[] Risks,double Score,long FoundAt,long FoundNodes,int[]? FirstHp,TreeStep?[] Recipes,int BridgeAfter=0,KernelPlanningState? JoinProof=null,RouteKill[]? Kills=null,HudRoundHp[]? Rounds=null,bool RequireJoin=false,OrderedPrefixProof? OrderProof=null,bool RequireSameEnding=false);
+        int EndTurn,int[] Hp,int EnemyCount,int EnemyHp,int Bottles,string[] Risks,double Score,long FoundAt,long FoundNodes,int[]? FirstHp,TreeStep?[] Recipes,int BridgeAfter=0,KernelPlanningState? JoinProof=null,RouteKill[]? Kills=null,HudRoundHp[]? Rounds=null,bool RequireJoin=false,OrderedPrefixProof? OrderProof=null,bool RequireSameEnding=false,EnemyFormation[]? Formations=null);
     internal sealed record PlayedCopy(CardModel? Physical,CardCopy? Selector);
     internal sealed record OrderedPrefixProof(KernelSession Origin,KernelTeamSearch.Action[] Actions,TreeStep?[] Recipes,
         PlayedCopy?[]? PlayedCards=null);
     internal sealed record Stats(int Nodes,int Evaluations,int ReusedNodes,int ReusedJobs,bool Recovering,int Rotations,int[]? PassHp=null,int[]? DefendedHp=null,int LoadedSeeds=0,int HumanSteps=0,int Joined=0,int LiveInputs=0,int LivePlans=0,int LiveBranches=0,int OpeningContinuations=0,int SharedDepth=0,long SharedBackups=0,long InheritedWork=0)
     { internal int? ProvenTurnLoss {get;init;} internal VerifiedRouteJoins.Count? VerifiedJoins {get;init;} }
     internal sealed record Output(int Generation,Line? Result,Stats Metrics,string? Error,bool SuffixVerified=false,bool SuffixFailed=false,bool Exhausted=false)
-    { public PotionRoute<Line>[]? Options {get;init;} public bool MinimumLossProven {get;init;} public int? ProofPercent {get;init;} public double? ProofCoverage {get;init;} public int ProofDone {get;init;} public int ProofTotal {get;init;} public bool ProofBlocked {get;init;} public bool OrderConfirmed {get;init;} }
+    { public PotionRoute<Line>[]? Options {get;init;} public bool MinimumLossProven {get;init;} public int? ProofPercent {get;init;} public double? ProofCoverage {get;init;} public int ProofDone {get;init;} public int ProofTotal {get;init;} public bool ProofBlocked {get;init;} public bool OrderConfirmed {get;init;} public bool RequestedSuffixVerified {get;init;} }
     private sealed record Request(int Generation,KernelSession Root,Player[] Actors,bool Follow,SimulationMeter Meter,Line? Suffix,string? SeedDir,string Attempt,SeedRoute? Seed,BattleExchange? Exchange,BattleExchange.Position? Position,SearchMemoryBudget Memory,FightEvaluation Evaluation);
     private Request? wanted,owned,exhausted,memoryParked;
     private SharedTreeWalk? proof;
@@ -95,7 +111,7 @@ internal sealed class InteractiveSearch
     private TournamentRun? reference;
     private IEnumerator<bool>? warmup,checkSuffix;
     private object? lastSeed,lastResult;
-    private bool potionPhase,suffixVerified,suffixFailed,orderConfirmed;
+    private bool potionPhase,suffixVerified,suffixFailed,orderConfirmed,requestedSuffixVerified;
     private int slices;
     private bool attachmentChecked;
     private long lastSnapshot;
@@ -176,7 +192,7 @@ internal sealed class InteractiveSearch
                 bool sameRoot=owned!=null && ReferenceEquals(request.Root,owned.Root);
                 var previous=planner;planner=null;
                 TearDown();
-                owned=request;passHp=defendedHp=null;slices=0;potionPhase=false;suffixVerified=suffixFailed=orderConfirmed=false;
+                owned=request;passHp=defendedHp=null;slices=0;potionPhase=false;suffixVerified=suffixFailed=orderConfirmed=requestedSuffixVerified=false;
                 attachmentChecked=request.Position?.Anchor!=null;
                 proof=null;fullWalk=false;tryHeuristic=true;preWinWalkDebt=0;
                 try
@@ -283,7 +299,7 @@ internal sealed class InteractiveSearch
                 lastResult=best;
                 var end=best.Record!;
                 Consider(new(best.Script!.ToArray(),p.BestTrail,end,p.BestTurnNumber,end.PostCombatHp.ToArray(),
-                    end.RemainingEnemies,end.RemainingEnemyHp,p.BestBottlesLeft,p.BestRisks,0,DisplayVisits(request),p.Nodes,p.BestFirstHp,p.BestRecipes,Kills:p.BestKills,Rounds:p.BestRoundHp));
+                    end.RemainingEnemies,end.RemainingEnemyHp,p.BestBottlesLeft,p.BestRisks,0,DisplayVisits(request),p.Nodes,p.BestFirstHp,p.BestRecipes,Kills:p.BestKills,Rounds:p.BestRoundHp,Formations:p.BestFormations));
             }
             finished=finished && ProofMatchesLine();
             if(finished || Environment.TickCount64>=lastSnapshot || Latest?.Result!=line || Latest?.Generation!=request.Generation)
@@ -296,7 +312,7 @@ internal sealed class InteractiveSearch
                 if(optimal && !request.Follow)request.Exchange?.CertifyOpening(line!.Ending!);
                 var confirmed=line?.Ending is {Victory:true,Verified:true} ending?ending:null;
                 double? coverage=confirmed!=null?p.Coverage(confirmed):null;
-                Volatile.Write(ref output,new Output(request.Generation,line,new(p.Nodes,p.SettledPlans,p.ReusedNodes,p.ReusedRoundRows,p.Recovering,0,passHp,defendedHp,p.LoadedSeeds,p.LoadedHumanSteps,p.JoinedContinuations,p.LiveInputs,p.LivePlans,p.LiveBranches,p.OpeningContinuations,p.SharedDepth,p.SharedBackups,request.Meter.Inherited){ProvenTurnLoss=p.HeadComplete?p.MinimumHeadLoss:null,VerifiedJoins=p.JoinStats},null,suffixVerified,suffixFailed,Exhausted:finished){Options=p.PotionRoutes.Rows,MinimumLossProven=optimal,ProofCoverage=coverage,ProofBlocked=!optimal && proof?.Blocked==true,OrderConfirmed=orderConfirmed});
+                Volatile.Write(ref output,new Output(request.Generation,line,new(p.Nodes,p.SettledPlans,p.ReusedNodes,p.ReusedRoundRows,p.Recovering,0,passHp,defendedHp,p.LoadedSeeds,p.LoadedHumanSteps,p.JoinedContinuations,p.LiveInputs,p.LivePlans,p.LiveBranches,p.OpeningContinuations,p.SharedDepth,p.SharedBackups,request.Meter.Inherited){ProvenTurnLoss=p.HeadComplete?p.MinimumHeadLoss:null,VerifiedJoins=p.JoinStats},null,suffixVerified,suffixFailed,Exhausted:finished){Options=p.PotionRoutes.Rows,MinimumLossProven=optimal,ProofCoverage=coverage,ProofBlocked=!optimal && proof?.Blocked==true,OrderConfirmed=orderConfirmed,RequestedSuffixVerified=requestedSuffixVerified});
                 if(finished)
                 {
                     Volatile.Write(ref exhausted,request);
@@ -367,7 +383,9 @@ internal sealed class InteractiveSearch
             planner!.ReuseVerifiedLine(verified.Steps,verified.Recipes,state);
         }
         if(request.Suffix!=null)
-            foreach(var tick in ReplayKnown(request.Root,request.Suffix,null,Accept,checkedOrder:()=>{
+            foreach(var tick in ReplayKnown(request.Root,request.Suffix,null,(verified,state)=>{
+                requestedSuffixVerified=true;Accept(verified,state);
+            },checkedOrder:()=>{
                 orderConfirmed=true;lastSnapshot=0;
             }))yield return tick;
         if(request.Follow)
@@ -490,6 +508,6 @@ internal sealed class InteractiveSearch
         }
         accept(new(actual.ToArray(),states.ToArray(),record,state.TurnNumber,hp,enemies.Count,enemies.Hp,bottles,ReplayCoverage.RouteDetails(risks.ToArray(),actual),
             suffix?.Score??0,suffix?.FoundAt??-1,suffix?.FoundNodes??0,firstHp,rebound.ToArray(),
-            Kills:deaths.Freeze(),Rounds:deaths.Rounds()),state);
+            Kills:deaths.Freeze(),Rounds:deaths.Rounds(),Formations:deaths.Formations()),state);
     }
 }

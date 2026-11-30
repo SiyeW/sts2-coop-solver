@@ -220,6 +220,8 @@
   "extra.checking": "Prüfung läuft",
   "extra.waiting_search": "Warte auf Suche",
   "extra.host_disabled": "Host hat Freigabe beendet",
+  "route.graph_calculating": "Routenplan wird berechnet",
+  "route.graph_syncing": "Routenplan wird synchronisiert",
   "extra.round_graph_error": "Runde {0}: {1}",
   "notice.routes_read_failed": "Lokale Routen konnten nicht geladen werden: ",
   "notice.routes_save_failed": "Lokale Routen konnten nicht gespeichert werden: ",

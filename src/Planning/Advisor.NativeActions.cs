@@ -19,6 +19,8 @@ internal sealed partial class Advisor
 {
     internal sealed record Played(ulong Seat,string Kind,string Id,uint? Target,int Slot,CardModel? Physical,CardCopy? Copy=null)
     {
+        internal InteractiveSearch.Line? ConfirmedMenu {get;init;}
+
         internal bool Matches(KernelTeamSearch.Action expected,KernelSession? origin)
         {
             if(expected.Player.NetId!=Seat || expected.Target?.CombatId!=Target)return false;
@@ -38,9 +40,19 @@ internal sealed partial class Advisor
         }
     }
     private readonly List<Played> completedInputs=new();
+    private readonly System.Runtime.CompilerServices.ConditionalWeakTable<GameAction,InteractiveSearch.Line> confirmedMenus=new();
     private sealed record PresentedRoute(HudPlan Plan,KernelSession Origin,HudExecuted Progress,
         InteractiveSearch.Line? Line=null,RouteGraphBook.VerifiedRound? Proof=null);
     private PresentedRoute? presentedRoute,startingRoute;
+    private GameAction? routeInputInFlight;
+    private readonly HashSet<GameAction> rejectedRouteChoices=new();
+
+    private void ClearRouteCarry()
+    {
+        startingRoute=presentedRoute=null;
+        startingSharedProgress=sharedProgress=null;
+        sharedPresentation=null;
+    }
 
     private void ObservePresentedStep(Played input)
     {
@@ -51,7 +63,8 @@ internal sealed partial class Advisor
     private PresentedRoute? MatchPresentedStep(Played input)
     {
         var prior=presentedRoute;
-        if(input.Kind is not ("card" or "potion"))return null;
+        bool readiness=input.Kind is "end" or "undo";
+        if(!readiness && input.Kind is not ("card" or "potion"))return null;
         var advisor=sharedOpening?this:liveAdvisor!;
         if(advisor.root is not {} origin)return null;
         var potion=ReferenceEquals(advisor.potionRoot,origin)?advisor.displayedPotion:null;
@@ -60,10 +73,23 @@ internal sealed partial class Advisor
             ?prior.Progress.Steps:System.Array.Empty<int>();
         PresentedRoute? Match(HudPlan plan,KernelSession root,InteractiveSearch.Line line,RouteGraphBook.VerifiedRound proof)
         {
-            if(proof.Entry is not {Graph.Verified:true,Round.Start:0} ||
-                ConsumeOrder(line,proof,Used(plan,root),new[]{input},root) is not {} consumed)return null;
-            return new(plan,root,new(root.TurnNumber,consumed),line,proof);
+            if(proof.Entry is not {Graph.Verified:true,Round.Start:0})return null;
+            int[] used=Used(plan,root);
+            if(readiness)
+            {
+                int seat=System.Array.FindIndex(proof.View.Party,p=>p.Id==input.Seat);
+                if(seat<0 || SharedReadyProgress(proof.View,new(root.TurnNumber,used),seat,input.Kind=="undo") is not {} ready)
+                    return null;
+                return new(plan,root,ready,line,proof);
+            }
+            return ConsumeOrder(line,proof,used,new[]{input},root) is {} consumed
+                ?new(plan,root,new(root.TurnNumber,consumed),line,proof):null;
         }
+        if(hudFrame is {Live:true,Plan:{} visible} visibleFrame &&
+            VerifiedSharedGraph(visibleFrame,origin.TurnNumber) is {} visibleGraph &&
+            dependencyGraphs.PublishedRound(visible,origin,visibleGraph) is {} published &&
+            Match(visible,origin,published.Line,published.Proof) is {} visibleMatch)return visibleMatch;
+
         if(chosen?.Hud is {} plan && (potion?.Line??advisor.shownLine) is {} current &&
             dependencyGraphs.TryGet(plan,origin,current,origin.TurnNumber,out var proof) && proof!=null &&
             Match(plan,origin,current,proof) is {} matched)return matched;
@@ -77,7 +103,7 @@ internal sealed partial class Advisor
         if(prior is {Line:{} old,Proof:{} retained} && prior.Origin.TurnNumber==origin.TurnNumber &&
             Match(prior.Plan,prior.Origin,old,retained) is {} continuation)return continuation;
 
-        if(chosen?.Hud is not {} linear)return null;
+        if(readiness || chosen?.Hud is not {} linear)return null;
         int[] used=Used(linear,origin);
         if(chosen.Seed?.Steps.ElementAtOrDefault(used.Length) is {} next &&
             next.Seat==input.Seat && next.Id==input.Id && next.Target==input.Target &&
@@ -138,6 +164,7 @@ internal sealed partial class Advisor
             pending.Probe?.Cancel();
         }
         openChoices.Clear();
+        routeInputInFlight=null;rejectedRouteChoices.Clear();
         ClearNativeChoices();
         nextHud=0;
     }
@@ -173,6 +200,8 @@ internal sealed partial class Advisor
         internal PotionModel? Potion;
         internal readonly List<(ulong Owner,uint Id)> ObservedMenus=new();
         internal readonly HashSet<(ulong Owner,uint Id)> EndMenus=new();
+        internal InteractiveSearch.Line? MatchingMenuRoute;
+        internal readonly HashSet<(ulong Owner,uint Id)> MatchingMenuReceipts=new();
         internal readonly Dictionary<ulong,int> ResolvedEnemyChoices=new();
         internal bool Accepts(IEnumerable<KernelChoice> choices)=>MatchesEnemyChoices(ResolvedEnemyChoices,choices) &&
             MatchesLiveOffer(LiveOffer,choices);
@@ -235,26 +264,33 @@ internal sealed partial class Advisor
     }
     private void CaptureNativeBegin(GameAction action)
     {
-        startingRoute=null;startingSharedProgress=null;
-        if(action is not (PlayCardAction or UsePotionAction or EndPlayerTurnAction) || openChoices.ContainsKey(action))return;
+        if(action is not (PlayCardAction or UsePotionAction or EndPlayerTurnAction or UndoEndPlayerTurnAction))return;
+        bool resuming=openChoices.ContainsKey(action);
+        if(resuming && ReferenceEquals(routeInputInFlight,action))return;
+        routeInputInFlight=action;
         var room=CombatManager.Instance.DebugOnlyGetState();
-        if(action is EndPlayerTurnAction && (room==null || room.Players.Any(p=>p.NetId!=action.OwnerId &&
-            p.Creature.IsAlive && !CombatManager.Instance.IsPlayerReadyToEndTurn(p))))return;
-        var played=action is PlayCardAction play?startedCards.GetValue(play,CapturePlay):null;
-        if(played!=null)
+        var played=action switch
         {
-            if(FollowingHost)
-            {
-                startingSharedProgress=MatchSharedStep(played);
-                if(startingSharedProgress!=null)sharedCarryAt=System.Environment.TickCount64;
-                else sharedProgress=null;
-            }
-            else
-            {
-                startingRoute=MatchPresentedStep(played);
-                if(startingRoute==null)presentedRoute=null;
-            }
-        }
+            PlayCardAction play=>startedCards.GetValue(play,CapturePlay),
+            UsePotionAction potion when room?.Players.FirstOrDefault(p=>p.NetId==potion.OwnerId)?
+                .GetPotionAtSlotIndex(checked((int)potion.PotionIndex)) is {} bottle=>
+                new Played(potion.OwnerId,"potion",bottle.Id.Entry,NativePotionTarget(potion,bottle),checked((int)potion.PotionIndex),null),
+            UsePotionAction potion when startedPotions.TryGetValue(potion,out var used)=>
+                new Played(potion.OwnerId,"potion",used.Id,used.Target,checked((int)potion.PotionIndex),null),
+            EndPlayerTurnAction end=>new Played(end.OwnerId,"end","",null,-1,null),
+            UndoEndPlayerTurnAction undo=>new Played(undo.OwnerId,"undo","",null,-1,null),
+            _=>null
+        };
+        bool usable=played!=null && !rejectedRouteChoices.Contains(action);
+        startingRoute=usable && !FollowingHost?MatchPresentedStep(played!):null;
+        startingSharedProgress=usable && FollowingHost?MatchSharedStep(played!):null;
+        if(startingSharedProgress!=null)sharedCarryAt=System.Environment.TickCount64;
+        else if(FollowingHost)sharedProgress=null;
+        if(startingRoute==null && !FollowingHost)presentedRoute=null;
+
+        if(resuming || action is UndoEndPlayerTurnAction ||
+            action is EndPlayerTurnAction && (room==null || room.Players.Any(p=>p.NetId!=action.OwnerId &&
+                p.Creature.IsAlive && !CombatManager.Instance.IsPlayerReadyToEndTurn(p))))return;
         var view=sharedOpening?this:liveAdvisor!;
         var previous=view.displayedPotion?.Line??view.shownLine;
         var planned=previous?.Steps.FirstOrDefault();
@@ -428,8 +464,13 @@ internal sealed partial class Advisor
         if(action.State.ToString() is "GatheringPlayerChoice" or "ReadyToResumeExecuting")return;
         openChoices.TryGetValue(action,out var input);
         FinishChoice(action);
-        startingRoute=null;startingSharedProgress=null;
-        if(action.Exception!=null)return;
+        if(action.Exception!=null || action.State==GameActionState.Canceled)
+        {
+            rejectedRouteChoices.Remove(action);
+            if(ReferenceEquals(routeInputInFlight,action))
+            {startingRoute=null;startingSharedProgress=null;routeInputInFlight=null;nextHud=0;}
+            return;
+        }
         Played? observed=action switch
         {
             PlayCardAction c=>startedCards.TryGetValue(c,out var before)?before:new(c.OwnerId,"card",c.CardModelId.Entry,c.TargetId,-1,null),
@@ -443,9 +484,20 @@ internal sealed partial class Advisor
         if(action is UsePotionAction finishedPotion)startedPotions.Remove(finishedPotion);
         if(observed!=null)
         {
-            try{ObservePresentedStep(observed);}
+            if(confirmedMenus.TryGetValue(action,out var confirmed))
+            {
+                confirmedMenus.Remove(action);
+                observed=observed with {ConfirmedMenu=confirmed};
+            }
+            try
+            {
+                if(rejectedRouteChoices.Remove(action))ClearRouteCarry();
+                else ObservePresentedStep(observed);
+            }
             catch(System.Exception e) when(e is not System.OutOfMemoryException)
-            {Godot.GD.PrintErr("[CoopSolver] Route display observation: "+e);}
+            {ClearRouteCarry();Godot.GD.PrintErr("[CoopSolver] Route display observation: "+e);}
+            if(ReferenceEquals(routeInputInFlight,action))
+            {startingRoute=null;startingSharedProgress=null;routeInputInFlight=null;}
             nextHud=0;share?.RefreshGraph();
             if(sharedOpening || showLive || liveAdvisor?.running==true || manuallyPaused && SearchCapacity.OpeningPercent<100)liveAdvisor!.completedInputs.Add(observed);
             if(exchange!=null)

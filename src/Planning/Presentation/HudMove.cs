@@ -34,7 +34,9 @@ internal sealed record HudPosition(bool Left,int Column,int? Row)
         (Row is int row?Ui.Text("target.row",row):"");
 }
 
-internal sealed record HudTarget(HudName? Name,int Seat=0,HudPosition? Position=null,string? UnknownName=null)
+internal sealed record HudTarget(HudName? Name,int Seat=0,HudPosition? Position=null,string? UnknownName=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    bool PositionAtAction=false)
 {
     internal static HudTarget Of(Creature creature,int seat=0,string? position=null)
     {

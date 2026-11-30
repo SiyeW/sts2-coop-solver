@@ -192,6 +192,8 @@ internal sealed partial class Advisor
             return;
         }
         if(!nativeChoices.Remove(key,out var pending))return;
+        CheckVisibleChoice(pending,player,id,result);
+        RecordConfirmedMenu(pending,key,player,result);
         if(pending.EndMenus.Contains(key) && result.type==PlayerChoiceType.Index &&
             result.indexes is {Count:1} indexes && hudRoom?.Enemies.Any(enemy=>
                 enemy.Monster is KnowledgeDemon { NextMove.Id:"CURSE_OF_KNOWLEDGE_MOVE" })==true)
@@ -208,6 +210,82 @@ internal sealed partial class Advisor
             }
         }
         FinishSettledChoice(pending);
+    }
+
+    private void CheckVisibleChoice(PendingHand pending,Player player,uint id,NetPlayerChoiceResult result)
+    {
+        // Preserve a confirmed action through its menu only when this answer
+        // agrees with the route that was being shown.
+        var menu=hudFrame?.PotionMenu??share?.Remote?.PotionMenu;
+        var candidates=menu?.Prompts.Where(prompt=>prompt.Chooser==player.NetId &&
+            (prompt.NativeChoiceId==null || prompt.NativeChoiceId==id) && prompt.Actor==pending.Action.OwnerId && (pending.Action switch
+            {
+                PlayCardAction card=>prompt.CardId==card.CardModelId.Entry,
+                UsePotionAction potion=>prompt.Potion==HudName.From(pending.Potion?.Title) &&
+                    prompt.Slot==checked((int)potion.PotionIndex),
+                _=>false
+            })).Take(2).ToArray();
+        var expected=candidates is {Length:1}?candidates[0].Contract:null;
+        if(expected==null)
+        {
+            var active=pending.ActiveRecommendations.Where(choice=>choice.Owner==player.NetId && !IsEndChoice(choice)).ToArray();
+            if(active.Length==1)expected=active[0];
+        }
+        if(expected==null)return;
+        bool? matches=result.type switch
+        {
+            PlayerChoiceType.CombatCard when result.combatCards is {} cards=>MatchesCombatCardReceipt(player,expected,cards),
+            PlayerChoiceType.Index when result.indexes is {} indexes && expected.Options is {} options=>
+                indexes.All(index=>(uint)index<(uint)options.Count) &&
+                indexes.Select(index=>options[index]).SequenceEqual(expected.Cards),
+            _=>null
+        };
+        if(matches!=false)return;
+        if(openChoices.ContainsKey(pending.Action))rejectedRouteChoices.Add(pending.Action);
+        ClearRouteCarry();
+    }
+
+    private void RecordConfirmedMenu(PendingHand pending,(ulong Owner,uint Id) key,Player player,NetPlayerChoiceResult result)
+    {
+        confirmedMenus.Remove(pending.Action);
+        if(pending.Rendered is not {Ending.Verified:true,Steps.Length:>1} line ||
+            pending.EndMenus.Contains(key) || result.type!=PlayerChoiceType.CombatCard ||
+            result.combatCards is not {} selected)return;
+        var menus=HandChoiceProbe.FirstChoices(line).Where(choice=>!IsEndChoice(choice) && choice.Options is {Count:>0}).ToArray();
+        int ordinal=pending.ObservedMenus.TakeWhile(observed=>observed!=key)
+            .Count(observed=>observed.Owner==player.NetId && !pending.EndMenus.Contains(observed));
+        var choice=menus.Where(menu=>menu.Owner==player.NetId).ElementAtOrDefault(ordinal);
+        if(choice==null || !MatchesCombatCardReceipt(player,choice,selected))return;
+        if(!ReferenceEquals(pending.MatchingMenuRoute,line))
+        {
+            pending.MatchingMenuRoute=line;
+            pending.MatchingMenuReceipts.Clear();
+        }
+        pending.MatchingMenuReceipts.Add(key);
+        if(pending.MatchingMenuReceipts.Count==menus.Length)confirmedMenus.AddOrUpdate(pending.Action,line);
+    }
+
+    internal static bool MatchesCombatCardReceipt(Player player,KernelChoice choice,IReadOnlyList<NetCombatCard> selected)
+    {
+        if(player.PlayerCombatState==null || choice.Owner!=player.NetId || choice.Options is not {} options ||
+            selected.Count!=choice.Cards.Count || choice.Pile is not (PileType.Hand or PileType.Draw or PileType.Discard or PileType.Exhaust))
+            return false;
+        var pile=choice.Pile.GetPile(player).Cards;
+        var layout=ChoiceLayout.For(choice);
+        if(layout==null && choice.Pile==PileType.Draw && ChoiceLayout.Ambiguous(choice))return false;
+        if(layout!=null && layout.Source.Any(index=>index<0 || index>=pile.Count))return false;
+        var offered=layout==null?pile.ToArray():layout.Source.Select(index=>pile[index]).ToArray();
+        var tokens=KernelChoice.MenuTokens(offered);
+        if(!tokens.SequenceEqual(options))return false;
+        for(int i=0;i<selected.Count;i++)
+        {
+            var card=selected[i].ToCardModelOrNull();
+            int actual=Array.FindIndex(offered,option=>ReferenceEquals(option,card));
+            int expected=CardPresentation.MenuIndex(choice,choice.Cards[i],options);
+            if(actual<0 || expected<0 || tokens[actual].StateKey!=tokens[expected].StateKey ||
+                layout!=null && layout.Runs[actual]!=layout.Runs[expected])return false;
+        }
+        return true;
     }
 
     private static OpeningChoiceProbe.Resolved? ReadOpeningAnswer(Player player,string source,NetPlayerChoiceResult result)
@@ -305,11 +383,12 @@ internal sealed partial class Advisor
                     pick.Owner==menu.Owner && IsEndChoice(pick)==beforeNextTurn && pick.Options is {Count:>0})
                     .ElementAtOrDefault(ordinal);
                 if(choice!=null && !NativeAutoMenu.MatchesVisibleOffer(choice))choice=null;
-                if(choice==null && potionName==null)continue;
+                if(choice==null && potionName==null && action is not PlayCardAction)continue;
                 prompts.Add(new(action.OwnerId,menu.Owner,potionName,potion==null?-1:checked((int)potion.PotionIndex),
                     choice==null?null:ChoiceCards(choice,live:true),choice?.Effect is "Discard" or "DiscardAndDraw",
-                    potion?.State==GameActionState.Finished,choice,(action as PlayCardAction)?.CardModelId.Entry,
-                    choice==null?null:ChoiceLayout.For(choice)));
+                    potion?.State==GameActionState.Finished || action is PlayCardAction && ReferenceEquals(routeInputInFlight,action),
+                    choice,(action as PlayCardAction)?.CardModelId.Entry,
+                    choice==null?null:ChoiceLayout.For(choice),NativeChoiceId:menu.Id));
             }
         }
         if(openingMenuProbe?.Recommendation is {} opening)
@@ -318,7 +397,7 @@ internal sealed partial class Advisor
                 if(!openingMenuIds.Any(menu=>menu.Key.Owner==choice.Owner && menu.Value==choice.Source) ||
                     !NativeAutoMenu.MatchesVisibleOffer(choice))continue;
                 prompts.Add(new(choice.Owner,choice.Owner,null,-1,ChoiceCards(choice,live:true),
-                    choice.Effect=="DiscardAndDraw",Contract:choice));
+                    choice.Effect=="DiscardAndDraw",Contract:choice,BeforeCombatActions:true));
             }
         if(prompts.Count==0)return null;
         var party=room.Players.Select((player,index)=>new HudSeat(player.NetId,playerNames.ElementAtOrDefault(index)??$"P{index+1}",

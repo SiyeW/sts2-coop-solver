@@ -220,6 +220,8 @@
   "extra.checking": "Verifica in corso",
   "extra.waiting_search": "In attesa della ricerca",
   "extra.host_disabled": "L’host ha disattivato la condivisione",
+  "route.graph_calculating": "Calcolo del diagramma del percorso",
+  "route.graph_syncing": "Sincronizzazione del diagramma del percorso",
   "extra.round_graph_error": "Turno {0}: {1}",
   "notice.routes_read_failed": "Impossibile caricare i piani locali: ",
   "notice.routes_save_failed": "Impossibile salvare i piani locali: ",

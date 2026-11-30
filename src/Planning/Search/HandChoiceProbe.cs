@@ -96,7 +96,7 @@ internal sealed class HandChoiceProbe
                 published=win;
                 line=new(actions.ToArray(),search.BestTrail,end,search.BestTurnNumber,end.PostCombatHp.ToArray(),
                     end.RemainingEnemies,end.RemainingEnemyHp,search.BestBottlesLeft,search.BestRisks,0,meter.Actions,search.Nodes,
-                    search.BestFirstHp,search.BestRecipes,Kills:search.BestKills,Rounds:search.BestRoundHp);
+                    search.BestFirstHp,search.BestRecipes,Kills:search.BestKills,Rounds:search.BestRoundHp,Formations:search.BestFormations);
             }
             if(line!=null && FirstChoices(line) is {Length:>0} menu && (accept==null || accept(menu)))
             {

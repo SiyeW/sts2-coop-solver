@@ -8,6 +8,7 @@ using MegaCrit.Sts2.Core.Entities.Creatures;
 
 namespace CoopSolver;
 
+internal sealed record EnemyFormation(int Start,uint[] Enemies);
 internal sealed record RouteKill(int Step,Creature Enemy,ulong? CreditedSeat=null,TurnKillEffect Effect=TurnKillEffect.None);
 
 // Inspect settled replay steps only. Targetability can also change when a
@@ -16,6 +17,7 @@ internal sealed class RouteDeaths
 {
     private readonly HashSet<Creature> living=new();
     private readonly List<RouteKill> kills=new();
+    private readonly List<EnemyFormation> formations=new();
     private readonly List<HudRoundHp> rounds=new();
     private int current,historyIndex;
     private int[] damage,potions;
@@ -40,12 +42,17 @@ internal sealed class RouteDeaths
     internal HudRoundHp[] Rounds()=>revives.Count==0 && endLoss.Count==0 && unassigned.Count==0 && energyAfter.Count==0 && cardDamage.Count==0 && !damage.Any(n=>n!=0)?rounds.ToArray():
         rounds.Append(new HudRoundHp(current,System.Array.Empty<int>(),System.Array.Empty<int>(),damage.ToArray(),new(cardDamage),EnergyAfter:new(energyAfter),StepDamage:new(stepDamage),DamageNotes:new(damageNotes),UnassignedDamage:new(unassigned),EndLoss:new(endLoss),Revives:new(revives),Recovered:roundRestored.ToArray(),Potions:potions.ToArray(),IncludesBlockDamage:true)).ToArray();
     internal RouteKill[] Freeze()=>kills.ToArray();
+    internal EnemyFormation[] Formations()=>formations.ToArray();
     private void Note(int step,string row)=>damageNotes[step]=damageNotes.TryGetValue(step,out var prior)?prior+"\n"+row:row;
     internal void Observe(KernelSession session,int step,KernelTeamSearch.Action? action=null)
     {
         if(action!=null && !action.EndTurn)energyAfter[step]=session.Energy(action.Player);
         var sim=session.Simulator;
         var combat=(SimulatedCombatState)sim.State.CombatState;
+        var enemies=combat.Enemies.Where(enemy=>session.Hp(enemy)>0 && enemy.CombatId.HasValue)
+            .Select(enemy=>enemy.CombatId!.Value).ToArray();
+        if(formations.Count==0 || !formations[^1].Enemies.SequenceEqual(enemies))
+            formations.Add(new(step+1,enemies));
         int entries=sim.History.Entries.Count;
         var doomKills=DamageAttribution.TakeDoomKills(sim);
         Dictionary<Creature,(ulong? Seat,TurnKillEffect Effect)>? endingHits=null;

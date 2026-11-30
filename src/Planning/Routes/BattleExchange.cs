@@ -633,7 +633,7 @@ internal sealed partial class AnytimeSearch
         var ending=DeathSaves.WithInventory(TerminalRecord.Capture(state,party,true,""),exchange.Opening,state);
         exchange.PublishLine(new(actions.ToArray(),trail.ToArray(),ending,state.TurnNumber,
             ending.PostCombatHp.ToArray(),ending.RemainingEnemies,ending.RemainingEnemyHp,bottles,ReplayCoverage.RouteDetails(risks.ToArray(),actions),0,
-            exchange.ConnectedWork,Nodes,firstHp,recipes.ToArray(),Kills:events.Freeze(),Rounds:events.Rounds()));
+            exchange.ConnectedWork,Nodes,firstHp,recipes.ToArray(),Kills:events.Freeze(),Rounds:events.Rounds(),Formations:events.Formations()));
     }
     private IEnumerable<bool> AcceptOpening(BattleExchange exchange,BattleExchange.Position position)
     {

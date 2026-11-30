@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using CoopBots.Kernel;
 using CoopBots.Kernel.Vendor;
 using CoopBots.Kernel.Vendor.Engine.InCombat.Simulation;
@@ -139,8 +140,14 @@ internal static class RouteDependencies
         private Creature[] killTargets=Array.Empty<Creature>();
         private KillPath[] provedKills=Array.Empty<KillPath>();
         private ActionReadings? provedReadings;
-        private int spent,checks;
+        private int visited,spent,checks;
         private bool exhausted,tooLarge;
+        // A candidate dependency changes which moves are permitted. It does not
+        // change the result of replaying an identical move on the same frozen state.
+        private const int RetainedReplays=384;
+        private readonly Dictionary<(KernelSession State,int Action),(KernelSession? Result,string Reason)> replayCache=new();
+        private readonly Queue<(KernelSession State,int Action)> replayOrder=new();
+        private readonly ConditionalWeakTable<KernelSession,KernelPlanningState> evidenceCache=new();
 
         internal Analysis(KernelSession root,IReadOnlyList<KernelTeamSearch.Action> actions,
             IReadOnlyList<TreeStep?> recipes,int budget)
@@ -268,10 +275,20 @@ internal static class RouteDependencies
 
         private bool Replay(KernelSession from,int i,out KernelSession to,out string reason)
         {
-            to=from;
-            if(spent>=budget){exhausted=true;reason="达到验证预算";return false;}
+            if(visited>=budget){to=from;exhausted=true;reason="达到验证预算";return false;}
+            visited++;
+            var key=(from,i);
+            if(replayCache.TryGetValue(key,out var saved))
+            {
+                to=saved.Result??from;reason=saved.Reason;
+                return saved.Result!=null;
+            }
             spent++;
-            return ReplayAction(from,actions[i],recipes.ElementAtOrDefault(i),out to,out reason);
+            bool ok=ReplayAction(from,actions[i],recipes.ElementAtOrDefault(i),out to,out reason);
+            if(replayOrder.Count==RetainedReplays)replayCache.Remove(replayOrder.Dequeue());
+            replayOrder.Enqueue(key);
+            replayCache.Add(key,(ok?to:null,reason));
+            return ok;
         }
 
         private IEnumerable<bool> Validate(Action<Conflict?> complete)
@@ -384,7 +401,9 @@ internal static class RouteDependencies
             }
         }
 
-        private KernelPlanningState Evidence(KernelSession state)
+        private KernelPlanningState Evidence(KernelSession state)=>evidenceCache.GetValue(state,BuildEvidence);
+
+        private KernelPlanningState BuildEvidence(KernelSession state)
         {
             var exact=state.PlanningState(seats);
             if(exact.Reusable || !state.HasWon || !state.CanFork || state.LastActionHadEnvironmentalRisk)return exact;

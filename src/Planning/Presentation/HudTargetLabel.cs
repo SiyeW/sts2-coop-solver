@@ -19,7 +19,7 @@ internal readonly record struct HudTargetLabel(string? Prefix,string Name,int Se
             var players=party??plan?.Party;
             return new($"P{seat}",players!=null && seat<=players.Length?players[seat-1].Name:"",seat);
         }
-        if(live!=null || target==null && legacy!=null)
+        if(live!=null && target?.PositionAtAction!=true || target==null && legacy!=null)
         {
             var position=HudPosition.Read(live??legacy!,out string name);
             const string unconfirmed="（站位待确认）";
