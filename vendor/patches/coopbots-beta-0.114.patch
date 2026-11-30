@@ -31,8 +31,8 @@ index 151566f411c1f2c889c09d13d910c27ec508ed78..855f7d5b749a8345ee413a0d5ef71297
                      if (!stored.Any(entry => ReferenceEquals(entry.Model, power) && entry.StateType == required))
                          Unavailable("missing-captured-power-state:" + power.GetType().Name);
                  }
--                else if (power is GigantificationPower or SubroutinePower or StranglePower)
-+                else if (power is GigantificationPower or SubroutinePower or StranglePower or AimPower or ImpaledPower
+-                else if (power is GigantificationPower or SubroutinePower or StranglePower or OblivionPower)
++                else if (power is GigantificationPower or SubroutinePower or StranglePower or OblivionPower or AimPower or ImpaledPower
 +                    or QuietusPower or StretchPower or EncorePower or LullabyPower or YahPower or ShowOffPower or VigorPower)
                  {
                      // These mirrors keep only an in-flight attack/card-play receipt.

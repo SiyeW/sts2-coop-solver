@@ -283,7 +283,7 @@ index 08e6a8be68c739f646397590992a7210d0f36b7e..151566f411c1f2c889c09d13d910c27e
                      if (!stored.Any(entry => ReferenceEquals(entry.Model, power) && entry.StateType == required))
                          Unavailable("missing-captured-power-state:" + power.GetType().Name);
                  }
-+                else if (power is GigantificationPower or SubroutinePower or StranglePower)
++                else if (power is GigantificationPower or SubroutinePower or StranglePower or OblivionPower)
 +                {
 +                    // These mirrors keep only an in-flight attack/card-play receipt.
 +                    // Their settled effect amount is already captured above.
@@ -306,7 +306,7 @@ index 08e6a8be68c739f646397590992a7210d0f36b7e..151566f411c1f2c889c09d13d910c27e
 +                    continue;
 +                }
 +                if (entry.Model is GigantificationPower && GigantificationPowerMirrors.IsSettledState(entry.Value)) continue;
-+                if (entry.Model is SubroutinePower or StranglePower
++                if (entry.Model is SubroutinePower or StranglePower or OblivionPower
 +                    && entry.Value is CardPlayPairPredictionState pair)
 +                {
 +                    if (pair.Amounts.Count != 0) Unavailable("pending-card-play-pair:" + entry.Model.GetType().Name);

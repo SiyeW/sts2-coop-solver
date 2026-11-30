@@ -218,14 +218,15 @@ internal sealed class InteractiveSearch
             p.AdvanceBridge();p.AdvanceJoin();
             p.VerifyPendingWin(TimeSpan.FromMilliseconds(2));
             if(!request.Follow && request.Exchange?.ConfirmedOpening is {} promoted)Consider(promoted);
-            var target=line?.Ending is {Victory:true,Verified:true} win?win:null;
-            bool resourceDone=target!=null && (p.Proves(target) || p.MeetsOpeningBound(target));
+            var target=line?.Ending is {Verified:true} incumbent?incumbent:null;
+            bool winning=target?.Victory==true;
+            bool resourceDone=winning && (p.Proves(target!) || p.MeetsOpeningBound(target!));
             bool goals=GoalResult.KindAt(request.Root)!=CombatGoal.None;
             if(goals)resourceDone=false;
             p.Simplifying=resourceDone;
             p.Target=resourceDone || goals?null:target;
             bool finalize=p.AllTerminals;
-            bool full=target==null || goals || finalize;
+            bool full=!winning || goals || finalize;
             bool needsWalk=!resourceDone || finalize;
             if(!needsWalk)
             {
@@ -238,7 +239,7 @@ internal sealed class InteractiveSearch
             // Both selectors grow the same graph. Prefer the current unexplored
             // branch while it rules out alternatives. Once certified, this root
             // runs only ordinary route search until every legal ending is known.
-            bool seekingWin=target==null && !finalize && !p.Finished;
+            bool seekingWin=!winning && !finalize && !p.Finished;
             long beforeSlice=SimulationMeter.ThreadActions;
             bool useWalk=(!seekingWin || preWinWalkDebt==0) && proof is {Finished:false} && (!tryHeuristic || finalize) && !p.Recovering && checkSuffix==null && warmup==null;
             if(useWalk)
@@ -306,11 +307,11 @@ internal sealed class InteractiveSearch
             {
                 lastSnapshot=Environment.TickCount64+220;
                 passHp??=p.PassHp;defendedHp??=p.DefendedHp;
-                bool optimal=(!goals || finished) && line is {Ending:{Verified:true,Victory:true},Risks.Length:0} result &&
-                    (finished || p.Proves(result.Ending!) || p.MeetsOpeningBound(result.Ending!));
+                bool optimal=(!goals || finished) && line is {Ending:{Verified:true} result,Risks.Length:0} &&
+                    (finished || p.Proves(result) || result.Victory && p.MeetsOpeningBound(result));
                 if(optimal)p.RecordSolution(line!);
                 if(optimal && !request.Follow)request.Exchange?.CertifyOpening(line!.Ending!);
-                var confirmed=line?.Ending is {Victory:true,Verified:true} ending?ending:null;
+                var confirmed=line?.Ending is {Verified:true} ending?ending:null;
                 double? coverage=confirmed!=null?p.Coverage(confirmed):null;
                 Volatile.Write(ref output,new Output(request.Generation,line,new(p.Nodes,p.SettledPlans,p.ReusedNodes,p.ReusedRoundRows,p.Recovering,0,passHp,defendedHp,p.LoadedSeeds,p.LoadedHumanSteps,p.JoinedContinuations,p.LiveInputs,p.LivePlans,p.LiveBranches,p.OpeningContinuations,p.SharedDepth,p.SharedBackups,request.Meter.Inherited){ProvenTurnLoss=p.HeadComplete?p.MinimumHeadLoss:null,VerifiedJoins=p.JoinStats},null,suffixVerified,suffixFailed,Exhausted:finished){Options=p.PotionRoutes.Rows,MinimumLossProven=optimal,ProofCoverage=coverage,ProofBlocked=!optimal && proof?.Blocked==true,OrderConfirmed=orderConfirmed,RequestedSuffixVerified=requestedSuffixVerified});
                 if(finished)

@@ -387,9 +387,10 @@ internal sealed partial class Advisor
             snapshot!=null && snapshot.Generation==side.generation;
         bool exhausted=sameRoot && snapshot!.Exhausted;
         bool waiting=searchEnabled && !exhausted && side.running && Memory.Waiting();
-        bool sameLoss=sameRoot && best is {Ending:{Victory:true,Verified:true} displayed} &&
-            snapshot!.Result?.Ending is {Victory:true} evaluated && AnytimeSearch.Compare(displayed,evaluated)==0;
-        bool supportedLoss=sameLoss && plan is {Risks.Length:0};
+        bool sameResult=sameRoot && best is {Ending:{Verified:true} displayed} &&
+            snapshot!.Result?.Ending is {Verified:true} evaluated && displayed.Victory==evaluated.Victory &&
+            AnytimeSearch.Compare(displayed,evaluated)==0;
+        bool supportedLoss=sameResult && plan is {Risks.Length:0};
         return new(work,pv,current && side.CurrentWorkerError==null && !exhausted && !waiting?side.meter.Rate(now,side.running):0,
             room.RoundNumber,plan?.End,party,
             best?.Ending is {} end?(end.Victory?"胜":"败"):side.pendingCheckVisible?"核对中":"",
@@ -397,7 +398,9 @@ internal sealed partial class Advisor
             side.Follow && side.CurrentWorkerError==null && !sharedOpening && searchEnabled && SearchCapacity.OpeningPercent<100 &&
             (!current || side.engine?.Latest?.Generation!=side.generation),Exhausted:exhausted,
             MinimumLossProven:supportedLoss && snapshot!.MinimumLossProven,ZeroLossProven:HasZeroLossWin(ending,plan),
-            ProofPercent:sameLoss?snapshot!.ProofPercent:null,MemoryWaiting:waiting,ProofDone:sameLoss?snapshot!.ProofDone:0,ProofTotal:sameLoss?snapshot!.ProofTotal:0,ProofBlocked:sameLoss && snapshot!.ProofBlocked,ProofCoverage:sameLoss?snapshot!.ProofCoverage:null);
+            ProofPercent:sameResult?snapshot!.ProofPercent:null,MemoryWaiting:waiting,ProofDone:sameResult?snapshot!.ProofDone:0,
+            ProofTotal:sameResult?snapshot!.ProofTotal:0,ProofBlocked:sameResult && snapshot!.ProofBlocked,
+            ProofCoverage:sameResult?snapshot!.ProofCoverage:null);
     }
 
     // Display proof for the HP-loss metric. This does not certify the worker's

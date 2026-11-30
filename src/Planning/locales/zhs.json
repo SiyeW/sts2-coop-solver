@@ -268,7 +268,7 @@
   "extra.victory_revive_one": "胜后复活，余1血",
   "manifest.name": "多人战斗求解器",
   "manifest.description": "计算单人或全队战斗路线。联机时可跟随主机，也可在本机独立计算。",
-  "proof.minimum_loss": "已确定为理论最小损失",
+  "proof.minimum_loss": "已确定是最小损失路线",
   "target.left": "左{0}",
   "target.right": "右{0}",
   "target.row": "上{0}",

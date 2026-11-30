@@ -496,6 +496,7 @@ internal sealed partial class AnytimeSearch
                 exchange.Failure($"From turn {state.TurnNumber}, input group {index} ({inputs}): {matchFailure}; expected board {next.Witness}.");
                 yield break;
             }
+            var priorState=state;
             state=matched;
             var proof=state.PlanningState(controlled);
             next.WitnessedState=proof;
@@ -508,6 +509,14 @@ internal sealed partial class AnytimeSearch
             next.PastRecovery=DeathSaves.RecoverySince(exchange.Opening,state);
             next.PrefixRounds=state.RoundsAdvanced-exchange.Opening.RoundsAdvanced;
             next.RevivalSpent=DeathSaves.Restored(state)!=DeathSaves.Restored(exchange.Opening);
+            // A continuation can use its parent's proof when the objective has
+            // the same reference values. Evidence is still tied to exact nodes.
+            if(previous.LocalEvidence!=null && previous.PastBottles==next.PastBottles &&
+                ReferenceEquals(previous.PastRevives,next.PastRevives) && previous.PastRecovery==next.PastRecovery &&
+                previous.PastMaxHpLoss==next.PastMaxHpLoss &&
+                state.Party.All(p=>priorState.CapturedPotions(p).Where(priorState.HoldsPotion)
+                    .SequenceEqual(state.CapturedPotions(p).Where(state.HoldsPotion))))
+                next.LocalEvidence??=previous.LocalEvidence;
             next.Anchor=node;exchange.Confirm(next);
             yield return true;
         }
@@ -572,7 +581,11 @@ internal sealed partial class AnytimeSearch
         }
         else {top=exchange.Tree;bridgeReader=AcceptLive(exchange).GetEnumerator();}
         if(!follow || sameOpeningObjective){scope=exchange.Evidence;scopeRound=follow?origin!.PrefixRounds:0;}
-        else if(focusCursor)scope=origin!.LocalEvidence??=new();
+        else if(focusCursor)
+        {
+            scope=origin!.LocalEvidence??=new(){BasisRounds=origin.PrefixRounds};
+            scopeRound=origin.PrefixRounds-scope.BasisRounds;
+        }
         if(!follow || focusCursor)
         {
             battle=exchange;

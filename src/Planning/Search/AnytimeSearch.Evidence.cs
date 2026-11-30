@@ -16,6 +16,7 @@ internal sealed partial class AnytimeSearch
         internal readonly ConditionalWeakTable<Node,NodeEvidence> Other=new();
         internal readonly Dictionary<int,TerminalRecord> HpBounds=new();
         internal long Revision;
+        internal int BasisRounds;
     }
     internal sealed record Solution(TerminalRecord Ending,Edge[] Suffix);
     internal sealed class NodeEvidence(EvidenceScope scope)

@@ -576,7 +576,7 @@ internal sealed class CombatHud
         var marker=proofSlots[row[0]];
         bool proven=!hidden && best is {MinimumLossProven:true} or {ZeroLossProven:true};
         int? percent=hidden?null:best?.ProofPercent;
-        double? coverage=!hidden && best?.Outcome=="胜"?best.ProofCoverage:null;
+        double? coverage=!hidden && best?.Outcome is "胜" or "败"?best.ProofCoverage:null;
         string checkedText=coverage switch
         {
             null or <=0.001=>"",

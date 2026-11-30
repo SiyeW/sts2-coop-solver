@@ -118,8 +118,9 @@ internal sealed partial class Advisor
                 Potions=s.Potions+(exchange?.UsedPotions(s.Id)??0)+DeathSaves.AutomaticBottles(side.livePosition?.PastRevives,s.Id)}).ToArray():hud.Party;
             bool same=ReferenceEquals(hud,source.savedResult?.Hud) || choice!=null && ReferenceEquals(hud,choice.Display);
             var reference=current && choice!=null?choice.Rendered?.Ending:source.savedResult?.Ending;
-            bool comparable=picked.Cost.Goal!=null?row.Exhausted:reference is {Victory:true,Verified:true} &&
-                AnytimeSearch.Compare(entry.Result.Ending!,reference)==0;
+            bool comparable=picked.Cost.Goal!=null?row.Exhausted:reference is {Verified:true} &&
+                entry.Result.Ending is {Verified:true} outcome && outcome.Victory==reference.Victory &&
+                AnytimeSearch.Compare(outcome,reference)==0;
             row=row with {Outcome=hud.Outcome,Party=party,End=hud.End,Pv=same?row.Pv:entry.Line?.Steps.Length>0 && source.root!=null && choice==null?source.meter.BranchVisits(source.root,entry.Line.Steps[0]):null,Discovered=entry.Line is {FoundAt:>=0}?Compact(entry.Line.FoundAt):same?row.Discovered:null,
                 MinimumLossProven=comparable && hud is {Risks.Length:0} && row.MinimumLossProven,ZeroLossProven=HasZeroLossWin(entry.Result.Ending,hud),
                 ProofCoverage=comparable?row.ProofCoverage:null,
