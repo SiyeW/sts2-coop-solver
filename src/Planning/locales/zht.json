@@ -268,7 +268,7 @@
   "extra.victory_revive_one": "勝後復活，剩1血",
   "manifest.name": "多人戰鬥求解器",
   "manifest.description": "計算單人或全隊戰鬥路線。連線時可跟隨主機，也可在本機獨立計算。",
-  "proof.minimum_loss": "已確定為理論最小損失",
+  "proof.minimum_loss": "已確定是最小損失路線",
   "target.left": "左{0}",
   "target.right": "右{0}",
   "target.row": "上{0}",
