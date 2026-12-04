@@ -29555,10 +29555,10 @@ index 0000000..ef30e06
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotExecutionGraph.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotExecutionGraph.cs
 new file mode 100644
-index 0000000..a11fe5d
+index 0000000..dcd9612
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotExecutionGraph.cs
-@@ -0,0 +1,317 @@
+@@ -0,0 +1,319 @@
 +namespace CoopBots.Kernel.ReferenceHot;
 +
 +/// <summary>
@@ -29720,7 +29720,9 @@ index 0000000..a11fe5d
 +
 +        internal Parent? FindParent(HotRules rules, HotHash128 hash, ReadOnlySpan<byte> packed, HotColdSidecar? cold,
 +            bool isRoot)
-+            => graph.FindParent(rules, hash, packed, cold, isRoot ? search : 0);
++            // Every saved edge has a positive search number. This reader
++            // can reuse only edges written by an earlier search.
++            => search > 1 ? graph.FindParent(rules, hash, packed, cold, isRoot ? search : 0) : null;
 +
 +        internal void RecordCommitted(HotRules rules, HotHash128 parentHash, ReadOnlySpan<byte> parentPacked,
 +            HotColdSidecar? parentCold, HotAction action, ReadOnlySpan<HotChoiceSelection> choices,
