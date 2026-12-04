@@ -8715,7 +8715,7 @@ index 0000000..b0d6657
 +    }
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
-index 6c7b4bd..bae3986 100644
+index ae29e78..de5448e 100644
 --- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
 +++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
 @@ -12,7 +12,6 @@ using MegaCrit.Sts2.Core.Models.Monsters;
@@ -8922,7 +8922,7 @@ index 6c7b4bd..bae3986 100644
          RecordPowerAmountChange(simulated, applied, applier);
          RecordPossessedStatChange(simulated, applied, applier);
          if (simulated is DoomPower && applied > 0 && applier != null)
-@@ -925,6 +941,8 @@ internal sealed partial class SimulatedCombatState
+@@ -941,6 +957,8 @@ internal sealed partial class SimulatedCombatState
          simulator.StateStore.RemapModel(power, mutable);
      }
  
@@ -8931,7 +8931,7 @@ index 6c7b4bd..bae3986 100644
      private PowerModel GetMutablePowerInstance(PowerModel power)
      {
          if (_addedPowerInstances?.Contains(power) == true)
-@@ -1306,6 +1324,7 @@ internal sealed partial class SimulatedCombatState
+@@ -1322,6 +1340,7 @@ internal sealed partial class SimulatedCombatState
      public void BeginSideTurn(Creature owner)
      {
          ResetCardLifecycleTurn(owner);
@@ -8939,7 +8939,7 @@ index 6c7b4bd..bae3986 100644
          ResetTurnCounter(ref _attacksPlayedThisTurn, owner);
          ResetTurnCounter(ref _shivsPlayedThisTurn, owner);
          ResetTurnCounter(ref _blockCardsPlayedThisTurn, owner);
-@@ -1313,11 +1332,6 @@ internal sealed partial class SimulatedCombatState
+@@ -1329,11 +1348,6 @@ internal sealed partial class SimulatedCombatState
          ResetTurnCounter(ref _cardsExhaustedThisTurn, owner);
          ResetTurnCounter(ref _cardsDiscardedThisTurn, owner);
          ResetTurnCounter(ref _creatureAttacksThisTurn, owner);
@@ -8951,7 +8951,7 @@ index 6c7b4bd..bae3986 100644
          if (owner.Player is { } ownerPlayer)
          {
              ResetTurnCounter(ref _energySpentThisTurn, ownerPlayer);
-@@ -1696,7 +1710,7 @@ internal sealed partial class SimulatedCombatState
+@@ -1712,7 +1726,7 @@ internal sealed partial class SimulatedCombatState
      }
  
      CombatPredictionRngSet ICombatPredictionRunSnapshot.CreatePredictionRngSet()
@@ -8960,7 +8960,7 @@ index 6c7b4bd..bae3986 100644
  
      private MirroredHookListenerLayout? _mirroredHookLayout;
      private MirroredHookListenerLayout? _mirroredRunHookLayout;
-@@ -2116,11 +2130,17 @@ internal sealed partial class SimulatedCombatState
+@@ -2132,11 +2146,17 @@ internal sealed partial class SimulatedCombatState
                  card.EnableAttachedModelForkIsolation();
              ObserveCardMutations(card);
          }
@@ -8978,7 +8978,7 @@ index 6c7b4bd..bae3986 100644
              if (power is NightmarePower nightmare)
                  CaptureNightmareRootState((NightmarePower)mutable, nightmare);
              if (power is OrbitPower orbit)
-@@ -2327,6 +2347,16 @@ internal sealed partial class SimulatedCombatState
+@@ -2343,6 +2363,16 @@ internal sealed partial class SimulatedCombatState
              fingerprint.Add("onplay_configuration");
              fingerprint.Add(adaptedOnPlay.Stamp);
          }
@@ -8995,7 +8995,7 @@ index 6c7b4bd..bae3986 100644
          fingerprint.Add('P');
          int powerCount = 0;
          IReadOnlyList<PowerModel> effectivePowers = EffectivePowers();
-@@ -2365,11 +2395,11 @@ internal sealed partial class SimulatedCombatState
+@@ -2381,11 +2411,11 @@ internal sealed partial class SimulatedCombatState
          AddPlayerIntMap(ref fingerprint, 'z', _starsGainedThisTurn);
          AddPlayerIntMap(ref fingerprint, 'n', _nonHandDrawsThisTurn);
          AddPlayerIntMap(ref fingerprint, 's', _statusCardsDrawnThisTurn);
@@ -9012,7 +9012,7 @@ index 6c7b4bd..bae3986 100644
          AddCreatureIntMap(ref fingerprint, 'k', _knowledgeDemonCurseCounters);
          AddCreatureSet(ref fingerprint, 'i', _enemiesIntendingAttack);
          fingerprint.Add(_hasPredictedEnemyIntents);
-@@ -2425,6 +2455,15 @@ internal sealed partial class SimulatedCombatState
+@@ -2441,6 +2471,15 @@ internal sealed partial class SimulatedCombatState
              item.Add(ritual._wasJustAppliedByEnemy);
          if (power is SurroundedPower surrounded)
              item.Add((int)PowerPredictionStateSupport.SurroundedFacing(simulator, surrounded));
