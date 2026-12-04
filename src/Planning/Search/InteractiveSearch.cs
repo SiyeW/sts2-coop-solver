@@ -114,6 +114,7 @@ internal sealed class InteractiveSearch
     private SharedTreeWalk? proof;
     private IEnumerator<bool>? packedProof;
     private bool packedProofAttempted,lastPackedCandidateVerified;
+    private Line? packedPreview;
     private bool chosenByCurrentPackedSearch;
     private Line? lastOfferedPackedLine;
     private readonly PotionFront<Line> packedOptions=new();
@@ -180,7 +181,7 @@ internal sealed class InteractiveSearch
         Volatile.Write(ref exhausted,null);Volatile.Write(ref memoryParked,null);
         Volatile.Write(ref packedRejected,null);
         owned=null;stoppedTree=null;line=null;lastResult=lastSeed=null;
-        chosenByCurrentPackedSearch=false;lastOfferedPackedLine=null;packedOptions.Clear();
+        chosenByCurrentPackedSearch=false;lastOfferedPackedLine=null;packedPreview=null;packedOptions.Clear();
     }
     private void ReleaseWorkers()
     {
@@ -422,8 +423,12 @@ internal sealed class InteractiveSearch
             lastResult=result;
             var counted=work.CountWork(result);
             request.Meter.SetPackedTransitions(request.Root,counted.NewTransitions,counted.InheritedTransitions);
-            var candidate=PackedRouteReplay.Convert(request.Root,result,out _);
-            lastPackedCandidateVerified=candidate!=null;
+            bool unfinished = result.CombatOutcome == CoopBots.Kernel.ReferenceHot.HotCombatOutcome.Ongoing;
+            if (unfinished && line == null && packedPreview == null)
+                packedPreview = PackedRouteReplay.VerifyPrefix(request.Root, result);
+
+            var candidate = unfinished ? null : PackedRouteReplay.Convert(request.Root, result, out _);
+            lastPackedCandidateVerified = candidate != null;
             if(candidate!=null)
             {
                 candidate=candidate with {FoundAt=request.Meter.Actions,FoundNodes=result.TotalExpandedNodes};
@@ -440,7 +445,9 @@ internal sealed class InteractiveSearch
         }
 
         if(!ReferenceEquals(request,Volatile.Read(ref wanted)))return true;
-        if(completed && (useNative || !lastPackedCandidateVerified))return false;
+        if (completed && (useNative ||
+            result is { CombatOutcome: not CoopBots.Kernel.ReferenceHot.HotCombatOutcome.Ongoing } && !lastPackedCandidateVerified))
+            return false;
         if(line!=null && !ReferenceEquals(lastOfferedPackedLine,line))
         {
             lastOfferedPackedLine=line;
@@ -520,7 +527,8 @@ internal sealed class InteractiveSearch
         int nodes=(int)Math.Min(int.MaxValue,result?.TotalExpandedNodes??work.Expanded);
         var metrics=new Stats(nodes,0,0,0,false,0,InheritedWork:request.Meter.Inherited);
         Volatile.Write(ref output,new Output(request.Generation,line,metrics,null,suffixFailed,completed)
-        {OrderConfirmed=orderConfirmed,RequestedSuffixVerified=requestedSuffixVerified,Options=options,
+        {Preview=line==null?packedPreview:null,OrderConfirmed=orderConfirmed,
+            RequestedSuffixVerified=requestedSuffixVerified,Options=options,
             MinimumLossProven=optimal,ProofCoverage=coverage,PackedProofReused=reusedProof,InheritedProofCoverage=inheritedProofCoverage});
         if(completed)
         {
@@ -680,7 +688,7 @@ internal sealed class InteractiveSearch
     }
 
     internal static IEnumerable<bool> ReplayRoute(KernelSession root, int length, ReplayStep replay,
-        Action<Line,KernelSession> accept, Line? suffix=null, Action? checkedOrder=null)
+        Action<Line,KernelSession> accept, Line? suffix=null, Action? checkedOrder=null, bool allowUnfinished=false)
     {
         bool cardsRebound=false,orderMatches=false;
         if(suffix?.OrderProof is {} proof)
@@ -744,8 +752,9 @@ internal sealed class InteractiveSearch
         }
         var hp=state.Party.Select(p=>state.Hp(p.Creature)).ToArray();var enemies=state.RemainingOpposition();
         int bottles=state.Party.Sum(state.HeldPotionCount);
-        if(actual.Count==0 || !state.HasTerminal || suffix?.RequireJoin==true && !joined)yield break;
-        var record=DeathSaves.WithInventory(TerminalRecord.Capture(state,state.Party,true,""),root,state);
+        if (actual.Count == 0 || !state.HasTerminal && !allowUnfinished ||
+            suffix?.RequireJoin == true && !joined) yield break;
+        var record=state.HasTerminal?DeathSaves.WithInventory(TerminalRecord.Capture(state,state.Party,true,""),root,state):null;
         if((orderMatches || suffix?.RequireSameEnding==true) && suffix?.Ending is {} expected)
         {
             if(record is not {Verified:true} || record.Victory!=expected.Victory ||
