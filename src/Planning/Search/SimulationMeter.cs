@@ -60,9 +60,11 @@ internal sealed class SimulationMeter
     internal long Potions=>Interlocked.Read(ref Fresh.Potions);
     internal long Ends=>Interlocked.Read(ref Fresh.Ends);
     internal void PreserveVerifiedReadyWork(long value)=>Interlocked.Exchange(ref verifiedReadyWork,value);
-    internal long Inherited=>Math.Max(PackedInherited,Math.Max(Interlocked.Read(ref verifiedReadyWork),
-        Math.Max(Interlocked.Read(ref matchedWork),Interlocked.Read(ref retained))));
-    internal long Actions=>Fresh.Total+Inherited+PackedTransitions;
+    private long SharedInherited=>Math.Max(Interlocked.Read(ref verifiedReadyWork),
+        Math.Max(Interlocked.Read(ref matchedWork),Interlocked.Read(ref retained)));
+    internal long Inherited=>Math.Max(PackedInherited,SharedInherited);
+    internal long Actions=>ActionsWithPacked(PackedTransitions,PackedInherited);
+    internal long ActionsWithPacked(long count,long inherited)=>Fresh.Total+count+Math.Max(inherited,SharedInherited);
     private readonly record struct FirstMove(ulong Seat,string Id,int Slot,uint? Target);
     private sealed class Bucket {internal long Count;}
     private sealed class Book

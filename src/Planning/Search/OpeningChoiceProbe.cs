@@ -118,7 +118,7 @@ internal sealed class OpeningChoiceProbe
             while (!cancelled)
             {
                 bool done = search.Read(out var result,out useNative);
-                Meter.SetPackedTransitions(root,search.Expanded);
+                search.ReportWork(root,Meter);
                 if (result is { } candidate && !ReferenceEquals(candidate,inspected))
                 {
                     inspected = candidate;
