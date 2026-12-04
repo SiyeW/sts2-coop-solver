@@ -3419,6 +3419,112 @@ index 7f7219f..e224d0a 100644
  
      // Exactly one PowerVar<T>, applied to the caster or a single chosen ally.
      private static bool TryDescribe(
+diff --git a/src/CoopBots.Kernel/TeamDamageMirrors.cs b/src/CoopBots.Kernel/TeamDamageMirrors.cs
+index 95b1776..b2fb696 100644
+--- a/src/CoopBots.Kernel/TeamDamageMirrors.cs
++++ b/src/CoopBots.Kernel/TeamDamageMirrors.cs
+@@ -1,6 +1,4 @@
+-using System.Globalization;
+ using MegaCrit.Sts2.Core.Entities.Creatures;
+-using MegaCrit.Sts2.Core.Localization.DynamicVars;
+ using MegaCrit.Sts2.Core.Models;
+ using MegaCrit.Sts2.Core.Models.Powers;
+ using MegaCrit.Sts2.Core.ValueProps;
+@@ -9,25 +7,14 @@ using CoopBots.Kernel.Vendor.Engine.InCombat.Mirrors.Hooks.Damage;
+ 
+ namespace CoopBots.Kernel;
+ 
+-/// <summary>
+-/// Multiplayer damage amplification. FLANKING and KNOCKDOWN make an enemy take
+-/// extra attack damage from the applier's ALLIES for the rest of the turn, so
+-/// they ride the same ModifyDamageMultiplicative pass as Vulnerable — a special
+-/// Vulnerable gated on "a different player is attacking" instead of "any attack".
+-///
+-/// They differ from Vulnerable in how they stack. Vulnerable is a duration:
+-/// three stacks mean three turns at +50%. These are per-turn multipliers that
+-/// compound, so three Flanking stacks are 2x2x2 = 8x damage in the same turn.
+-/// That is why the handler exponentiates instead of reading one flat factor.
+-/// </summary>
+ internal static class TeamDamageMirrors
+ {
+     internal const decimal FlankingApplicationFactor = 2m;
+ 
+     internal static void Register(MethodMirrorRegistry<AbstractModel, ModifyDamageMirrorContext, decimal> registry)
+     {
+-        registry.Register<FlankingPower>(FlankingMultiplier);
+-        registry.Register<KnockdownPower>(KnockdownMultiplier);
++        registry.Register<FlankingPower>(AllyAttackMultiplier);
++        registry.Register<KnockdownPower>(AllyAttackMultiplier);
+         // Native Tank/Guarded modify powered incoming attacks only. Instances
+         // from different living Tanks multiply independently, as in the game.
+         registry.Register<TankPower>((p,c) => c.Target == p.Owner && c.Props.IsPoweredAttack()
+@@ -36,63 +23,7 @@ internal static class TeamDamageMirrors
+             ? p.DynamicVars["DamageDecrease"].BaseValue : 1m);
+     }
+ 
+-    // FLANKING has no declared variable: each application is one stack, and the
+-    // card text "double damage from your allies" means 2^stacks.
+-    private static decimal FlankingMultiplier(FlankingPower power, ModifyDamageMirrorContext context)
+-        => Amplifies(power, context) ? Compound(2m, FlankingStacks(power)) : 1m;
+-
+-    /// <summary>
+-    /// The stack count is written in two different units, and they must not be mixed.
+-    /// The kernel applies one stack per application; the live card applies
+-    /// <c>PowerCmd.Apply(..., 2m, ...)</c>, so a board captured mid-round carries 2 per
+-    /// application. Compounding those raw would square the multiplier (live ×2 read as
+-    /// 2^2 = ×4). Convert a live instance down to stacks and leave the compounding rule
+-    /// alone: 1 card is 2x and 3 cards are 2^3 = 8x in BOTH encodings, which is what
+-    /// <c>KernelEngineScenarios.AuditFlankingKnockdown</c> pins.
+-    /// </summary>
+-    private static int FlankingStacks(FlankingPower power)
+-        => IsLiveEncoded(power) ? Math.Max(1, power.Amount / 2) : power.Amount;
+-
+-    /// <summary>
+-    /// Which units an instance is written in. A live application renders the applier as the
+-    /// platform display name (FlankingPower.AfterApplied) while every kernel application
+-    /// writes the applier's NetId into the same variable.
+-    /// </summary>
+-    private static bool IsLiveEncoded(PowerModel power)
+-        => power.Applier?.Player is { } applier
+-            && power.DynamicVars["Applier"] is StringVar text
+-            && !string.Equals(text.StringValue, applier.NetId.ToString(CultureInfo.InvariantCulture),
+-                StringComparison.Ordinal);
+-
+-    // KNOCKDOWN declares the multiplier it applies (2, or 3 upgraded), so a
+-    // single application is exactly that and further applications add to it.
+-    private static decimal KnockdownMultiplier(KnockdownPower power, ModifyDamageMirrorContext context)
+-        => Amplifies(power, context) ? Math.Max(1, power.Amount) : 1m;
+-
+-    // Vulnerable's gate (the target is the debuffed creature and the hit is a
+-    // powered attack), plus the multiplayer rule: only another player's attack
+-    // is amplified. The applier keeps full damage, and monsters never benefit.
+-    private static bool Amplifies(PowerModel power, ModifyDamageMirrorContext context)
+-    {
+-        if (context.Target != power.Owner || context.Dealer?.Player is not { } dealer)
+-            return false;
+-        if (!context.Props.IsPoweredAttack())
+-            return false;
+-        // The live power is applied WITH its applier creature and answers `dealer == Applier`
+-        // from it; the kernel only ever wrote a NetId into the display variable. Prefer the
+-        // creature, otherwise a captured live board (platform name in that variable) reads as
+-        // "somebody else" and amplifies the applier's own attack.
+-        if (power.Applier is { } applierCreature)
+-            return !ReferenceEquals(applierCreature, context.Dealer);
+-        var applier = power.DynamicVars["Applier"] is StringVar text ? text.StringValue : string.Empty;
+-        return applier.Length == 0
+-            || !string.Equals(applier, dealer.NetId.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+-    }
+-
+-    private static decimal Compound(decimal factor, int stacks)
+-    {
+-        var result = 1m;
+-        for (var i = 0; i < Math.Max(0, stacks); i++) result *= factor;
+-        return result;
+-    }
++    private static decimal AllyAttackMultiplier(PowerModel power, ModifyDamageMirrorContext context)
++        => context.Target == power.Owner && context.Props.IsPoweredAttack() && context.Dealer != power.Applier
++            ? power.Amount : 1m;
+ }
 diff --git a/src/CoopBots.Kernel/Vendor/Engine/Common/MirroredHookListenerFilter.cs b/src/CoopBots.Kernel/Vendor/Engine/Common/MirroredHookListenerFilter.cs
 index f161486..31e40b3 100644
 --- a/src/CoopBots.Kernel/Vendor/Engine/Common/MirroredHookListenerFilter.cs
@@ -45971,10 +46077,10 @@ index 0000000..779c810
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotFoolTarot.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotFoolTarot.cs
 new file mode 100644
-index 0000000..136ccde
+index 0000000..e9ebfe9
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotFoolTarot.cs
-@@ -0,0 +1,3314 @@
+@@ -0,0 +1,3295 @@
 +using System.Runtime.CompilerServices;
 +using MegaCrit.Sts2.Core.Entities.Cards;
 +
@@ -47713,25 +47819,6 @@ index 0000000..136ccde
 +                {
 +                    HotCombatEngine.RemovePowerAt(ref s, powerIdx);
 +                    s.ActiveHookMask = HotCombatEngine.RecomputeActiveHookMask(in s, rules);
-+                    return true;
-+                }
-+                return true;
-+            }
-+
-+            case HotPowerId.FlankingPower:
-+            {
-+                if (hook == HotHookMask.ModifyDamageMultiplicative
-+                    && args.TargetSlot == ownerSlot
-+                    && args.IsPoweredAttack
-+                    && args.ActorSlot != power.ApplierSlot
-+                    && amount > 0)
-+                {
-+                    args.DecimalMultiplier *= 2m;
-+                    return true;
-+                }
-+                if (hook == HotHookMask.AfterTurnEnd && args.Side == HotCombatSide.Player && amount > 0)
-+                {
-+                    HotCombatEngine.SetPowerAmount(ref s, rules, ownerSlot, power.PowerDefId, 0);
 +                    return true;
 +                }
 +                return true;
@@ -63731,10 +63818,10 @@ index 0000000..814e04c
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs
 new file mode 100644
-index 0000000..e4aa191
+index 0000000..54fc295
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs
-@@ -0,0 +1,3875 @@
+@@ -0,0 +1,3882 @@
 +using System.Runtime.CompilerServices;
 +using MegaCrit.Sts2.Core.Entities.Cards;
 +using MegaCrit.Sts2.Core.Entities.Powers;
@@ -65032,6 +65119,13 @@ index 0000000..e4aa191
 +                ExecuteSingleTargetAttack(ref s, ref cold, rules, scratch, livePlayIdx, targetEnemySlot, baseDmg, atkHits, powered: true);
 +                break;
 +            }
++
++            case HotCustomCardId.Flanking:
++                if (IsValidEnemyTarget(in s, targetEnemySlot))
++                    ApplyPowerById(ref s, ref cold, rules, scratch, (byte)(3 + targetEnemySlot), 0,
++                        HotPowerId.FlankingPower, (int)CoopBots.Kernel.TeamDamageMirrors.FlankingApplicationFactor,
++                        isCardSource: true);
++                break;
 +
 +            case HotCustomCardId.Flechettes:
 +            {
@@ -72038,10 +72132,10 @@ index 0000000..0550a9f
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs
 new file mode 100644
-index 0000000..f726bcd
+index 0000000..f207bf6
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs
-@@ -0,0 +1,4298 @@
+@@ -0,0 +1,4306 @@
 +using System.Numerics;
 +using System.Runtime.CompilerServices;
 +using MegaCrit.Sts2.Core.Entities.Cards;
@@ -72667,8 +72761,7 @@ index 0000000..f726bcd
 +                return;
 +        }
 +        else if (def.Domain == HotPowerDomain.Fool
-+            || def.PowerId is HotPowerId.FlankingPower
-+                or HotPowerId.AeonglassDominionPower
++            || def.PowerId is HotPowerId.AeonglassDominionPower
 +                or HotPowerId.InsatiableDominionPower
 +                or HotPowerId.LagavulinMatriarchDominionPower)
 +        {
@@ -73012,6 +73105,13 @@ index 0000000..f726bcd
 +
 +                    args.DecimalMultiplier *= vulnMult;
 +                }
++                break;
++
++            // Instanced markers multiply independently; only their own applier is exempt.
++            case HotPowerId.FlankingPower:
++            case HotPowerId.KnockdownPower:
++                if (args.TargetSlot == ownerSlot && args.ActorSlot != s.Powers[powerIdx].ApplierSlot)
++                    args.DecimalMultiplier *= amount;
 +                break;
 +
 +            case HotPowerId.DoubleDamagePower:
@@ -75154,6 +75254,8 @@ index 0000000..f726bcd
 +                break;
 +
 +            // Transient 1-turn clears
++            case HotPowerId.FlankingPower:
++            case HotPowerId.KnockdownPower:
 +            case HotPowerId.NoDrawPower:
 +            case HotPowerId.BorrowedTimePower:
 +            case HotPowerId.BurstPower:
