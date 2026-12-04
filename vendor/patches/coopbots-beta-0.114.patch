@@ -1613,7 +1613,7 @@ index 0000000..8b04f9d
 +    }
 +}
 diff --git a/src/CoopBots.Kernel/KernelChoices.cs b/src/CoopBots.Kernel/KernelChoices.cs
-index 6f0dc8a..5870e07 100644
+index 184df7d..688fc72 100644
 --- a/src/CoopBots.Kernel/KernelChoices.cs
 +++ b/src/CoopBots.Kernel/KernelChoices.cs
 @@ -100,6 +100,8 @@ public sealed record KernelChoice(ulong Owner, string Source, string Effect, Pil
@@ -1626,7 +1626,7 @@ index 6f0dc8a..5870e07 100644
      {
          var branch = Fork();
 diff --git a/src/CoopBots.Kernel/KernelPlanningState.Facts.cs b/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
-index 3268a62..8d90e77 100644
+index 4fdd24b..7d2188c 100644
 --- a/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
 +++ b/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
 @@ -1,3 +1,5 @@
@@ -1658,7 +1658,7 @@ index 3268a62..8d90e77 100644
      internal Dictionary<CardModel,string>? SearchUnanchoredCardFacts(IReadOnlySet<CardModel> wanted, bool atMenu = false)
      {
          if ((!atMenu && !CanFork) || LastActionHadEnvironmentalRisk || ProjectionDifferences.Count != 0) return null;
-@@ -80,28 +66,16 @@ public sealed partial class KernelSession
+@@ -66,28 +52,16 @@ public sealed partial class KernelSession
          return text.ToString();
      }
  
@@ -1678,8 +1678,8 @@ index 3268a62..8d90e77 100644
 -            .Invoke(Combat, [simulator, player]);
 -
      private sealed class PlanningMechanismWriter(KernelSession session, StringBuilder text, bool includeVictoryPlayPile = false,
--        bool renderReferenceScan = false, IReadOnlySet<CardModel>? candidateCards = null)
-+        bool renderReferenceScan = false, IReadOnlySet<CardModel>? candidateCards = null, bool includeRngText = true, bool candidatePileScalars = false)
+-        IReadOnlySet<CardModel>? candidateCards = null)
++        IReadOnlySet<CardModel>? candidateCards = null, bool includeRngText = true, bool candidatePileScalars = false)
      {
          private const BindingFlags Fields = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
 +        private sealed record StaticMonsterText(CultureInfo Culture, string Text);
@@ -1692,7 +1692,7 @@ index 3268a62..8d90e77 100644
          {
              [typeof(AfterimagePower)] = typeof(CardPlayPairPredictionState),
              [typeof(DarkEmbracePower)] = typeof(DarkEmbracePredictionState),
-@@ -135,11 +109,64 @@ public sealed partial class KernelSession
+@@ -121,11 +95,64 @@ public sealed partial class KernelSession
              return result;
          }
  
@@ -1757,7 +1757,7 @@ index 3268a62..8d90e77 100644
                  var state = session.simulator.State.GetPlayerCombatState(player);
                  AddPile(state.Hand, player, "H"); AddPile(state.DrawPile, player, "D");
                  AddPile(state.DiscardPile, player, "C"); AddPile(state.ExhaustPile, player, "X");
-@@ -148,12 +175,12 @@ public sealed partial class KernelSession
+@@ -134,12 +161,12 @@ public sealed partial class KernelSession
                  if (includeVictoryPlayPile) AddPile(state.PlayPile, player, "P");
                  else if (state.PlayPile.Cards.Count > 0) Unavailable("occupied-play-pile");
              }
@@ -1772,7 +1772,7 @@ index 3268a62..8d90e77 100644
                  AddHistoryCard(pending, player, "pending");
              foreach (var (card, address) in cards)
              {
-@@ -162,7 +189,8 @@ public sealed partial class KernelSession
+@@ -148,7 +175,8 @@ public sealed partial class KernelSession
                  if (!CheckingReferences && address.StartsWith("history/", StringComparison.Ordinal))
                      AppendDetachedHistoryState(card.Preview);
                  int start = text.Length;
@@ -1782,7 +1782,7 @@ index 3268a62..8d90e77 100644
                  if (!CheckingReferences)
                      text.Append(";fetch=").Append(card.Preview is Fetch && session.Combat.WasFetchPlayedThisTurn(card)).Append('}');
                  if (captureCardText && card.Preview.Enchantment is null && card.Preview.Affliction is null)
-@@ -194,7 +222,7 @@ public sealed partial class KernelSession
+@@ -180,7 +208,7 @@ public sealed partial class KernelSession
                      // Tracked/stateful relic counters already have explicit
                      // live/predicted renderers. Their stale native clone fields
                      // must not override the captured StateStore values below.
@@ -1791,7 +1791,7 @@ index 3268a62..8d90e77 100644
                          AppendDerivedFields(relic, typeof(RelicModel));
                  }
              }
-@@ -226,7 +254,8 @@ public sealed partial class KernelSession
+@@ -212,7 +240,8 @@ public sealed partial class KernelSession
                      if (stored is null || !stored.Keys.Any(key => ReferenceEquals(key.Model, power) && key.StateType == required))
                          Unavailable("missing-captured-power-state:" + power.GetType().Name);
                  }
@@ -1801,7 +1801,7 @@ index 3268a62..8d90e77 100644
                  {
                      // These mirrors keep only an in-flight attack/card-play receipt.
                      // Their settled effect amount is already captured above.
-@@ -340,6 +369,9 @@ public sealed partial class KernelSession
+@@ -326,6 +355,9 @@ public sealed partial class KernelSession
                  if (entry.Model is PowerModel retired && retired.Amount == 0
                      && RequiredPowerStates.TryGetValue(retired.GetType(), out var retiredState)
                      && entry.StateType == retiredState) continue;
@@ -1811,7 +1811,7 @@ index 3268a62..8d90e77 100644
                  var address = entry.Address;
                  if (address is not null && entry.Model is CardModel) anchored?.Add(address);
                  if (address is null) { Unavailable("detached-captured-state:" + entry.Model.GetType().Name); continue; }
-@@ -372,7 +404,7 @@ public sealed partial class KernelSession
+@@ -358,7 +390,7 @@ public sealed partial class KernelSession
          {
              for (var i = 0; i < pile.Count; i++) cards.Add((pile.ReadCardState(i), player.NetId + "/" + pileName + "/" + i));
          }
@@ -1820,7 +1820,7 @@ index 3268a62..8d90e77 100644
          {
              if (card.GetType().Assembly != typeof(CardModel).Assembly)
              { Unavailable("third-party-card"); return; }
-@@ -381,7 +413,11 @@ public sealed partial class KernelSession
+@@ -367,7 +399,11 @@ public sealed partial class KernelSession
              {
                  text.Append(card.GetType().FullName).Append("/type=").Append(card.Type).Append("/target=").Append(card.TargetType);
                  var culture=CultureInfo.CurrentCulture;
@@ -1833,7 +1833,7 @@ index 3268a62..8d90e77 100644
                  {
                      if (cachedCard.ReadPlanningScalars(culture) is { } cached) text.Append(cached);
                      else
-@@ -418,6 +454,7 @@ public sealed partial class KernelSession
+@@ -404,6 +440,7 @@ public sealed partial class KernelSession
              text.Append("/single-retain="); AppendValue(ReadField(card, "_hasSingleTurnRetain"), 0);
              text.Append("/single-sly="); AppendValue(ReadField(card, "_hasSingleTurnSly"), 0);
              text.Append("/dupe="); AppendValue(ReadField(card, "_isDupe"), 0);
@@ -1841,7 +1841,7 @@ index 3268a62..8d90e77 100644
          }
          private void AppendAttachedModel(AbstractModel? model, Type baseType, string kind)
          {
-@@ -488,15 +525,7 @@ public sealed partial class KernelSession
+@@ -474,15 +511,7 @@ public sealed partial class KernelSession
                  AppendValue(ReadField(session.Combat, name), 0);
              }
          }
@@ -1858,7 +1858,7 @@ index 3268a62..8d90e77 100644
                  "_drawNextTurn", "_skipNextDurationTick", "_skipNextMove",
                  "_pressureGunBonus", "_steamEruptionDamage", "_steamEruptionPhases",
                  "_aeonglassAdditionalStrength", "_aeonglassWitherUpgradeCount",
-@@ -511,7 +540,17 @@ public sealed partial class KernelSession
+@@ -497,7 +526,17 @@ public sealed partial class KernelSession
                  "_escapedCreatures", "_knownEnemies", "_allies", "_enemies",
                  "_outstandingStolenGold", "_outstandingStolenCards",
                  "_brightestFlameMaxHpSpent", "_swordSageCardsInitialized",
@@ -1877,7 +1877,7 @@ index 3268a62..8d90e77 100644
              {
                  EvidenceText?.Append(";lifecycle=").Append(name).Append('=');
                  if (name == "_knownEnemies")
-@@ -544,7 +583,7 @@ public sealed partial class KernelSession
+@@ -530,7 +569,7 @@ public sealed partial class KernelSession
                  text.Append(";osty=").Append(player.NetId).Append('/')
                      .Append(CreatureAddress(session.Combat.GetOsty(player))).Append('/')
                      .Append(session.Combat.GetOstyMaxHp(session.simulator, player));
@@ -1886,7 +1886,7 @@ index 3268a62..8d90e77 100644
              {
                  // null and an empty backing dictionary have the same effective
                  // attack slot. Preserve the actual card, fields and identity.
-@@ -553,13 +592,11 @@ public sealed partial class KernelSession
+@@ -539,13 +578,11 @@ public sealed partial class KernelSession
                  EvidenceText?.Append(";history-previous-attack=").Append(player.NetId).Append('/');
                  AppendCardAddress(previous?.Original);
              }
@@ -1901,7 +1901,7 @@ index 3268a62..8d90e77 100644
                  AppendValue(window, 0);
              }
              // The set's null/empty representation is allocation history;
-@@ -595,9 +632,36 @@ public sealed partial class KernelSession
+@@ -581,9 +618,36 @@ public sealed partial class KernelSession
                      AppendValue(ai.NeedsInitialRoll, 0);
                      text.Append("/Static=");
                      var effective = EffectiveAiStatic(ai);
@@ -1939,7 +1939,7 @@ index 3268a62..8d90e77 100644
          private BranchMonsterStaticSnapshot EffectiveAiStatic(BranchMonsterAiState ai)
          {
              // Upstream: the existing ResolveConditional consumes captured owned
-@@ -687,7 +751,7 @@ public sealed partial class KernelSession
+@@ -673,7 +737,7 @@ public sealed partial class KernelSession
                  AppendValue(field.GetValue(value), depth + 1);
              }
          }
@@ -1948,7 +1948,7 @@ index 3268a62..8d90e77 100644
              OrderedFields.GetOrAdd(type, static owner => owner.GetFields(Fields | BindingFlags.DeclaredOnly)
                  .Where(field => !field.IsStatic && !IsNonCombatField(owner, field.Name))
                  .OrderBy(field => field.Name, StringComparer.Ordinal).ToArray());
-@@ -708,7 +772,7 @@ public sealed partial class KernelSession
+@@ -694,7 +758,7 @@ public sealed partial class KernelSession
              _ => false
          };
  
@@ -1957,7 +1957,7 @@ index 3268a62..8d90e77 100644
              type == typeof(SerializableCard) || type == typeof(SerializableEnchantment) ||
              type == typeof(SavedProperties);
  
-@@ -802,7 +866,7 @@ public sealed partial class KernelSession
+@@ -788,7 +852,7 @@ public sealed partial class KernelSession
              { AppendObjectFields(value, type, depth + 1); return; }
              Unavailable("unqualified-field:" + type.FullName);
          }
@@ -1967,7 +1967,7 @@ index 3268a62..8d90e77 100644
              {
                  for (var type = key.Type; type is not null; type = type.BaseType)
 diff --git a/src/CoopBots.Kernel/KernelPlanningState.cs b/src/CoopBots.Kernel/KernelPlanningState.cs
-index b762615..9dbf65c 100644
+index 613e133..8a27535 100644
 --- a/src/CoopBots.Kernel/KernelPlanningState.cs
 +++ b/src/CoopBots.Kernel/KernelPlanningState.cs
 @@ -1,5 +1,7 @@
@@ -2026,7 +2026,7 @@ index b762615..9dbf65c 100644
          if (physicalCards.Length != other.physicalCards.Length)
              return $"cacheMissAxis=card-count field=physical-card-count expected={physicalCards.Length} actual={other.physicalCards.Length}";
          for (var i = 0; i < physicalCards.Length; i++)
-@@ -194,12 +218,40 @@ public sealed partial class KernelSession
+@@ -188,12 +212,40 @@ public sealed partial class KernelSession
      public KernelPlanningState PlanningState(IEnumerable<ulong> controlledPlayers) =>
          PlanningState(controlledPlayers, includeVictoryPlayPile: false);
  
@@ -2069,7 +2069,7 @@ index b762615..9dbf65c 100644
          text.Append("\nplanning-round=").Append(Combat.RoundNumber)
              .Append(";enemy-phase=").Append(EnemyPhaseCompleted)
              .Append(";horizon-closed=").Append(HorizonClosed)
-@@ -223,14 +275,10 @@ public sealed partial class KernelSession
+@@ -217,14 +269,10 @@ public sealed partial class KernelSession
          foreach (var creature in Combat.Creatures)
              text.Append(";attacks=").Append(creature.CombatId).Append('/')
                  .Append(Combat.GetCreatureAttacksThisTurn(creature));
@@ -2088,15 +2088,14 @@ index b762615..9dbf65c 100644
          // A pending native selector or prepared answer is part of an action,
          // not a settled root. This qualifies reuse evidence only; it does not
          // refuse a legal game action or change native choice resolution.
-@@ -247,7 +295,13 @@ public sealed partial class KernelSession
+@@ -238,7 +286,12 @@ public sealed partial class KernelSession
              && Qualify(!requirePreparedPartyMenu, "prepared-party-selector", ref reuseFailure)
              && Qualify(preparedPartyMenus is not { Count: > 0 }, "prepared-party-answers", ref reuseFailure)
              && Qualify(preparedAfterStartChoices is not { Count: > 0 }, "prepared-after-start-answers", ref reuseFailure),
--            reuseFailure) { SearchMetadata = metadata==null?PlanningSearchMetadata():"",TypedSearchMetadata=metadata };
+-            reuseFailure) { SearchMetadata = PlanningSearchMetadata() };
 +            reuseFailure)
 +        {
-+            SearchMetadata = metadata==null?PlanningSearchMetadata():"",
-+            TypedSearchMetadata = metadata,
++            SearchMetadata = PlanningSearchMetadata(),
 +            CandidateRandomness = includeRngText ? null : simulator.Rng.Fork(),
 +            CandidatePileEvidence = candidatePiles
 +        };
@@ -2117,26 +2116,17 @@ index aa2f092..3f3007a 100644
          // Only schedules this bottle's bounded menu; no terminal score changes.
          // The native cost forgone is an existing energy opportunity, unlike
 diff --git a/src/CoopBots.Kernel/KernelSearchCardContinuation.cs b/src/CoopBots.Kernel/KernelSearchCardContinuation.cs
-index 0a0ea78..cd4975b 100644
+index 0a0ea78..0f88fc2 100644
 --- a/src/CoopBots.Kernel/KernelSearchCardContinuation.cs
 +++ b/src/CoopBots.Kernel/KernelSearchCardContinuation.cs
-@@ -12,8 +12,20 @@ public sealed partial class KernelSession
-     private bool pauseForSearch;
+@@ -13,7 +13,11 @@ public sealed partial class KernelSession
      internal sealed record SearchCardPause(KernelSession Seed,ManualCardChoiceFrame Frame,KernelTeamSearch.Action Action)
      {
-+        private static readonly bool CheckPreparedLayout =
-+            Environment.GetEnvironmentVariable("COOP_RESEARCH_CHECK_CONTINUATION_LAYOUT") == "1";
-+        private static int observedPreparedLayout;
-+
          internal KernelSession Fork(out ManualCardChoiceFrame frame)
 -            => Seed.ForkSession(Seed.simulator.ForkManualCardChoice(Frame,out frame));
 +        {
 +            using var isolation = SimulationNotificationIsolation.Enter();
 +            var child = Seed.ForkSession(Seed.simulator.ForkManualCardChoice(Frame, out frame));
-+            if (CheckPreparedLayout && Volatile.Read(ref observedPreparedLayout) == 0
-+                && child.Simulator.State.GetPlayerCombatState(frame.Play.Player).PlayPile.UsesPreparedForkOwners
-+                && Interlocked.Exchange(ref observedPreparedLayout, 1) == 0)
-+                Godot.GD.Print("CoopSolver research: resumed choice used its prepared card fork layout.");
 +            return child;
 +        }
      }
@@ -2241,7 +2231,7 @@ index e202fef..531a3fa 100644
  
      internal bool HasEnemyCardReactions => Combat.EffectivePowers().Any(p => Enemies.Contains(p.Owner)
 diff --git a/src/CoopBots.Kernel/KernelSession.cs b/src/CoopBots.Kernel/KernelSession.cs
-index c6552a4..8ac5f44 100644
+index 38b39b8..9f5f392 100644
 --- a/src/CoopBots.Kernel/KernelSession.cs
 +++ b/src/CoopBots.Kernel/KernelSession.cs
 @@ -70,18 +70,47 @@ public sealed partial class KernelSession
@@ -2294,14 +2284,6 @@ index c6552a4..8ac5f44 100644
 +            ContinuationStamp.AppendPredictedPlayer(text, player, simulator, Combat.GetPlayerTurnNumber(player), shared, includeRngText, candidatePiles);
              text.Append("}\n");
          }
-     }
-@@ -337,6 +366,7 @@ public sealed partial class KernelSession
-         session.VerifyForkHookSnapshotsOnce();
-         session.VerifyPileLifecycleOnce();
-         session.VerifyTurnHookSnapshotsOnce();
-+        session.VerifySharedCardSlotsOnce();
-         VerifyTraceWorkspaceOnce();
-         return session;
      }
 diff --git a/src/CoopBots.Kernel/KernelTurnStartChoices.cs b/src/CoopBots.Kernel/KernelTurnStartChoices.cs
 index 3eeffe4..cb0f233 100644
@@ -2420,91 +2402,6 @@ index 28c5c41..191c742 100644
                      }
                      if (!MonsterMoveSemantics.ApplyPartyMove(simulator, Combat, move, targets, processedDeaths,
                              AutoResolveEnemyChoices,
-diff --git a/src/CoopBots.Kernel/SharedCardSlotWitness.cs b/src/CoopBots.Kernel/SharedCardSlotWitness.cs
-new file mode 100644
-index 0000000..566b7fe
---- /dev/null
-+++ b/src/CoopBots.Kernel/SharedCardSlotWitness.cs
-@@ -0,0 +1,79 @@
-+namespace CoopBots.Kernel;
-+
-+public sealed partial class KernelSession
-+{
-+    private static readonly bool CheckSharedCardSlots =
-+        Environment.GetEnvironmentVariable("COOP_RESEARCH_CHECK_CARD_SLOTS") == "1";
-+    private static int checkedSharedCardSlots;
-+
-+    private void VerifySharedCardSlotsOnce()
-+    {
-+        if (!CheckSharedCardSlots || Interlocked.Exchange(ref checkedSharedCardSlots, 1) != 0) return;
-+
-+        var parent = Fork();
-+        var player = parent.Party[0];
-+        var source = parent.simulator.State.GetPlayerCombatState(player);
-+        int slot = -1;
-+        for (int index = 0; index < source.Hand.Count; index++)
-+            if (!source.Hand.ReadCardState(index).IsolateAttachedModels)
-+            {
-+                slot = index;
-+                break;
-+            }
-+        if (slot < 0) throw new InvalidOperationException("Card snapshot witness requires a shareable opening card.");
-+
-+        var original = source.Hand[slot];
-+        var originalPreview = original.Preview;
-+        bool originalExhaust = originalPreview.ExhaustOnNextPlay;
-+        using var siblings = parent.BeginSiblingCardForks();
-+        var left = parent.Fork().simulator.State.GetPlayerCombatState(player);
-+        var right = parent.Fork().simulator.State.GetPlayerCombatState(player);
-+        if (!left.Hand.UsesPreparedForkOwners || !right.Hand.UsesPreparedForkOwners)
-+            throw new InvalidOperationException("The sibling test did not exercise the prepared pile layout.");
-+        var leftCard = left.Hand[slot];
-+        var rightCard = right.Hand[slot];
-+        if (ReferenceEquals(leftCard, rightCard)
-+            || !ReferenceEquals(leftCard.Preview, originalPreview)
-+            || !ReferenceEquals(rightCard.Preview, originalPreview)
-+            || !ReferenceEquals(leftCard.Original, original.Original)
-+            || !ReferenceEquals(rightCard.Original, original.Original))
-+            throw new InvalidOperationException("Sibling cards did not share preview values with independent wrappers.");
-+
-+        leftCard.MutablePreview.ExhaustOnNextPlay = !originalExhaust;
-+        if (!left.Hand.Remove(leftCard))
-+            throw new InvalidOperationException("The child pile rejected its own card slot.");
-+        left.DiscardPile.Add(leftCard);
-+        if (source.Hand[slot] != original || right.Hand[slot] != rightCard
-+            || original.Preview.ExhaustOnNextPlay != originalExhaust || rightCard.Preview.ExhaustOnNextPlay != originalExhaust
-+            || leftCard.OwnerPile != left.DiscardPile)
-+            throw new InvalidOperationException("A card write or pile move escaped its branch.");
-+
-+        // A write to the parent after sealing must invalidate the reusable slot
-+        // snapshot while old siblings continue reading the original board.
-+        original.MutablePreview.ExhaustOnNextPlay = !originalExhaust;
-+        var later = parent.Fork().simulator.State.GetPlayerCombatState(player);
-+        if (later.Hand[slot].Preview.ExhaustOnNextPlay == originalExhaust
-+            || rightCard.Preview.ExhaustOnNextPlay != originalExhaust)
-+            throw new InvalidOperationException("A later fork reused a card snapshot invalidated by a parent write.");
-+
-+        if (!source.Hand.Remove(original))
-+            throw new InvalidOperationException("The parent card could not move.");
-+        source.DiscardPile.Add(original);
-+        var afterMove = parent.Fork().simulator.State.GetPlayerCombatState(player);
-+        var moved = afterMove.DiscardPile.BottomCard!;
-+        if (!afterMove.DiscardPile.UsesPreparedForkOwners
-+            || !ReferenceEquals(moved.Original, original.Original)
-+            || !ReferenceEquals(moved.OwnerPile, afterMove.DiscardPile)
-+            || !ReferenceEquals(rightCard.OwnerPile, right.Hand))
-+            throw new InvalidOperationException("Moving a parent card did not update the inherited pile owner.");
-+
-+        original.EnableAttachedModelForkIsolation();
-+        var isolatedFirst = parent.Fork().simulator.State.GetPlayerCombatState(player).DiscardPile.BottomCard!;
-+        var isolatedSecond = parent.Fork().simulator.State.GetPlayerCombatState(player).DiscardPile.BottomCard!;
-+        if (ReferenceEquals(isolatedFirst.Preview, original.Preview)
-+            || ReferenceEquals(isolatedFirst.Preview, isolatedSecond.Preview))
-+            throw new InvalidOperationException("A slot requiring a private model shared its preview.");
-+
-+        Godot.GD.Print("CoopSolver research: prepared card fork layout verified.");
-+    }
-+}
 diff --git a/src/CoopBots.Kernel/Vendor/Engine/Common/CardContinuationValues.cs b/src/CoopBots.Kernel/Vendor/Engine/Common/CardContinuationValues.cs
 new file mode 100644
 index 0000000..d98fe9e
