@@ -30,7 +30,6 @@ internal sealed partial class Advisor(SceneTree tree)
         GoalResult.Install();
         PotionOpenings.Install();
         RetrievalChoices.Install();
-        InterceptMirror.Install();
         var tree=(SceneTree)Engine.GetMainLoop();
         var advisor=new Advisor(tree);
         advisor.liveAdvisor=new Advisor(tree){owner=advisor};
