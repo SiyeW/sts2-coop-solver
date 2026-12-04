@@ -79,56 +79,13 @@ internal sealed record MenuReceipt(IReadOnlyList<KernelChoice> Answers,IReadOnly
             && AnytimeSearch.Edge.SameChoices(left.Choices, right.Choices);
 }
 
-internal sealed class MoveFamily(Move move,bool referenceChoices=false)
+internal sealed class MoveFamily(Move move)
 {
     private readonly Queue<int[]> pending=new(new[]{Array.Empty<int>()});
     private long digitBytes;
     private KernelSession? turnStartPrefix;
     private bool triedTurnStartPrefix;
-    private bool triedCardPause;
-    private KernelSession.SearchCardPause? cardPause;
-    internal int CardResumes { get; private set; }
-    internal bool HasCardPause=>cardPause!=null;
-
-    internal bool TryResumeCard(int[] digits,MoveFamily? pending,NativeMenuPlan? guide,bool countedPrefix,
-        out KernelSession state,out KernelTeamSearch.Action? action,out MenuReceipt? receipt,out string reason)
-    {
-        state=null!;
-        action=null;
-        receipt=null;
-        reason=string.Empty;
-        if(cardPause is not {} paused)return false;
-
-        try
-        {
-            state=paused.Fork(out var frame);
-            SimulationMeter.InheritResumeTag(paused.Seed,state);
-            return ActionFrontier.Apply(state,move,digits,out action,out receipt,pending,out reason,
-                guide:guide,referenceChoices:pending!=null && referenceChoices,
-                cardPause:paused,choiceFrame:frame,countedPrefix:countedPrefix);
-        }
-        catch(Exception error) when(error is InvalidOperationException or ArgumentException or NotSupportedException)
-        {
-            return false;
-        }
-    }
-    private int[]? replayDigits;
     internal double ChoiceShare { get; set; }=1;
-    internal bool OmittedChoiceOrders { get; private set; }
-    internal ReferenceMenuSearch? MenuSearch { get; }=referenceChoices?new():null;
-    internal void LimitFirstMenu(int[] options)
-    {
-        MenuSearch!.ScreenedOptions=options;
-        pending.Clear();
-        digitBytes=0;
-        Enqueue([]);
-        OmittedChoiceOrders=true;
-    }
-    internal void KeepReplayDigits(int[] exact,bool reduced)
-    {
-        replayDigits=exact;
-        OmittedChoiceOrders|=reduced;
-    }
     internal void Enqueue(int[] digits)
     {
         pending.Enqueue(digits);digitBytes+=SearchTreeMemory.Survey.Buffer(digits.Length,4);
@@ -139,7 +96,6 @@ internal sealed class MoveFamily(Move move,bool referenceChoices=false)
         size.Owned(RetainedBytes);
         size.Move(move);
         if (turnStartPrefix != null) size.Board(turnStartPrefix);
-        if(cardPause!=null)size.Board(cardPause.Seed);
     }
     internal Move Move=>move;
     internal bool Finished=>pending.Count==0;
@@ -170,62 +126,16 @@ internal sealed class MoveFamily(Move move,bool referenceChoices=false)
     {
         var digits = TakeDigits();
         bool continuing = turnStartPrefix != null;
-        bool applied=false;
-        bool startedHere=false;
-        KernelSession? unusedSeed=null;
-        state=parent;
-        shown=null;
-        reason="";
-        MenuReceipt? receipt=null;
-        if(referenceChoices && !triedCardPause && move.Kind==MoveKind.Card && digits.Length==0)
-        {
-            triedCardPause=true;
-            var player=parent.Party[move.Seat];
-            var hand=parent.Hand(player);
-            if((uint)move.Slot<(uint)hand.Count && parent.SupportsSearchCardPause(hand[move.Slot]))
-            {
-                var seed=parent.ForkForReplay();
-                if(ActionFrontier.TryBindAction(seed,move,false,out var selected,out var bound,out _) && bound!=null)
-                {
-                    try
-                    {
-                        cardPause=seed.CaptureFirstSearchCard(selected,bound,out startedHere,out var settled);
-                        if(settled!=null)
-                        {
-                            applied=true;
-                            state=seed;
-                            shown=settled;
-                        }
-                    }
-                    catch(Exception error) when(error is InvalidOperationException or ArgumentException or NotSupportedException)
-                    {
-                        startedHere=true;
-                        cardPause=null;
-                    }
-                    if(!startedHere)unusedSeed=seed;
-                }
-            }
-        }
-        if(cardPause!=null)
-        {
-            applied=TryResumeCard(digits,this,null,startedHere,out state,out shown,out receipt,out reason);
-            if(applied)CardResumes++;
-            else cardPause=null;
-        }
-        if(!applied)
-        {
-            state=unusedSeed??(turnStartPrefix??parent).ForkForReplay();
-            applied=ActionFrontier.Apply(state,move,digits,out shown,out receipt,
-                this,out reason,continueTurnStart:continuing,referenceChoices:referenceChoices);
-        }
+        state=(turnStartPrefix??parent).ForkForReplay();
+        bool applied=ActionFrontier.Apply(state,move,digits,out shown,out var receipt,
+            this,out reason,continueTurnStart:continuing);
         if (!applied && continuing)
         {
             turnStartPrefix = null;
             state = parent.ForkForReplay();
-            applied=ActionFrontier.Apply(state,move,digits,out shown,out receipt,this,out reason,
-                referenceChoices:referenceChoices);
+            applied=ActionFrontier.Apply(state,move,digits,out shown,out receipt,this,out reason);
         }
-        step=applied?new(move,replayDigits??digits,receipt):null;
+        step=applied?new(move,digits,receipt):null;
         if (applied && !Finished && !triedTurnStartPrefix && move.Kind == MoveKind.End
             && shown?.TurnStartChoices is { Complete: true, Choices.Count: > 0 } full
             && full.Choices.All(choice => choice.Timing == nameof(PlanChoiceTiming.PlayerTurnStart)))
@@ -586,16 +496,12 @@ internal sealed class ActionFrontier
 
     internal static bool Apply(KernelSession state,Move move,int[] digits,out KernelTeamSearch.Action? shown,
         out MenuReceipt? receipt,MoveFamily? pending,out string reason,ActionFrontier? proof=null,NativeMenuPlan? guide=null,
-        bool recordEvidence=true,bool continueTurnStart=false,bool referenceChoices=false,
-        KernelSession.SearchCardPause? cardPause=null,ManualCardChoiceFrame? choiceFrame=null,bool countedPrefix=false)
+        bool recordEvidence=true,bool continueTurnStart=false)
     {
         shown=null; receipt=null; reason="";
-        KernelTeamSearch.Action action;
-        PredictedCard? bound=null;
-        if(cardPause is {} saved)action=saved.Action;
-        else if(!TryBindAction(state,move,continueTurnStart,out action,out bound,out reason))return false;
-        using var menus=new ExactMenus(state,digits,guide:guide,referenceSearch:referenceChoices?pending?.MenuSearch:null);
-        bool recordAlternatives = !continueTurnStart && cardPause==null;
+        if(!TryBindAction(state,move,continueTurnStart,out var action,out var bound,out reason))return false;
+        using var menus=new ExactMenus(state,digits,guide:guide);
+        bool recordAlternatives = !continueTurnStart;
         try
         {
             KernelTeamSearch.Action resolved;
@@ -606,10 +512,6 @@ internal sealed class ActionFrontier
                 { reason = "顺延盘面存在未模拟的效果"; return false; }
                 resolved = action with { TurnStartChoices = contract };
             }
-            else if(cardPause!=null)
-            {
-                if(choiceFrame==null || !SimulationMeter.ResumeCard(state,cardPause,choiceFrame,countedPrefix,out reason,out resolved))return false;
-            }
             else
             {
                 bool applied=bound==null
@@ -618,12 +520,10 @@ internal sealed class ActionFrontier
                 if(!applied)return false;
             }
             if(!menus.Consumed){reason="选牌步骤消失";return false;}
-            int[] exactDigits=referenceChoices?menus.ReplayDigits():digits;
-            if(referenceChoices)pending?.KeepReplayDigits(exactDigits,menus.OmittedChoiceOrders);
             if(proof!=null)proof.ChoiceShare=menus.ChoiceShare;
             if(pending!=null)pending.ChoiceShare=menus.ChoiceShare;
             if(move.PotionChoice<0 && resolved.Potion is {} potion && KernelSession.SupportsPotionSelection(potion))
-                resolved=resolved with {Choices=menus.Observed.ToArray(),ChoiceOrdinals=guide?.Digits()??exactDigits};
+                resolved=resolved with {Choices=menus.Observed.ToArray(),ChoiceOrdinals=guide?.Digits()??digits};
             shown=resolved;
             if(recordEvidence && (menus.Observed.Count!=0 || resolved.TurnStartChoices?.Choices.Count>0 || move.PotionChoice>=0))
             {
@@ -639,7 +539,7 @@ internal sealed class ActionFrontier
         }
         finally
         {
-            if(pending!=null)
+            if(pending!=null && recordAlternatives)
                 foreach(var next in menus.Alternatives()) pending.Enqueue(next);
         }
     }
