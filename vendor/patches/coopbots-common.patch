@@ -3419,8 +3419,52 @@ index 7f7219f..e224d0a 100644
  
      // Exactly one PowerVar<T>, applied to the caster or a single chosen ally.
      private static bool TryDescribe(
+diff --git a/src/CoopBots.Kernel/TeamCoverState.cs b/src/CoopBots.Kernel/TeamCoverState.cs
+new file mode 100644
+index 0000000..fa2db70
+--- /dev/null
++++ b/src/CoopBots.Kernel/TeamCoverState.cs
+@@ -0,0 +1,38 @@
++using System.Numerics;
++using CoopBots.Kernel.Vendor.Engine.Common;
++using MegaCrit.Sts2.Core.Entities.Creatures;
++using MegaCrit.Sts2.Core.Entities.Players;
++using MegaCrit.Sts2.Core.Models.Powers;
++
++namespace CoopBots.Kernel;
++
++// Stable and Beta both keep a set of covered players on InterceptPower.
++// The mask uses the same seats as the existing cross-player power links.
++internal sealed class TeamCoverState(ulong seats) : IPredictionStateForkable
++{
++    internal ulong Seats { get; private set; } = seats;
++    internal int Count => BitOperations.PopCount(Seats);
++
++    internal static ulong SeatBit(int seat) => 1UL << seat;
++
++    internal static int FindSeat(Creature creature, IReadOnlyList<Player> players)
++    {
++        for (int seat = 0; seat < players.Count; seat++)
++            if (players[seat].Creature == creature)
++                return seat;
++        throw new InvalidOperationException("A covered creature is not a combat player.");
++    }
++
++    internal static ulong Capture(InterceptPower source, IReadOnlyList<Player> players)
++    {
++        ulong mask = 0;
++        foreach (var target in source.GetInternalData<InterceptPower.Data>().coveredCreatures)
++            mask |= SeatBit(FindSeat(target, players));
++        return mask;
++    }
++
++    internal void Add(int seat) => Seats |= SeatBit(seat);
++    internal void Remove(int seat) => Seats &= ~SeatBit(seat);
++    internal void Clear() => Seats = 0;
++    public object Fork(PredictionForkContext context) => new TeamCoverState(Seats);
++}
 diff --git a/src/CoopBots.Kernel/TeamDamageMirrors.cs b/src/CoopBots.Kernel/TeamDamageMirrors.cs
-index 95b1776..b2fb696 100644
+index 95b1776..fda579c 100644
 --- a/src/CoopBots.Kernel/TeamDamageMirrors.cs
 +++ b/src/CoopBots.Kernel/TeamDamageMirrors.cs
 @@ -1,6 +1,4 @@
@@ -3430,7 +3474,7 @@ index 95b1776..b2fb696 100644
  using MegaCrit.Sts2.Core.Models;
  using MegaCrit.Sts2.Core.Models.Powers;
  using MegaCrit.Sts2.Core.ValueProps;
-@@ -9,25 +7,14 @@ using CoopBots.Kernel.Vendor.Engine.InCombat.Mirrors.Hooks.Damage;
+@@ -9,25 +7,19 @@ using CoopBots.Kernel.Vendor.Engine.InCombat.Mirrors.Hooks.Damage;
  
  namespace CoopBots.Kernel;
  
@@ -3455,10 +3499,15 @@ index 95b1776..b2fb696 100644
 -        registry.Register<KnockdownPower>(KnockdownMultiplier);
 +        registry.Register<FlankingPower>(AllyAttackMultiplier);
 +        registry.Register<KnockdownPower>(AllyAttackMultiplier);
++        registry.Register<CoveredPower>((p, c) => c.Target == p.Owner && c.Props.IsPoweredAttack() ? 0m : 1m);
++        registry.Register<InterceptPower>((p, c) =>
++            c.Target == p.Owner && c.Props.IsPoweredAttack()
++                ? 1 + ((CoopBots.Kernel.Vendor.SimulatedCombatState)c.CombatState).GetInterceptState(p, writable: false).Count
++                : 1m);
          // Native Tank/Guarded modify powered incoming attacks only. Instances
          // from different living Tanks multiply independently, as in the game.
          registry.Register<TankPower>((p,c) => c.Target == p.Owner && c.Props.IsPoweredAttack()
-@@ -36,63 +23,7 @@ internal static class TeamDamageMirrors
+@@ -36,63 +28,7 @@ internal static class TeamDamageMirrors
              ? p.DynamicVars["DamageDecrease"].BaseValue : 1m);
      }
  
@@ -4680,7 +4729,7 @@ index 8a1396b..46e6440 100644
  namespace CoopBots.Kernel.Vendor.Engine.InCombat.Mirrors.Cards;
  
 diff --git a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardOnPlayMirrors.cs b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardOnPlayMirrors.cs
-index 042e3b0..fd9b40f 100644
+index 042e3b0..2f584fc 100644
 --- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardOnPlayMirrors.cs
 +++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardOnPlayMirrors.cs
 @@ -3,6 +3,7 @@ using MegaCrit.Sts2.Core.Entities.Cards;
@@ -4691,10 +4740,12 @@ index 042e3b0..fd9b40f 100644
  using CoopBots.Kernel.Vendor.Engine.Common;
  using CoopBots.Kernel.Vendor.Engine.Common.Mirrors;
  using CoopBots.Kernel.Vendor.Engine.InCombat.Simulation;
-@@ -73,6 +74,18 @@ internal static partial class CardOnPlayMirrors
+@@ -73,6 +74,20 @@ internal static partial class CardOnPlayMirrors
          var registry = new Registry(OnPlay);
  
          registry.Register<HowlFromBeyond>(GeneralCardMirrors.GeneralAttackOnPlay);
++        registry.Register<Intercept>((card, context) => context.GainBlock(card.Owner.Creature,
++            card.DynamicVars.Block.BaseValue, card.DynamicVars.Block.Props));
 +        registry.Register<OneForAll>((card, context) =>
 +        {
 +            var combat = (SimulatedCombatState)context.CombatState;
@@ -4710,7 +4761,7 @@ index 042e3b0..fd9b40f 100644
          registry.Register<Mangle>(GeneralCardMirrors.GeneralAttackOnPlay);
          registry.Register<IAmInvincible>(GeneralCardMirrors.GeneralBlockOnPlay);
          registry.Register<AstralPulse>(BespokeCardMirrors.AstralPulseOnPlay);
-@@ -134,6 +147,9 @@ internal static partial class CardOnPlayMirrors
+@@ -134,6 +149,9 @@ internal static partial class CardOnPlayMirrors
          registry.Register<Dualcast>(OrbCardMirrors.DualcastOnPlay);
          registry.Register<Fusion>(OrbCardMirrors.FusionOnPlay);
          registry.Register<Glacier>(OrbCardMirrors.GlacierOnPlay);
@@ -5279,6 +5330,39 @@ index 87c0f94..b21caab 100644
              return 1;
          return Combat(context).GetAttackPlayStartsThisTurn(power.Owner) <= (inPlay ? 1 : 0)
              ? 1 + (decimal)power.Amount / 100m
+diff --git a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Death/AfterDeathMirrors.cs b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Death/AfterDeathMirrors.cs
+index 8c72a38..40f61d7 100644
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Death/AfterDeathMirrors.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Death/AfterDeathMirrors.cs
+@@ -57,19 +57,19 @@ internal static class AfterDeathMirrors
+         registry.Register<StockPower>(HandleStock);
+         registry.Register<CrabRagePower>(HandleCrabRage);
+         registry.Register<DampenPower>(HandleDampen);
+-        registry.Register<GuardedPower>((power, context) =>
+-        {
+-            if (!context.WasRemovalPrevented && context.Creature == power.Applier)
+-            {
+-                if (context.CombatState is not ICombatPredictionEffectSink effects)
+-                    throw new InvalidOperationException("Guarded death requires writable branch state.");
+-                effects.SetPowerAmount(power, 0);
+-            }
+-        });
++        registry.Register<GuardedPower>(RemoveProtectionWhenApplierDies);
++        registry.Register<CoveredPower>(RemoveProtectionWhenApplierDies);
+ 
+         return registry;
+     }
+ 
++    private static void RemoveProtectionWhenApplierDies(PowerModel power, AfterDeathMirrorContext context)
++    {
++        if (!context.WasRemovalPrevented && context.Creature == power.Applier &&
++            context.CombatState is ICombatPredictionEffectSink effects)
++            effects.SetPowerAmount(power, 0);
++    }
++
+     private static void HandleDampen(DampenPower power, AfterDeathMirrorContext context)
+     {
+         if (!context.WasRemovalPrevented)
 diff --git a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionHistory.CardContinuation.cs b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionHistory.CardContinuation.cs
 index 92f822f..9067122 100644
 --- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionHistory.CardContinuation.cs
@@ -6059,10 +6143,14 @@ index 1826826..9b553e8 100644
 +        => CombatHistory(simulator, player).CardsDrawn;
  }
 diff --git a/src/CoopBots.Kernel/Vendor/Prediction/CardEffectSpecRegistry.cs b/src/CoopBots.Kernel/Vendor/Prediction/CardEffectSpecRegistry.cs
-index 90708c0..0f08878 100644
+index 90708c0..fc28d15 100644
 --- a/src/CoopBots.Kernel/Vendor/Prediction/CardEffectSpecRegistry.cs
 +++ b/src/CoopBots.Kernel/Vendor/Prediction/CardEffectSpecRegistry.cs
-@@ -78,7 +78,7 @@ internal static class CardEffectSpecRegistry
+@@ -75,10 +75,11 @@ internal static class CardEffectSpecRegistry
+         [typeof(GuidingStar)] = [Owner<DrawCardsNextTurnPower>(card => card.DynamicVars.Cards.IntValue)],
+         [typeof(Hegemony)] = [Owner<EnergyNextTurnPower>(card => card.DynamicVars.Energy.IntValue)],
+         [typeof(Hyperbeam)] = [Owner<HyperbeamFocusDownPower>("FocusPower")],
++        [typeof(Intercept)] = [Target<CoveredPower>(_ => 1)],
          [typeof(Knockdown)] = [Target<KnockdownPower>("KnockdownPower")],
          // CoopBots multiplayer port: FLANKING declares no variable; each
          // application is one stack and the multiplier lives in the power hook.
@@ -6071,7 +6159,7 @@ index 90708c0..0f08878 100644
          [typeof(LightningRod)] = [Owner<LightningRodPower>("LightningRodPower")],
          [typeof(Mangle)] = [Target<ManglePower>("StrengthLoss")],
          [typeof(NegativePulse)] = [AllEnemies<DoomPower>(card => card.DynamicVars.Doom.IntValue)],
-@@ -98,6 +98,7 @@ internal static class CardEffectSpecRegistry
+@@ -98,6 +99,7 @@ internal static class CardEffectSpecRegistry
          // (AfterCardPlayed/AfterBlockGained), only the OnPlay application was missing.
          [typeof(Sneaky)] = [Owner<SneakyPower>("SneakyPower")],
          [typeof(BeaconOfHope)] = [Owner<BeaconOfHopePower>(_ => 1)],
@@ -6079,7 +6167,7 @@ index 90708c0..0f08878 100644
          [typeof(Scourge)] = [Target<DoomPower>(card => card.DynamicVars.Doom.IntValue)],
          [typeof(SetupStrike)] = [Owner<SetupStrikePower>(card => card.DynamicVars.Strength.IntValue)],
          [typeof(SicEm)] = [Target<SicEmPower>("SicEmPower")],
-@@ -110,8 +111,7 @@ internal static class CardEffectSpecRegistry
+@@ -110,8 +112,7 @@ internal static class CardEffectSpecRegistry
          // CoopBots multiplayer port: the power hooks already exist in this
          // snapshot (AfterCardDrawn / FrostOrb / AfterCardGeneratedForCombat /
          // AfterDamageGiven), so only the OnPlay application was missing.
@@ -6089,7 +6177,7 @@ index 90708c0..0f08878 100644
          [typeof(Soulbound)] = [Target<SoulboundPower>(_ => 1)],
          [typeof(Underworld)] = [Owner<UnderworldPower>(_ => 1)],
      };
-@@ -126,7 +126,7 @@ internal static class CardEffectSpecRegistry
+@@ -126,7 +127,7 @@ internal static class CardEffectSpecRegistry
          typeof(Plot), typeof(DemonicShield),
          typeof(Glow), typeof(Hemokinesis), typeof(ShiningStrike), typeof(SolarStrike),
          typeof(AllForOne), typeof(BoneShards), typeof(Bulwark), typeof(Claw), typeof(Compact),
@@ -6098,7 +6186,7 @@ index 90708c0..0f08878 100644
          typeof(Misery), typeof(Modded), typeof(MoltenFist), typeof(MomentumStrike), typeof(PullAggro),
          typeof(Rampage), typeof(Whistle), typeof(WroughtInWar),
      ];
-@@ -228,6 +228,14 @@ internal static class CardEffectSpecRegistry
+@@ -228,6 +229,14 @@ internal static class CardEffectSpecRegistry
  
          switch (card)
          {
@@ -6113,7 +6201,7 @@ index 90708c0..0f08878 100644
              case AllForOne:
              {
                  SimPlayerCombatState ownerState = simulator.State.GetPlayerCombatState(card.Owner);
-@@ -305,8 +313,10 @@ internal static class CardEffectSpecRegistry
+@@ -305,8 +314,10 @@ internal static class CardEffectSpecRegistry
              case GlimpseBeyond:
                  foreach (MegaCrit.Sts2.Core.Entities.Players.Player recipient in combat.Players)
                  {
@@ -6162,6 +6250,20 @@ index 68d31f5..513ff66 100644
                  break;
              case Defragment:
                  combat.Apply<FocusPower>(owner, card.DynamicVars["FocusPower"].IntValue, owner);
+diff --git a/src/CoopBots.Kernel/Vendor/Prediction/EndTurnPowerSupport.cs b/src/CoopBots.Kernel/Vendor/Prediction/EndTurnPowerSupport.cs
+index 0c47c0a..e458f86 100644
+--- a/src/CoopBots.Kernel/Vendor/Prediction/EndTurnPowerSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/EndTurnPowerSupport.cs
+@@ -33,6 +33,9 @@ internal static partial class EndTurnPowerSupport
+             bool ownerParticipates = participantSet.Contains(owner);
+             switch (power)
+             {
++                case CoveredPower or InterceptPower when side == CombatSide.Enemy:
++                    combat.SetPowerAmount(power, 0);
++                    break;
+                 case ColossusPower when side == CombatSide.Enemy:
+                     combat.SetAmount<ColossusPower>(owner, power.Amount - 1);
+                     break;
 diff --git a/src/CoopBots.Kernel/Vendor/Prediction/KnowledgeDemonChoiceSupport.cs b/src/CoopBots.Kernel/Vendor/Prediction/KnowledgeDemonChoiceSupport.cs
 index 1da34d2..1997d24 100644
 --- a/src/CoopBots.Kernel/Vendor/Prediction/KnowledgeDemonChoiceSupport.cs
@@ -6346,7 +6448,7 @@ index 41c2c4a..2abaf62 100644
          if (simulator.HasPendingChoice)
              return;
 diff --git a/src/CoopBots.Kernel/Vendor/Prediction/PowerPredictionStateSupport.cs b/src/CoopBots.Kernel/Vendor/Prediction/PowerPredictionStateSupport.cs
-index 677a890..24a4091 100644
+index 677a890..4580cff 100644
 --- a/src/CoopBots.Kernel/Vendor/Prediction/PowerPredictionStateSupport.cs
 +++ b/src/CoopBots.Kernel/Vendor/Prediction/PowerPredictionStateSupport.cs
 @@ -1,5 +1,6 @@
@@ -6356,7 +6458,7 @@ index 677a890..24a4091 100644
  using CoopBots.Kernel.Vendor.Engine.InCombat.Mirrors.Hooks.Attack;
  using CoopBots.Kernel.Vendor.Engine.InCombat.Mirrors.Hooks.Card;
  using CoopBots.Kernel.Vendor.Engine.InCombat.Mirrors.Hooks.Damage;
-@@ -16,6 +17,23 @@ internal static class PowerPredictionStateSupport
+@@ -16,6 +17,27 @@ internal static class PowerPredictionStateSupport
          CombatPredictionSimulator simulator,
          PowerModel target,
          PowerModel source)
@@ -6366,6 +6468,10 @@ index 677a890..24a4091 100644
 +        // InitInternalData()，所以靠它保存状态的第三方 Power 同样必须在这里把实机实例的值搬进
 +        // StateStore，否则模拟一开始读到的就是初值。
 +        PowerHiddenStateMirrors.CaptureRootState(simulator, target, source);
++        if (target is InterceptPower && source is InterceptPower interceptor)
++            _ = simulator.StateStore.GetReadOnly(target, () =>
++                new CoopBots.Kernel.TeamCoverState(CoopBots.Kernel.TeamCoverState.Capture(
++                    interceptor, simulator.State.CombatState.Players)));
 +    }
 +
 +    // A newly created simulation power has owned initial data before its first hook runs.
@@ -6380,7 +6486,7 @@ index 677a890..24a4091 100644
      {
          switch (target, source)
          {
-@@ -27,51 +45,47 @@ internal static class PowerPredictionStateSupport
+@@ -27,51 +49,47 @@ internal static class PowerPredictionStateSupport
              case (AfterimagePower value, AfterimagePower original):
                  if (original.GetInternalData<AfterimagePower.Data>() is { } data
                      && data.amountsForPlayedCards.Count == 0)
@@ -9381,10 +9487,10 @@ index 0000000..4d243f1
 +
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/PlanReplayState.Powers.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/PlanReplayState.Powers.cs
 new file mode 100644
-index 0000000..db737bd
+index 0000000..be2b06c
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/PlanReplayState.Powers.cs
-@@ -0,0 +1,159 @@
+@@ -0,0 +1,161 @@
 +using CoopBots.Kernel.Vendor;
 +using MegaCrit.Sts2.Core.Entities.Creatures;
 +using MegaCrit.Sts2.Core.Models;
@@ -9415,7 +9521,7 @@ index 0000000..db737bd
 +
 +    private readonly record struct Power(string Id, Participant Owner, Participant Applier,
 +        Participant Target, int Amount, int StartAmount, bool SkipDuration,CardModel? StolenDeckVersion,
-+        int PlatingDecrement);
++        int PlatingDecrement, ulong CoveredSeats);
 +
 +    private static readonly Comparer<Power> PowerOrder = Comparer<Power>.Create(static (a, b) =>
 +    {
@@ -9499,7 +9605,8 @@ index 0000000..db737bd
 +                target, power.Amount,
 +                def.HasRelevantTurnStartAmount ? power.AmountOnTurnStart : 0,
 +                def.HasRelevantSkipDurationTick && (power.Flags & HotPowerFlags.SkipNextDurationTick) != 0,stolen,
-+                def.PowerId==HotPowerId.PlatingPower?Math.Max(1,power.Aux0):0));
++                def.PowerId==HotPowerId.PlatingPower?Math.Max(1,power.Aux0):0,
++                def.PowerId==HotPowerId.InterceptPower?HotCombatEngine.ReadCoverMask(in power):0));
 +        }
 +    }
 +
@@ -9523,7 +9630,8 @@ index 0000000..db737bd
 +                HotImportSupport.SemanticallyRelevantAmountOnTurnStart(power),
 +                HotImportSupport.SemanticallyRelevantSkipNextDurationTick(power),
 +                (power as SwipePower)?.StolenCard?.DeckVersion,
-+                power is PlatingPower plating?plating.DynamicVars["Decrement"].IntValue:0));
++                power is PlatingPower plating?plating.DynamicVars["Decrement"].IntValue:0,
++                power is InterceptPower intercept?combat.GetInterceptState(intercept, writable: false).Seats:0));
 +        }
 +
 +        native.Sort(PowerOrder);
@@ -11672,10 +11780,10 @@ index 0000000..1ef704a
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotContinuationStamp.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotContinuationStamp.cs
 new file mode 100644
-index 0000000..cce5b59
+index 0000000..b262233
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotContinuationStamp.cs
-@@ -0,0 +1,1376 @@
+@@ -0,0 +1,1378 @@
 +using System.Globalization;
 +using System.Text;
 +using MegaCrit.Sts2.Core.Entities.Cards;
@@ -12513,6 +12621,8 @@ index 0000000..cce5b59
 +                text.Append(',');
 +            }
 +
++            if (def.PowerId == HotPowerId.InterceptPower)
++                text.Append("CoveredSeats=").Append(HotCombatEngine.ReadCoverMask(in p)).Append(',');
 +            switch (def.SpecialKind)
 +            {
 +                case HotPowerSpecialKind.Surrounded:
@@ -13401,10 +13511,10 @@ index 0000000..d06c7ed
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotRootBuilder.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotRootBuilder.cs
 new file mode 100644
-index 0000000..5acec68
+index 0000000..ef39f53
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotRootBuilder.cs
-@@ -0,0 +1,4018 @@
+@@ -0,0 +1,4025 @@
 +using System.Collections.Concurrent;
 +using System.Numerics;
 +using System.Reflection;
@@ -14769,6 +14879,13 @@ index 0000000..5acec68
 +
 +        switch (power)
 +        {
++            case InterceptPower intercept:
++            {
++                ulong covered = CoopBots.Kernel.TeamCoverState.Capture(intercept, state.Players);
++                aux0 = (int)covered;
++                aux1 = (int)(covered >> 32);
++                break;
++            }
 +            case SurroundedPower surrounded:
 +                aux0 = (int)surrounded.Facing;
 +                break;
@@ -20005,7 +20122,7 @@ index 0000000..0af3773
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotCatalog.Powers.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotCatalog.Powers.cs
 new file mode 100644
-index 0000000..a823eac
+index 0000000..ac5aaf8
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotCatalog.Powers.cs
 @@ -0,0 +1,364 @@
@@ -20111,7 +20228,7 @@ index 0000000..a823eac
 +        arr[(int)HotPowerId.CorrosiveWavePower] = new(HotPowerId.CorrosiveWavePower, "CORROSIVE_WAVE_POWER", HotPowerDomain.Core, PowerType.Buff, PowerStackType.Counter, HotHookMask.AfterCardDrawn | HotHookMask.AfterTurnEnd, false, false, false, 12);
 +        arr[(int)HotPowerId.CorruptionPower] = new(HotPowerId.CorruptionPower, "CORRUPTION_POWER", HotPowerDomain.Core, PowerType.Buff, PowerStackType.Single, HotHookMask.ModifyEnergyCost | HotHookMask.ModifyCardPlayResultLocation, false, false, false, 40);
 +        arr[(int)HotPowerId.CountdownPower] = new(HotPowerId.CountdownPower, "COUNTDOWN_POWER", HotPowerDomain.Necrobinder, PowerType.Buff, PowerStackType.Counter, HotHookMask.AfterSideTurnStart, false, false, false, 16);
-+        arr[(int)HotPowerId.CoveredPower] = new(HotPowerId.CoveredPower, "COVERED_POWER", HotPowerDomain.Core, PowerType.Buff, PowerStackType.Single, HotHookMask.AfterDeath | HotHookMask.ModifyDamageMultiplicative | HotHookMask.AfterTurnEnd, false, false, false, 0);
++        arr[(int)HotPowerId.CoveredPower] = new(HotPowerId.CoveredPower, "COVERED_POWER", HotPowerDomain.Core, PowerType.Buff, PowerStackType.Single, HotHookMask.AfterDeath | HotHookMask.ModifyDamageMultiplicative | HotHookMask.AfterTurnEnd | HotHookMask.AlliedCover, false, false, false, 0);
 +        arr[(int)HotPowerId.CoveringFirePower] = new(HotPowerId.CoveringFirePower, "COVERING_FIRE_POWER", HotPowerDomain.Fool, PowerType.Buff, PowerStackType.Counter, HotHookMask.BeforeAttack, false, false, false, 0);
 +        arr[(int)HotPowerId.CrabRagePower] = new(HotPowerId.CrabRagePower, "CRAB_RAGE_POWER", HotPowerDomain.Core, PowerType.Buff, PowerStackType.Single, HotHookMask.AfterDeath, false, false, false, 0);
 +        arr[(int)HotPowerId.CreativeAiPower] = new(HotPowerId.CreativeAiPower, "CREATIVE_AI_POWER", HotPowerDomain.Core, PowerType.Buff, PowerStackType.Counter, HotHookMask.BeforeHandDraw, false, false, false, 32);
@@ -20206,7 +20323,7 @@ index 0000000..a823eac
 +        arr[(int)HotPowerId.InfiniteBladesPower] = new(HotPowerId.InfiniteBladesPower, "INFINITE_BLADES_POWER", HotPowerDomain.Core, PowerType.Buff, PowerStackType.Counter, HotHookMask.BeforeHandDraw, false, false, false, 18);
 +        arr[(int)HotPowerId.InsatiableDominionPower] = new(HotPowerId.InsatiableDominionPower, "INSATIABLE_DOMINION_POWER", HotPowerDomain.Core, PowerType.Debuff, PowerStackType.Counter, HotHookMask.AfterSideTurnStart | HotHookMask.AfterTurnEnd, false, false, false, 0);
 +        arr[(int)HotPowerId.IntangiblePower] = new(HotPowerId.IntangiblePower, "INTANGIBLE_POWER", HotPowerDomain.Core, PowerType.Buff, PowerStackType.Counter, HotHookMask.ModifyDamageCap | HotHookMask.AfterTurnEnd, false, false, false, 50);
-+        arr[(int)HotPowerId.InterceptPower] = new(HotPowerId.InterceptPower, "INTERCEPT_POWER", HotPowerDomain.Core, PowerType.Buff, PowerStackType.Single, HotHookMask.ModifyDamageMultiplicative | HotHookMask.AfterTurnEnd, false, false, false, 0);
++        arr[(int)HotPowerId.InterceptPower] = new(HotPowerId.InterceptPower, "INTERCEPT_POWER", HotPowerDomain.Core, PowerType.Buff, PowerStackType.Single, HotHookMask.ModifyDamageMultiplicative | HotHookMask.AfterTurnEnd | HotHookMask.AlliedCover, false, false, false, 0);
 +        arr[(int)HotPowerId.IterationPower] = new(HotPowerId.IterationPower, "ITERATION_POWER", HotPowerDomain.Core, PowerType.Buff, PowerStackType.Counter, HotHookMask.AfterCardDrawn, false, false, false, 14);
 +        arr[(int)HotPowerId.JuggernautPower] = new(HotPowerId.JuggernautPower, "JUGGERNAUT_POWER", HotPowerDomain.Core, PowerType.Buff, PowerStackType.Counter, HotHookMask.AfterBlockGained, false, false, false, 20);
 +        arr[(int)HotPowerId.JugglingPower] = new(HotPowerId.JugglingPower, "JUGGLING_POWER", HotPowerDomain.Core, PowerType.Buff, PowerStackType.Counter, HotHookMask.BeforeCardPlayed | HotHookMask.AfterCardPlayed | HotHookMask.AfterTurnEnd, false, false, false, 18);
@@ -23057,10 +23174,10 @@ index 0000000..a680a9d
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotHookMask.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotHookMask.cs
 new file mode 100644
-index 0000000..fd058db
+index 0000000..5d9d7b4
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotHookMask.cs
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,63 @@
 +namespace CoopBots.Kernel.ReferenceHot;
 +
 +/// <summary>
@@ -23122,6 +23239,7 @@ index 0000000..fd058db
 +    // STS2 0.114.0 Hook.AfterPlayerTurnStart early pass (HappyFlower, FakeHappyFlower).
 +    AfterPlayerTurnStartEarly    = 1UL << 47,
 +    AfterPowerRemoved            = 1UL << 48,
++    AlliedCover                  = 1UL << 49,
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotRuleLayout.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotRuleLayout.cs
 new file mode 100644
@@ -61164,10 +61282,10 @@ index 0000000..5d28e88
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Bytecode.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Bytecode.cs
 new file mode 100644
-index 0000000..1aa5566
+index 0000000..7081cce
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Bytecode.cs
-@@ -0,0 +1,762 @@
+@@ -0,0 +1,780 @@
 +using System.Runtime.CompilerServices;
 +using MegaCrit.Sts2.Core.Entities.Cards;
 +
@@ -61415,10 +61533,28 @@ index 0000000..1aa5566
 +
 +                case HotCardOpKind.ApplyPowerTarget:
 +                {
-+                    if (!IsValidEnemyTarget(in s, targetEnemySlot))
-+                        break;
 +                    ushort powerDefId = (ushort)op.Arg0;
 +                    int amt = ResolvePowerOpAmount(op, in playedCard, cardDef, potionPrimaryValue);
++                    int targetPlayer = HotAction.GetPlayerTarget(targetEnemySlot);
++                    if (targetPlayer >= 0 && rules.Powers[powerDefId].PowerId == HotPowerId.CoveredPower)
++                    {
++                        ushort intercept = rules.GetPowerDefId(HotPowerId.InterceptPower);
++                        int index = FindPowerIndex(in s, 0, intercept);
++                        if (index < 0)
++                        {
++                            ApplyPower(ref s, ref cold, rules, scratch, 0, HotPowerLink.Remote(targetPlayer), intercept, 1);
++                            index = FindPowerIndex(in s, 0, intercept);
++                        }
++                        if (index >= 0)
++                        {
++                            ref var power = ref s.Powers[index];
++                            WriteCoverMask(ref power, ReadCoverMask(in power) | CoopBots.Kernel.TeamCoverState.SeatBit(targetPlayer));
++                            (scratch.AlliedPowerGrants ??= []).Add((HotPowerId.CoveredPower, targetPlayer, amt, isCardSource));
++                        }
++                        break;
++                    }
++                    if (!IsValidEnemyTarget(in s, targetEnemySlot))
++                        break;
 +                    ApplyPower(ref s, ref cold, rules, scratch, ownerSlot: (byte)(3 + targetEnemySlot), applierSlot: applierSlot, powerDefId: powerDefId, amount: amt, isCardSource: isCardSource);
 +                    break;
 +                }
@@ -61932,10 +62068,10 @@ index 0000000..1aa5566
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.CardPlay.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.CardPlay.cs
 new file mode 100644
-index 0000000..814e04c
+index 0000000..2717863
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.CardPlay.cs
-@@ -0,0 +1,1886 @@
+@@ -0,0 +1,1889 @@
 +using System.Runtime.CompilerServices;
 +using MegaCrit.Sts2.Core.Combat;
 +using MegaCrit.Sts2.Core.Entities.Cards;
@@ -62307,7 +62443,7 @@ index 0000000..814e04c
 +
 +        // Selecting a seat is shared; effects must explicitly model what
 +        // they do to or with that seat before search can rely on them.
-+        if (card != HotCustomCardId.Mimic)
++        if (!ModelsAllyTarget(card))
 +            throw new HotUnmodeledAutoplayException(card);
 +        if (HotAction.GetPlayerTarget(targetSlot) < 0)
 +        {
@@ -62316,6 +62452,9 @@ index 0000000..814e04c
 +        }
 +        return true;
 +    }
++
++    internal static bool ModelsAllyTarget(HotCustomCardId card)
++        => card is HotCustomCardId.Mimic or HotCustomCardId.Intercept;
 +
 +    private static void MoveCardToResultPileWithoutPlaying(
 +        ref CombatHotState s,
@@ -68480,10 +68619,10 @@ index 0000000..1d8518f
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
 new file mode 100644
-index 0000000..def08b4
+index 0000000..c92dc18
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
-@@ -0,0 +1,2505 @@
+@@ -0,0 +1,2535 @@
 +using System.Runtime.CompilerServices;
 +using MegaCrit.Sts2.Core.Entities.Cards;
 +using MegaCrit.Sts2.Core.Entities.Powers;
@@ -69966,7 +70105,11 @@ index 0000000..def08b4
 +        HotPowerDef def = rules.Powers[powerDefId];
 +        HotPowerId pid = def.PowerId;
 +        const HotHookMask originHooks = HotHookMask.BeforePowerAmountChanged | HotHookMask.AfterPowerAmountChanged;
-+        if (s.TeamSize > 1 && HotPowerLink.IsRemote(applierSlot) && scratch != null &&
++        // Existing origin hooks affect debuffs or specific counters/stats. None can
++        // modify a positive player protection grant, including Artifact's debuff veto.
++        bool linkedProtection = ownerSlot == 0 && amount > 0 &&
++            pid is HotPowerId.GuardedPower or HotPowerId.CoveredPower or HotPowerId.InterceptPower;
++        if (!linkedProtection && s.TeamSize > 1 && HotPowerLink.IsRemote(applierSlot) && scratch != null &&
 +            ((s.ActiveHookMask | scratch.ForeignSenderPowerHooks | (ulong)def.HookMask) & (ulong)originHooks) != 0)
 +        {
 +            scratch.UnresolvedPowerOrigin = true;
@@ -70206,7 +70349,7 @@ index 0000000..def08b4
 +
 +        if (pid == HotPowerId.TankPower && ownerSlot == 0 && prevAmount == 0 && newAmount > 0
 +            && scratch != null && s.TeamSize > 1)
-+            (scratch.AlliedPowerGrants ??= []).Add((HotPowerId.GuardedPower, newAmount));
++            (scratch.AlliedPowerGrants ??= []).Add((HotPowerId.GuardedPower, -1, newAmount, false));
 +
 +        if (pid == HotPowerId.DoomPower && delta > 0)
 +        {
@@ -70419,6 +70562,32 @@ index 0000000..def08b4
 +            s.Powers[i] = s.Powers[i + 1];
 +        s.Powers[last] = default;
 +        s.PowerCount = (byte)last;
++    }
++
++    internal static ulong ReadCoverMask(in HotPower power)
++        => (uint)power.Aux0 | ((ulong)(uint)power.Aux1 << 32);
++
++    internal static void WriteCoverMask(ref HotPower power, ulong mask)
++    {
++        power.Aux0 = (int)mask;
++        power.Aux1 = (int)(mask >> 32);
++    }
++
++    internal static bool ExpireCoverPowers(ref CombatHotState s, HotRules rules)
++    {
++        if ((s.ActiveHookMask & (ulong)HotHookMask.AlliedCover) == 0)
++            return false;
++        bool removed = false;
++        for (int index = s.PowerCount - 1; index >= 0; index--)
++        {
++            if ((rules.Powers[s.Powers[index].PowerDefId].HookMask & HotHookMask.AlliedCover) == 0)
++                continue;
++            RemovePowerAt(ref s, index);
++            removed = true;
++        }
++        if (removed)
++            s.ActiveHookMask = RecomputeActiveHookMask(in s, rules);
++        return removed;
 +    }
 +
 +    internal static bool RemoveLinkedPowerInstances(ref CombatHotState s, HotRules rules,
@@ -72162,10 +72331,10 @@ index 0000000..0550a9f
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs
 new file mode 100644
-index 0000000..17ba7e3
+index 0000000..29b0870
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs
-@@ -0,0 +1,4315 @@
+@@ -0,0 +1,4323 @@
 +using System.Numerics;
 +using System.Runtime.CompilerServices;
 +using MegaCrit.Sts2.Core.Entities.Cards;
@@ -73137,6 +73306,14 @@ index 0000000..17ba7e3
 +                }
 +                break;
 +
++            case HotPowerId.CoveredPower:
++                if (args.TargetSlot == ownerSlot)
++                    args.DecimalMultiplier = 0m;
++                break;
++            case HotPowerId.InterceptPower:
++                if (args.TargetSlot == ownerSlot)
++                    args.DecimalMultiplier *= 1 + System.Numerics.BitOperations.PopCount(ReadCoverMask(in s.Powers[powerIdx]));
++                break;
 +            case HotPowerId.TankPower:
 +                if (args.TargetSlot == ownerSlot)
 +                    args.DecimalMultiplier *= 1.5m;
@@ -76483,10 +76660,10 @@ index 0000000..17ba7e3
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Turn.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Turn.cs
 new file mode 100644
-index 0000000..e7abe1e
+index 0000000..a8d2cf3
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Turn.cs
-@@ -0,0 +1,1914 @@
+@@ -0,0 +1,1917 @@
 +using MegaCrit.Sts2.Core.Combat;
 +
 +namespace CoopBots.Kernel.ReferenceHot;
@@ -77163,6 +77340,9 @@ index 0000000..e7abe1e
 +                return false;
 +        }
 +
++        // End-of-side expires both ends of a cover, including inactive player projections.
++        ExpireCoverPowers(ref s, rules);
++        scratch.ExpireAlliedCover = scratch.TeamEnemyTurn?.CurrentState.HasAlliedCover == true;
 +        RetireSideTurnEndTemporaryStats(ref s, ref cold, rules, scratch, HotCombatSide.Enemy);
 +
 +        // Second pass: Hook.AfterSideTurnEndLate (Hook.cs:1338-1345) for Enemy side (e.g. DisintegrationPower).
@@ -78403,7 +78583,7 @@ index 0000000..e7abe1e
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.cs
 new file mode 100644
-index 0000000..16f98b7
+index 0000000..002019d
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.cs
 @@ -0,0 +1,947 @@
@@ -78730,7 +78910,7 @@ index 0000000..16f98b7
 +            return new HotStepResult(Executed: false, NeedsChoice: false, Outcome: s.TerminalOutcome);
 +
 +        if (action.PlayerSeat != s.PlayerSeat ||
-+            action.TargetPlayerSeat >= 0 && action.TargetPlayerSeat != s.PlayerSeat)
++            action.Kind == HotActionKind.UsePotion && action.TargetPlayerSeat >= 0 && action.TargetPlayerSeat != s.PlayerSeat)
 +            return new HotStepResult(Executed: false, NeedsChoice: false, Outcome: s.TerminalOutcome);
 +
 +        scratch.BeginAction(choices);
@@ -78744,7 +78924,7 @@ index 0000000..16f98b7
 +            switch (action.Kind)
 +            {
 +                case HotActionKind.PlayCard:
-+                    executed = ExecutePlayCard(ref s, ref cold, rules, scratch, action.SlotOrHandIdx, action.TargetEnemySlot);
++                    executed = ExecutePlayCard(ref s, ref cold, rules, scratch, action.SlotOrHandIdx, action.TargetSlot);
 +                    break;
 +
 +                case HotActionKind.UsePotion:
@@ -81256,10 +81436,10 @@ index 0000000..8d978da
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotExecScratch.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotExecScratch.cs
 new file mode 100644
-index 0000000..0fd2b8d
+index 0000000..539aa36
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotExecScratch.cs
-@@ -0,0 +1,267 @@
+@@ -0,0 +1,269 @@
 +using System.Runtime.CompilerServices;
 +
 +namespace CoopBots.Kernel.ReferenceHot;
@@ -81413,7 +81593,8 @@ index 0000000..0fd2b8d
 +    internal List<(uint Source, HotPowerId Power)>? PossessedRefunds;
 +    internal int PartyFatalDeaths;
 +    // The acting seat commits these grants together with its action result.
-+    internal List<(HotPowerId Power, int Amount)>? AlliedPowerGrants;
++    internal List<(HotPowerId Power, int Target, int Amount, bool CardSource)>? AlliedPowerGrants;
++    internal bool ExpireAlliedCover;
 +
 +    internal void NotePossessedRefund(uint source,HotPowerId power)
 +        => (PossessedRefunds ??= []).Add((source,power));
@@ -81525,6 +81706,7 @@ index 0000000..0fd2b8d
 +        PossessedRefunds?.Clear();
 +        PartyFatalDeaths=0;
 +        AlliedPowerGrants?.Clear();
++        ExpireAlliedCover = false;
 +    }
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotHash.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotHash.cs
@@ -84121,10 +84303,10 @@ index 0000000..ac44339
 +
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
 new file mode 100644
-index 0000000..7b950b8
+index 0000000..f9aca4a
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
-@@ -0,0 +1,657 @@
+@@ -0,0 +1,722 @@
 +using System;
 +using System.Linq;
 +using MegaCrit.Sts2.Core.Combat;
@@ -84139,7 +84321,7 @@ index 0000000..7b950b8
 +{
 +    private sealed record Seat(HotRules Rules, byte[] Bytes, HotColdSidecar? Cold,
 +        (uint CombatId, short Count)[] PoweredHits, bool Alive, bool PendingSetup, bool Participates, bool Ready, bool CanUndo, int FilledPotions, ushort RootPotionsUsed = 0, int ExplicitPotionsUsed = 0,
-+        int OptionalPotionCost = 0, int OptionalPotionsUsed = 0, int WorkspaceRow = -1, bool HasTank = false);
++        int OptionalPotionCost = 0, int OptionalPotionsUsed = 0, int WorkspaceRow = -1, bool HasTank = false, bool HasIntercept = false, ulong CoveredBy = 0);
 +
 +    private const HotCombatFlags SharedFlags = HotCombatFlags.IsInProgress |
 +        HotCombatFlags.BattlewornDummyTimedOut | HotCombatFlags.EncounterGoldForfeited |
@@ -84389,12 +84571,20 @@ index 0000000..7b950b8
 +    private bool TryPlayAction(HotAction action, HotExecScratch scratch,
 +        ReadOnlySpan<HotChoiceSelection> choices, out HotTeamState next)
 +    {
-+        if (action.TargetPlayerSeat >= 0 && action.TargetPlayerSeat != action.PlayerSeat)
++        if (action.Kind == HotActionKind.UsePotion && action.TargetPlayerSeat >= 0 &&
++            action.TargetPlayerSeat != action.PlayerSeat)
 +            return TryUsePotionOnTeammate(action, scratch, choices, out next);
 +
 +        next = this;
 +        CombatHotState state = default;
 +        HotRules rules = Read(action.PlayerSeat, ref state, out var cold);
++
++        if (action.Kind == HotActionKind.PlayCard && action.TargetPlayerSeat >= 0 &&
++            action.TargetPlayerSeat != action.PlayerSeat &&
++            ((uint)action.TargetPlayerSeat >= (uint)PlayerCount || !seats[action.TargetPlayerSeat].Alive ||
++             action.SlotOrHandIdx >= state.HandCount ||
++             !HotCombatEngine.ModelsAllyTarget(rules.Cards[state.Cards[action.SlotOrHandIdx].CardDefId].CardId)))
++            return false;
 +
 +        Span<HotPower> previousEnemyPowers = stackalloc HotPower[HotLimits.MaxPowers];
 +        int previousCount = CopyEnemyPowers(in state, previousEnemyPowers);
@@ -84549,7 +84739,17 @@ index 0000000..7b950b8
 +        bool actorDied = seats[seatIndex].Alive && (state.Player.Flags & HotCreatureFlags.Alive) == 0;
 +        bool removeGuarded = actorDied || (seats[seatIndex].HasTank &&
 +            HotCombatEngine.GetPowerAmountById(in state, rules, 0, HotPowerId.TankPower) <= 0);
-+        if (enemyPowersChanged || exhausted > 0 || refunds || deaths > 0 || grants || removeGuarded)
++        bool removeCovered = actorDied;
++        ulong lostCover = 0;
++#if !COOPSOLVER_GAME_STABLE
++        removeCovered |= seats[seatIndex].HasIntercept &&
++            HotCombatEngine.GetPowerAmountById(in state, rules, 0, HotPowerId.InterceptPower) <= 0;
++        if (seats[seatIndex].CoveredBy != 0)
++            lostCover = seats[seatIndex].CoveredBy & ~CoverSources(in state, rules);
++#endif
++        bool expireCover = scratch?.ExpireAlliedCover == true;
++        if (enemyPowersChanged || exhausted > 0 || refunds || deaths > 0 || grants || removeGuarded ||
++            removeCovered || lostCover != 0 || expireCover)
 +        {
 +            CombatHotState otherState = default;
 +            for (int seat = 0; seat < updated.Length; seat++)
@@ -84560,21 +84760,46 @@ index 0000000..7b950b8
 +                bool changeExhaustCost = exhausted > 0 &&
 +                    previous.Rules.GetCardDefId(HotCustomCardId.Midnight) != 0;
 +                bool deathChangesCards=deaths>0 && previous.Rules.GetCardDefId(HotCustomCardId.Melancholy)!=0;
-+                bool grant = grants && previous.Alive;
-+                if (!enemyPowersChanged && !changeExhaustCost && !refunds && !deathChangesCards && !grant && !removeGuarded)
++                bool grant = grants && previous.Alive &&
++                    scratch!.AlliedPowerGrants!.Any(change => change.Target < 0 || change.Target == seat);
++                bool cleanup = removeGuarded || (removeCovered && previous.CoveredBy != 0) ||
++                    (expireCover && (previous.HasIntercept || previous.CoveredBy != 0)) ||
++                    (lostCover & CoopBots.Kernel.TeamCoverState.SeatBit(seat)) != 0;
++                if (!enemyPowersChanged && !changeExhaustCost && !refunds && !deathChangesCards && !grant && !cleanup)
 +                    continue;
 +                HotRules otherRules = Read(seat, ref otherState, out var otherCold);
 +                byte applier = HotPowerLink.Remote(seatIndex);
 +                if (grant)
 +                {
-+                    foreach (var (power, amount) in scratch!.AlliedPowerGrants!)
-+                        HotCombatEngine.ApplyPowerById(ref otherState, ref otherCold, otherRules, scratch,
-+                            0, applier, power, amount);
++                    foreach (var (power, target, amount, cardSource) in scratch!.AlliedPowerGrants!)
++                        if (target < 0 || target == seat)
++                            HotCombatEngine.ApplyPowerById(ref otherState, ref otherCold, otherRules, scratch,
++                                0, applier, power, amount, isCardSource: cardSource);
 +                    if (scratch!.UnresolvedPowerOrigin || scratch.NeedsChoice)
 +                        return false;
 +                }
 +                bool removed = removeGuarded && HotCombatEngine.RemoveLinkedPowerInstances(
 +                    ref otherState, otherRules, HotPowerId.GuardedPower, applier);
++                if (expireCover && (previous.HasIntercept || previous.CoveredBy != 0))
++                    removed |= HotCombatEngine.ExpireCoverPowers(ref otherState, otherRules);
++                else if (removeCovered && previous.CoveredBy != 0)
++                    removed |= HotCombatEngine.RemoveLinkedPowerInstances(ref otherState, otherRules,
++                        HotPowerId.CoveredPower, applier);
++                if ((lostCover & CoopBots.Kernel.TeamCoverState.SeatBit(seat)) != 0)
++                {
++                    ushort id = otherRules.GetPowerDefId(HotPowerId.InterceptPower);
++                    int index = HotCombatEngine.FindPowerIndex(in otherState, 0, id);
++                    if (index >= 0)
++                    {
++                        ulong covered = HotCombatEngine.ReadCoverMask(in otherState.Powers[index])
++                            & ~CoopBots.Kernel.TeamCoverState.SeatBit(seatIndex);
++                        if (covered == 0)
++                            HotCombatEngine.SetPowerAmount(ref otherState, otherRules, 0, id, 0);
++                        else
++                            HotCombatEngine.WriteCoverMask(ref otherState.Powers[index], covered);
++                        removed = true;
++                    }
++                }
 +                if (deathChangesCards)
 +                    for (int death=0;death<deaths;death++)
 +                        HotRegentNecro.OnAnyCreatureDeath(ref otherState,ref otherCold,otherRules);
@@ -84619,6 +84844,8 @@ index 0000000..7b950b8
 +            actor.Participates, actor.Ready, actor.CanUndo, roundWorkspace, actor);
 +        scratch?.PossessedRefunds?.Clear();
 +        scratch?.AlliedPowerGrants?.Clear();
++        if (scratch != null)
++            scratch.ExpireAlliedCover = false;
 +        next = branch;
 +        return true;
 +    }
@@ -84739,6 +84966,9 @@ index 0000000..7b950b8
 +        state.CombatFlags &= ~(SharedFlags | HotCombatFlags.OtherPlayerAlive);
 +        bool hasTank = (state.ActiveHookMask & (ulong)HotHookMask.AfterPowerRemoved) != 0 &&
 +            HotCombatEngine.GetPowerAmountById(in state, rules, 0, HotPowerId.TankPower) > 0;
++        bool hasIntercept = (state.ActiveHookMask & (ulong)HotHookMask.AlliedCover) != 0 &&
++            HotCombatEngine.GetPowerAmountById(in state, rules, 0, HotPowerId.InterceptPower) > 0;
++        ulong coveredBy = CoverSources(in state, rules);
 +        state.ActiveHookMask = 0;
 +        for (int i = 0; i < HotLimits.MaxRngStreams; i++)
 +            if (i != PlayerRng)
@@ -84764,7 +84994,24 @@ index 0000000..7b950b8
 +            ExplicitPotionsUsed: previousSeat?.ExplicitPotionsUsed ?? 0,
 +            OptionalPotionCost: previousSeat?.OptionalPotionCost ?? 0,
 +            OptionalPotionsUsed: previousSeat?.OptionalPotionsUsed ?? 0,
-+            WorkspaceRow: workspaceRow, HasTank: hasTank);
++            WorkspaceRow: workspaceRow, HasTank: hasTank, HasIntercept: hasIntercept, CoveredBy: coveredBy);
++    }
++
++    internal bool HasAlliedCover => Array.Exists(seats, static seat => seat.HasIntercept || seat.CoveredBy != 0);
++
++    private static ulong CoverSources(in CombatHotState state, HotRules rules)
++    {
++        if ((state.ActiveHookMask & (ulong)HotHookMask.AlliedCover) == 0)
++            return 0;
++        ushort id = rules.GetPowerDefId(HotPowerId.CoveredPower);
++        ulong mask = 0;
++        for (int i = 0; i < state.PowerCount; i++)
++        {
++            ref readonly var power = ref state.Powers[i];
++            if (power.OwnerSlot == 0 && power.PowerDefId == id && HotPowerLink.IsRemote(power.ApplierSlot))
++                mask |= CoopBots.Kernel.TeamCoverState.SeatBit(power.ApplierSlot & ~HotPowerLink.RemoteBit);
++        }
++        return mask;
 +    }
 +
 +    private static HotColdSidecar? WithMonsterLogs(HotColdSidecar? cold, HotMonsterStateLogOverflow[]? logs)
@@ -84877,7 +85124,7 @@ index 0000000..864d5af
 +    private static int Align8(int value) => (value + 7) & ~7;
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/Runtime/ContinuationStamp.cs b/src/CoopBots.Kernel/Vendor/Runtime/ContinuationStamp.cs
-index c25ffd1..c4fa54d 100644
+index c25ffd1..2f62a8d 100644
 --- a/src/CoopBots.Kernel/Vendor/Runtime/ContinuationStamp.cs
 +++ b/src/CoopBots.Kernel/Vendor/Runtime/ContinuationStamp.cs
 @@ -118,17 +118,34 @@ internal sealed record ContinuationStamp(string StateText)
@@ -85006,6 +85253,21 @@ index c25ffd1..c4fa54d 100644
      }
  
      private static void AppendCard(
+@@ -449,6 +492,14 @@ internal sealed record ContinuationStamp(string StateText)
+                     text.Append(':').Append(stringVar.StringValue);
+                 text.Append(',');
+             }
++            if (power is InterceptPower interceptor)
++            {
++                ulong covered = simulator == null
++                    ? CoopBots.Kernel.TeamCoverState.Capture(interceptor, interceptor.Owner.CombatState?.Players
++                        ?? throw new InvalidOperationException("Intercept has no live combat state."))
++                    : ((SimulatedCombatState)simulator.State.CombatState).GetInterceptState(interceptor, writable: false).Seats;
++                text.Append("CoveredSeats=").Append(covered).Append(',');
++            }
+             if (power is SurroundedPower surrounded)
+                 text.Append("Facing=").Append(simulator == null ? surrounded.Facing
+                     : PowerPredictionStateSupport.SurroundedFacing(simulator, surrounded)).Append(',');
 diff --git a/src/CoopBots.Kernel/Vendor/Search/CardChoiceSupport.cs b/src/CoopBots.Kernel/Vendor/Search/CardChoiceSupport.cs
 index cf5995c..1788552 100644
 --- a/src/CoopBots.Kernel/Vendor/Search/CardChoiceSupport.cs
@@ -86010,7 +86272,7 @@ index b7ee698..00bc0dc 100644
                      break;
                  case ThieveryPower thievery:
 diff --git a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
-index 2b93efa..ae29e78 100644
+index 2b93efa..0a51b28 100644
 --- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
 +++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
 @@ -51,6 +51,7 @@ internal sealed partial class SimulatedCombatState
@@ -86134,15 +86396,29 @@ index 2b93efa..ae29e78 100644
              (_addedPowerInstances ??= []).Add(simulated);
              InvalidateHookListeners();
          }
-@@ -715,6 +754,7 @@ internal sealed partial class SimulatedCombatState
+@@ -715,6 +754,21 @@ internal sealed partial class SimulatedCombatState
              foreach (var ally in Players.Where(p => p.Creature != target && p.Creature.Side == target.Side
                  && CanReceivePredictedPowers(p.Creature)))
                  AddPowerInstance<GuardedPower>(ally.Creature, simulated._amount, target);
++        if (previousAmount == 0 && simulated._amount > 0 && simulated is InterceptPower newInterceptor)
++        {
++            newInterceptor._applier = applier;
++            GetInterceptState(newInterceptor, writable: true).Clear();
++        }
++        if (previousAmount == 0 && simulated._amount > 0 && simulated is CoveredPower && applier?.Player is { } protectingPlayer)
++        {
++            ((StringVar)simulated.DynamicVars["Applier"]).StringValue = _playerNames[protectingPlayer];
++            if (GetPower<InterceptPower>(applier) is not { Amount: > 0 })
++                ApplyPowerFromSource(typeof(InterceptPower), applier, 1, target, cardSource: null);
++            var interceptor = GetPower<InterceptPower>(applier)
++                ?? throw new InvalidOperationException("Covered has no corresponding Intercept.");
++            GetInterceptState(interceptor, writable: true).Add(CoopBots.Kernel.TeamCoverState.FindSeat(target, Players));
++        }
 +        CleanupRemovedTeamPower(simulated, previousAmount);
          if (previousAmount == 0 && simulated._amount != 0 && simulated is PhantomBladesPower phantom)
              PhantomBladesPowerMirrors.AfterApplied(phantom, _predictionState
                  ?? throw new InvalidOperationException("Phantom blades requires attached branch card state."));
-@@ -755,7 +795,7 @@ internal sealed partial class SimulatedCombatState
+@@ -755,7 +809,7 @@ internal sealed partial class SimulatedCombatState
          bool alreadyPresent = EffectivePowers().Any(power =>
              power.GetType() == powerType && ReferenceEquals(power.Owner, target) && power.Amount > 0);
          ApplyPower(powerType, target, amount, applier);
@@ -86151,7 +86427,7 @@ index 2b93efa..ae29e78 100644
              (_skipNextDurationTick ??= []).Add((target, powerType));
      }
  
-@@ -824,10 +864,14 @@ internal sealed partial class SimulatedCombatState
+@@ -824,10 +878,14 @@ internal sealed partial class SimulatedCombatState
      {
          bool alreadyPresent = GetAmount<T>(target) > 0;
          Apply<T>(target, amount, applier);
@@ -86167,7 +86443,7 @@ index 2b93efa..ae29e78 100644
      public void TickDuration<T>(Creature target) where T : PowerModel
      {
          if (_skipNextDurationTick?.Remove((target, typeof(T))) == true)
-@@ -858,6 +902,7 @@ internal sealed partial class SimulatedCombatState
+@@ -858,6 +916,7 @@ internal sealed partial class SimulatedCombatState
          simulated._amount = Math.Clamp(amount, -999_999_999, 999_999_999);
          UpdatePowerListenerOrder(simulated, previousAmount, simulated._amount);
          InvalidateHookListenersForAmountTransition(previousAmount, simulated._amount);
@@ -86175,28 +86451,54 @@ index 2b93efa..ae29e78 100644
      }
  
      public void SetPowerAmount(PowerModel power, int amount)
-@@ -867,6 +912,20 @@ internal sealed partial class SimulatedCombatState
+@@ -867,6 +926,46 @@ internal sealed partial class SimulatedCombatState
          mutable._amount = Math.Clamp(amount, -999_999_999, 999_999_999);
          UpdatePowerListenerOrder(mutable, previousAmount, mutable._amount);
          InvalidateHookListenersForAmountTransition(previousAmount, mutable._amount);
 +        CleanupRemovedTeamPower(mutable, previousAmount);
 +    }
 +
++    internal CoopBots.Kernel.TeamCoverState GetInterceptState(InterceptPower power, bool writable)
++    {
++        var store = _stateStore ?? throw new InvalidOperationException("Intercept requires attached prediction state.");
++        return writable ? store.Get(power, static () => new CoopBots.Kernel.TeamCoverState(0))
++            : store.Peek(power, static () => new CoopBots.Kernel.TeamCoverState(0));
++    }
++
 +    private void CleanupRemovedTeamPower(PowerModel power, int previousAmount)
 +    {
 +#if !COOPSOLVER_GAME_STABLE
-+        if (previousAmount > 0 && power.Amount == 0 && power is TankPower)
++        if (previousAmount <= 0 || power.Amount != 0)
++            return;
++        var owner = power.Owner;
++        switch (power)
 +        {
-+            var owner = power.Owner;
-+            foreach (var guarded in EffectivePowers().OfType<GuardedPower>())
-+                if (guarded.Applier == owner)
-+                    SetPowerAmount(guarded, 0);
++            case TankPower:
++                foreach (var guarded in EffectivePowers().OfType<GuardedPower>())
++                    if (guarded.Applier == owner)
++                        SetPowerAmount(guarded, 0);
++                break;
++            case InterceptPower:
++                foreach (var covered in EffectivePowers().OfType<CoveredPower>())
++                    if (covered.Applier == owner)
++                        SetPowerAmount(covered, 0);
++                break;
++            case CoveredPower when power.Applier is { } caster &&
++                GetPower<InterceptPower>(caster) is { Amount: > 0 } interceptor:
++                if (!EffectivePowers().OfType<CoveredPower>().Any(p => p.Owner == owner && p.Applier == caster))
++                {
++                    var state = GetInterceptState(interceptor, writable: true);
++                    state.Remove(CoopBots.Kernel.TeamCoverState.FindSeat(owner, Players));
++                    if (state.Seats == 0)
++                        SetPowerAmount(interceptor, 0);
++                }
++                break;
 +        }
 +#endif
      }
  
      public void SetPowerDynamicVar(
-@@ -936,6 +995,7 @@ internal sealed partial class SimulatedCombatState
+@@ -936,6 +1035,7 @@ internal sealed partial class SimulatedCombatState
          if (incoming.InstanceType == MegaCrit.Sts2.Core.Entities.Powers.PowerInstanceType.Instanced)
          {
              simulated = incoming;
@@ -86204,7 +86506,7 @@ index 2b93efa..ae29e78 100644
              (_addedPowerInstances ??= []).Add(simulated);
              InvalidateHookListeners();
          }
-@@ -1025,7 +1085,10 @@ internal sealed partial class SimulatedCombatState
+@@ -1025,7 +1125,10 @@ internal sealed partial class SimulatedCombatState
          simulated._target = existingPower != null ? existingPower.Target : prototype.Target;
          simulated._amount = existingPower?.Amount ?? 0;
          if (existingPower == null)
@@ -86215,7 +86517,7 @@ index 2b93efa..ae29e78 100644
          (_powers ??= [])[key] = simulated;
          InvalidateHookListeners();
          return simulated;
-@@ -1517,22 +1580,31 @@ internal sealed partial class SimulatedCombatState
+@@ -1517,22 +1620,31 @@ internal sealed partial class SimulatedCombatState
              int hex = GetAmount<HexPower>(player.Creature);
              int tangled = GetAmount<TangledPower>(player.Creature);
              int ringing = GetAmount<RingingPower>(player.Creature);
@@ -86261,7 +86563,7 @@ index 2b93efa..ae29e78 100644
                  }
              }
          }
-@@ -1888,7 +1960,7 @@ internal sealed partial class SimulatedCombatState
+@@ -1888,7 +2000,7 @@ internal sealed partial class SimulatedCombatState
                  capacity += predictionState.GetPlayerCombatState(players[index]).OrbQueue.Orbs.Count;
              for (int index = 0; index < cards.Count; index++)
              {
@@ -86270,7 +86572,7 @@ index 2b93efa..ae29e78 100644
                  if (preview.HasBeenRemovedFromState)
                      continue;
                  capacity++;
-@@ -1910,10 +1982,9 @@ internal sealed partial class SimulatedCombatState
+@@ -1910,10 +2022,9 @@ internal sealed partial class SimulatedCombatState
                      ? new(_registeredCombatCards.Count) : null;
              for (int cardIndex = 0; cardIndex < _registeredCombatCards.Count; cardIndex++)
              {
@@ -86283,7 +86585,7 @@ index 2b93efa..ae29e78 100644
                  listeners.Add(preview);
                  if (preview.Affliction != null)
                      listeners.Add(preview.Affliction);
-@@ -2047,13 +2118,16 @@ internal sealed partial class SimulatedCombatState
+@@ -2047,13 +2158,16 @@ internal sealed partial class SimulatedCombatState
          if (!NGame.IsMainThread())
              throw new InvalidOperationException("Combat prediction root can only be materialized on the main thread.");
          simulator.State.MaterializeRoot();
@@ -86302,7 +86604,7 @@ index 2b93efa..ae29e78 100644
              if (_modHookSubscribers.HasBaseLibCardModifiers)
                  card.EnableAttachedModelForkIsolation();
              ObserveCardMutations(card);
-@@ -2197,8 +2271,8 @@ internal sealed partial class SimulatedCombatState
+@@ -2197,8 +2311,8 @@ internal sealed partial class SimulatedCombatState
  
      public void RegisterGeneratedCombatCard(PredictedCard card)
      {
@@ -86313,7 +86615,7 @@ index 2b93efa..ae29e78 100644
          if (_modHookSubscribers.HasBaseLibCardModifiers)
              card.EnableAttachedModelForkIsolation();
          ObserveCardMutations(card);
-@@ -2320,6 +2394,7 @@ internal sealed partial class SimulatedCombatState
+@@ -2320,6 +2434,7 @@ internal sealed partial class SimulatedCombatState
          fingerprint.Add('g');
          fingerprint.Add(_longTermResourceValue);
          _growthRewards.AppendFingerprint(ref fingerprint);
@@ -86321,7 +86623,7 @@ index 2b93efa..ae29e78 100644
          fingerprint.Add(_brightestFlameMaxHpSpent);
          fingerprint.Add('A');
          fingerprint.Add(_angerCopiesGenerated);
-@@ -2356,6 +2431,8 @@ internal sealed partial class SimulatedCombatState
+@@ -2356,6 +2471,8 @@ internal sealed partial class SimulatedCombatState
          item.Add(power.Owner.CombatId ?? uint.MaxValue);
          item.Add(power.Applier?.CombatId ?? uint.MaxValue);
          item.Add(power.Target?.CombatId ?? uint.MaxValue);
@@ -86330,7 +86632,16 @@ index 2b93efa..ae29e78 100644
          item.Add(power.Id.Entry);
          item.Add(power.Amount);
          item.Add(PowerLifecycleSupport.SemanticallyRelevantAmountOnTurnStart(power));
-@@ -2768,7 +2845,7 @@ internal sealed partial class SimulatedCombatState
+@@ -2364,6 +2481,8 @@ internal sealed partial class SimulatedCombatState
+             item.Add(ritual._wasJustAppliedByEnemy);
+         if (power is SurroundedPower surrounded)
+             item.Add((int)PowerPredictionStateSupport.SurroundedFacing(simulator, surrounded));
++        if (power is InterceptPower interceptor)
++            item.Add(((SimulatedCombatState)simulator.State.CombatState).GetInterceptState(interceptor, writable: false).Seats);
+         ulong dynamicFirst = 0;
+         ulong dynamicSecond = 0;
+         int dynamicCount = 0;
+@@ -2768,7 +2887,7 @@ internal sealed partial class SimulatedCombatState
      public void RemoveCard(CardModel card) => throw new NotSupportedException();
      public bool ContainsCard(CardModel card)
          => _rootFloatingCards.Contains(card)
@@ -86339,7 +86650,7 @@ index 2b93efa..ae29e78 100644
      public void AddPlayer(Player player) => throw new NotSupportedException();
      public Creature CreateCreature(MonsterModel monster, CombatSide side, string? slot)
      {
-@@ -2948,6 +3025,10 @@ internal sealed partial class SimulatedCombatState
+@@ -2948,6 +3067,10 @@ internal sealed partial class SimulatedCombatState
              .ToArray();
          for (int index = 0; index < ordered.Length; index++)
              _enemies[index] = ordered[index];
