@@ -49,7 +49,7 @@ internal sealed partial class Advisor
 
     private HudExecuted? MatchSharedStep(Played input)
     {
-        if(sharedPresentation is not {Plan:not null,Live:true} shown || hudRoom?.RoundNumber!=shown.Round ||
+        if(sharedPresentation is not {Plan:not null,Live:true} shown || hudRoom==null || RouteTurnClock.Current(hudRoom)!=shown.Round ||
             VerifiedSharedGraph(shown,shown.Round) is not {} graph)return null;
         var progress=sharedProgress??shown.Executed;
         bool Used(int step)=>progress?.Includes(shown.Round,step)==true;
@@ -62,8 +62,8 @@ internal sealed partial class Advisor
             graph.Dependencies.Any(edge=>edge.After==next.Step && !Used(edge.Before)))return null;
         bool matches=move.Kind switch
         {
-            HudMoveKind.Card when input.Kind=="card" && input.Physical!=null && input.Copy!=null && move.Card is {} expected=>
-                SharedCardMatches(input.Physical,input.Copy.Key,expected),
+            HudMoveKind.Card when input.Kind=="card" && input.Copy is {} copy && next.CardStateDigest is {} expected=>
+                HudGraphAction.DigestCardState(copy.Key)==expected,
             HudMoveKind.Potion when input.Kind=="potion" && move.Potion is {} bottle=>
                 bottle.Key==input.Id+".title" && (move.PotionSlot==null || move.PotionSlot==input.Slot+1),
             _=>false
@@ -76,14 +76,6 @@ internal sealed partial class Advisor
         if(target!=input.Target)return null;
         int[] prior=progress?.Round==shown.Round?progress.Steps:System.Array.Empty<int>();
         return new(shown.Round,prior.Append(next.Step).ToArray());
-    }
-
-    private static bool SharedCardMatches(MegaCrit.Sts2.Core.Models.CardModel card,string key,HudCardLabel expected)
-    {
-        var actual=CardPresentation.Capture(card,key);
-        return actual.Id==expected.Id && actual.Upgrade==expected.Upgrade && actual.Replay==expected.Replay &&
-            actual.Fee==expected.Fee && (actual.Modifiers??Array.Empty<HudCardModifier>())
-                .SequenceEqual(expected.Modifiers??Array.Empty<HudCardModifier>());
     }
 
     internal static HudExecuted? SharedReadyProgress(HudGraph graph,HudExecuted? progress,int seat,bool undo)
@@ -110,19 +102,18 @@ internal sealed partial class Advisor
             sharedPresentation=null;sharedProgress=null;startingSharedProgress=null;
             return frame;
         }
-        if(frame.Plan!=null && VerifiedSharedGraph(frame,round)!=null)
-        {
-            if(frame.LiveHold==LiveRouteHold.None && !frame.LiveSettling)
-            {sharedPresentation=frame;sharedProgress=null;}
-            return frame;
-        }
+        var old=sharedPresentation;
         var progress=startingSharedProgress??sharedProgress;
-        if(sharedPresentation is not {Plan:{} plan} old || VerifiedSharedGraph(old,round) is not {} graph)return frame;
+        if(frame.Plan!=null && VerifiedSharedGraph(frame,round)!=null &&
+            frame.LiveHold==LiveRouteHold.None && !frame.LiveSettling)
+        {
+            sharedPresentation=frame;sharedProgress=null;
+        }
+        if(old is not {Plan:{} plan} || VerifiedSharedGraph(old,round) is not {} graph)return frame;
         // Same-board status updates do not invalidate a previously received graph.
-        bool sameBoard=old.Round==round && old.LiveBoard!=null && old.LiveBoard==board;
-        if(sameBoard && !frame.NeedsRouteGraph(round))return frame;
+        bool sameBoard=old.LiveBoard!=null && old.LiveBoard==board;
         if(!sameBoard && (progress?.Round!=round || startingSharedProgress==null && now-sharedCarryAt>=6000))return frame;
-        return frame.CarryRoute(plan,graph,progress??old.Executed,board,RequestedGraphRounds(),
+        return frame.CarryPendingRounds(plan,graph,progress??old.Executed,board,RequestedGraphRounds(),
             old.Graphs?.Select(report=>report.Graph).OfType<HudGraph>()??Enumerable.Empty<HudGraph>());
     }
     private string? guestPauseReason;
@@ -172,6 +163,26 @@ internal sealed partial class Advisor
         };
         return source.ToHtml(false);
     }
+    private InteractiveSearch.Line? lastPreviewLine;
+    private HudPlan? lastPreviewPlan;
+
+    private HudPlan? VerifiedPreviewPlan()
+    {
+        var output=SearchPresentation;
+        if(root==null || board==null || output?.Generation!=generation || output.Preview is not {VerifiedPrefix:true} preview)
+        {
+            lastPreviewLine=null;
+            lastPreviewPlan=null;
+            return null;
+        }
+        if(!ReferenceEquals(lastPreviewLine,preview))
+        {
+            lastPreviewLine=preview;
+            lastPreviewPlan=MakeHud(preview,FormatSteps(board,preview.Steps,rootRound,root,targetNames),"");
+        }
+        return lastPreviewPlan;
+    }
+
     private HudPlan MakeHud(InteractiveSearch.Line line,string route,string summary,CoopBots.Kernel.KernelSession? choiceOrigin=null)
     {
         int firstRound=choiceOrigin?.TurnNumber??rootRound;
@@ -204,6 +215,7 @@ internal sealed partial class Advisor
         var formations=line.Formations;
         var positions=(owner??this).observedEnemyPositions;
         int formationIndex=0;
+        int routeTurn=choiceOrigin?.TurnNumber??rootRound;
         var moves=line.Steps.Select((action,step)=>
         {
             var potion=action.Potion;
@@ -225,7 +237,7 @@ internal sealed partial class Advisor
                 HudName.From(potion?.Title),slot,caption,
                 Picks((action.Choices??Array.Empty<KernelChoice>()).Concat(
                     transition?.Choices.Where(IsEndChoice)??Enumerable.Empty<KernelChoice>())),
-                transition!=null && transition.ToRound!=transition.FromRound?transition.ToRound:null,
+                transition is {StartsPlayerPhase:true}?++routeTurn:null,
                 Picks(transition?.Choices.Where(choice=>!IsEndChoice(choice))));
         }).ToArray();
         var outcome=line.Ending is {Verified:true} record?(record.Victory?HudOutcome.Win:HudOutcome.Loss):HudOutcome.Unknown;
@@ -313,7 +325,7 @@ internal sealed partial class Advisor
     private static bool IsCurrentLivePosition(Advisor side,CombatState room)=>
         ReferenceEquals(side.board,room) && side.root!=null &&
         (side.sharedOpening || side.capturedWitness!=null) &&
-        !side.waitingForStable && side.completedInputs.Count==0 && side.rootRound==room.RoundNumber &&
+        !side.waitingForStable && side.completedInputs.Count==0 && side.rootRound==RouteTurnClock.Current(room) &&
         side.CurrentInputRevision && NativeInputSettled(room);
 
     private static string ShareBoard(CombatState room)
@@ -378,13 +390,12 @@ internal sealed partial class Advisor
         if(side.Follow && party.Length!=0)
             party=party.Select((seat,i)=>seat with {ToEnd=seat.ToEnd+PastLoss(seat.Id),
                 Potions=seat.Potions+(exchange?.UsedPotions(seat.Id)??0)+DeathSaves.AutomaticBottles(side.livePosition?.PastRevives,seat.Id)}).ToArray();
-        bool sameTurn=ReferenceEquals(side.board,room) && side.rootRound==room.RoundNumber && !side.routeDiverged;
+        bool sameTurn=ReferenceEquals(side.board,room) && side.rootRound==RouteTurnClock.Current(room) && !side.routeDiverged;
         long work=current || side.Follow && sameTurn?Math.Max(side.meter.Actions,side.pendingReadyWork):0;
         if(current && !side.Follow)work+=exchange?.ConnectedWork??0;
-        var snapshot=side.engine?.Latest;
-        bool sameRoot=current && ReferenceEquals(side.boundRoot,side.root) &&
-            (!side.Follow || !side.waitingForStable && side.completedInputs.Count==0) &&
-            snapshot!=null && snapshot.Generation==side.generation;
+        var snapshot=side.SearchPresentation;
+        bool sameRoot=current && snapshot!=null &&
+            (!side.Follow || !side.waitingForStable && side.completedInputs.Count==0);
         bool exhausted=sameRoot && snapshot!.Exhausted;
         bool waiting=searchEnabled && !exhausted && side.running && Memory.Waiting();
         bool sameResult=sameRoot && best is {Ending:{Verified:true} displayed} &&
@@ -392,11 +403,11 @@ internal sealed partial class Advisor
             AnytimeSearch.Compare(displayed,evaluated)==0;
         bool supportedLoss=sameResult && plan is {Risks.Length:0};
         return new(work,pv,current && side.CurrentWorkerError==null && !exhausted && !waiting?side.meter.Rate(now,side.running):0,
-            room.RoundNumber,plan?.End,party,
+            RouteTurnClock.Current(room),plan?.End,party,
             best?.Ending is {} end?(end.Victory?"胜":"败"):side.pendingCheckVisible?"核对中":"",
             plan==null?null:System.Text.RegularExpressions.Regex.Match(plan.Result,@"发现时(?:搜索|模拟|计算) ([0-9.]+[kMB]?) 次").Groups[1].Value,
             side.Follow && side.CurrentWorkerError==null && !sharedOpening && searchEnabled && SearchCapacity.OpeningPercent<100 &&
-            (!current || side.engine?.Latest?.Generation!=side.generation),Exhausted:exhausted,
+            (!current || snapshot==null),Exhausted:exhausted,
             MinimumLossProven:supportedLoss && snapshot!.MinimumLossProven,ZeroLossProven:HasZeroLossWin(ending,plan),
             ProofPercent:sameResult?snapshot!.ProofPercent:null,MemoryWaiting:waiting,ProofDone:sameResult?snapshot!.ProofDone:0,
             ProofTotal:sameResult?snapshot!.ProofTotal:0,ProofBlocked:sameResult && snapshot!.ProofBlocked,
@@ -436,7 +447,7 @@ internal sealed partial class Advisor
         // An older shared frame must not overwrite the locally resolved flag.
         var players=room.Players.Where(CombatManager.Instance.IsPlayerReadyToEndTurn)
             .Select(player=>player.NetId).OrderBy(id=>id).ToArray();
-        return frame with {ReadyRound=room.RoundNumber,ReadyEnds=players.Length>0?players:null};
+        return frame with {ReadyRound=RouteTurnClock.Current(room),ReadyEnds=players.Length>0?players:null};
     }
 
     private bool TickHud()
@@ -478,6 +489,7 @@ internal sealed partial class Advisor
             if(FollowingHost)share?.ChooseGraphs(RequestedGraphRounds());
         }
         if(room==null || net==null){window?.Panel.Hide();return false;}
+        int routeTurn=RouteTurnClock.Current(room);
         bool guestClient=net.Type==NetGameType.Client;
         bool localSolver=!FollowingHost;
         if(localSolver)CollectMemorySamples(room);
@@ -489,7 +501,7 @@ internal sealed partial class Advisor
         uint nativeAction=RunManager.Instance.ActionQueueSet.NextActionId;
         bool nativeSettled=NativeInputSettled(room);
         bool nativeChanged=nativeRevision!=hudInputRevision || nativeAction!=hudActionId ||
-            nativeSettled!=hudNativeSettled || room.RoundNumber!=hudFrame?.Round;
+            nativeSettled!=hudNativeSettled || routeTurn!=hudFrame?.Round;
         if(hudFrame==null || now>=nextHud || graphRevision!=sentGraphRevision || nativeChanged && !hudFrame.Hidden)
         {
             if(graphRevision!=sentGraphRevision || nativeChanged)share?.RefreshGraph();
@@ -522,7 +534,7 @@ internal sealed partial class Advisor
                 string state=a.waitingForStable?"等待实战结算":a.running?"搜索中":a.savedResult!=null?"已保留路线":"等待搜索";
                 if(a.Follow && a.liveMessage.Length!=0)state+=" · "+a.liveMessage;
                 var selected=showLive?realtime:opening;
-                hudFrame=new(selected.Visits,selected.Pv,room.RoundNumber,state,"",showLive,
+                hudFrame=new(selected.Visits,selected.Pv,routeTurn,state,"",showLive,
                     UseWorker?searchEnabled:a.running,showLive?livePlan:openingPlan,Rate:selected.Rate,ViewPercent:ViewPercent);
                 bool openingActive=sharedOpening || SearchCapacity.OpeningPercent>0;
                 bool liveActive=!sharedOpening && SearchCapacity.OpeningPercent<100;
@@ -568,7 +580,7 @@ internal sealed partial class Advisor
                             ??Array.Empty<HudSeat>();
                         liveRow=liveRow with {Visits=pending.MenuMeter.Actions,
                             Rate=pending.MenuMeter.Rate(now,searchEnabled && pending.Probe!=null && !Memory.Waiting()),
-                            Party=party,Pv=null,Round=room.RoundNumber,End=display?.End,Outcome=display?.Outcome??"",
+                            Party=party,Pv=null,Round=routeTurn,End=display?.End,Outcome=display?.Outcome??"",
                             Discovered=display!=null && pending.Rendered is {} line?Compact(line.FoundAt):null,
                             MemoryWaiting=searchEnabled && Memory.Waiting(),Checking=false,Exhausted=false,MinimumLossProven=false,ZeroLossProven=false,
                             ProofPercent=null,ProofDone=0,ProofTotal=0,ProofBlocked=false,ProofCoverage=null};
@@ -610,7 +622,7 @@ internal sealed partial class Advisor
                             ?dependencyGraphs.Failure(selectedPlan,round):null;
                         graphs[slot]=new(round,graph,updating,failure?.Reason,failure?.OriginalOrderVerified==true,
                             Computing:settled && waiting);
-                        if(live && liveGraphSettled && pending==null && round==room.RoundNumber &&
+                        if(live && liveGraphSettled && pending==null && round==routeTurn &&
                             graph!=null && frame.Plan is {} publishedPlan)
                             liveSide.RememberDisplayedRound(publishedPlan,graph);
                         if(failure is {OriginalOrderVerified:false})
@@ -622,12 +634,12 @@ internal sealed partial class Advisor
                         Executed=live?PresentedSteps(frame.Plan):null,
                         LiveSettling=!diverged && (!liveGraphSettled || frame.LiveHold==LiveRouteHold.Settling)};
                     if(frame.CanCarryRoute && (startingRoute??presentedRoute) is {} progress &&
-                        progress.Progress.Round==room.RoundNumber)
+                        progress.Progress.Round==routeTurn)
                     {
                         if(room.Players.Count==1 && frame.Plan==null)
                             frame=frame.CarryRoute(progress.Plan,progress.Progress);
-                        else if(progress.Proof is {} carried && rounds.Length>0 && rounds.All(frame.NeedsRouteGraph))
-                            frame=frame.CarryRoute(progress.Plan,carried.View,progress.Progress,shareBoard,rounds,
+                        else if(progress.Proof is {} carried)
+                            frame=frame.CarryPendingRounds(progress.Plan,carried.View,progress.Progress,shareBoard,rounds,
                                 dependencyGraphs.Snapshot(progress.Plan));
                     }
                     return WithReadyEnds(frame);
@@ -635,7 +647,7 @@ internal sealed partial class Advisor
                 hudFrame=ForViewer(net.NetId,showLive,openingPotion,livePotion,true,RequestedGraphRounds(),WantsHistory);
                 // Verify the live turn for recognizing equivalent input even in list mode.
                 if(net.Type is NetGameType.Host or NetGameType.Client)
-                    dependencyGraphs.Request(LiveGraphWorker,showLive?hudFrame.Plan:livePlan,room.RoundNumber,out _,
+                    dependencyGraphs.Request(LiveGraphWorker,showLive?hudFrame.Plan:livePlan,routeTurn,out _,
                         settled:liveGraphSettled,interactive:false);
                 if(net is NetHostGameService server)share?.Host(server,hudFrame,now,(viewer,h)=>
                     ForViewer(viewer,showLive,new(){Manual=openingPotion.Manual},new(){Manual=livePotion.Manual},
@@ -646,9 +658,9 @@ internal sealed partial class Advisor
             }
             else
             {
-                hudFrame=share?.Remote??new(0,null,room.RoundNumber,"等待房主共享","",true,false,null);
+                hudFrame=share?.Remote??new(0,null,routeTurn,"等待房主共享","",true,false,null);
                 string localBoard=ShareBoard(room);
-                hudFrame=KeepSharedGraph(hudFrame.ForLocalBoard(room.RoundNumber,localBoard),room.RoundNumber,localBoard,now);
+                hudFrame=KeepSharedGraph(hudFrame.ForLocalBoard(routeTurn,localBoard),routeTurn,localBoard,now);
                 if(hudFrame.CanCarryRoute && hudFrame.LiveHold==LiveRouteHold.Settling && hudFrame.PotionMenu==null)
                     hudFrame=hudFrame with {PotionMenu=ChoiceMenu(room)};
                 hudFrame=WithReadyEnds(AddWarnings(hudFrame,captureWarnings,tickError));
@@ -681,7 +693,7 @@ internal sealed partial class Advisor
             if(window is {IsShown:true,Panel:{} detached})
             {
                 detached.SetPlayback(solo,playback!=null,available);
-                detached.Update(hudFrame,net.NetId,localSolver,canSolve || root!=null && SearchCapacity.OpeningPercent>0,room.RoundNumber,
+                detached.Update(hudFrame,net.NetId,localSolver,canSolve || root!=null && SearchCapacity.OpeningPercent>0,routeTurn,
                     guestClient,net.Type==NetGameType.Host?broadcastRoutes:null,targetNames,(nativeAction,nativeRevision));
             }
             if(NCapstoneContainer.Instance?.CurrentCapstoneScreen is NCapstoneSubmenuStack)
@@ -691,7 +703,7 @@ internal sealed partial class Advisor
                 hud??=CreateHud(null);
                 hud.SetPlayback(solo,playback!=null,available);
                 hud.Update(hudFrame,net.NetId,localSolver,canSolve || root!=null && SearchCapacity.OpeningPercent>0,
-                    room.RoundNumber,guestClient,net.Type==NetGameType.Host?broadcastRoutes:null,targetNames,(nativeAction,nativeRevision));
+                    routeTurn,guestClient,net.Type==NetGameType.Host?broadcastRoutes:null,targetNames,(nativeAction,nativeRevision));
             }
         }
         else if(hud?.Visible==true)hud.Hide();

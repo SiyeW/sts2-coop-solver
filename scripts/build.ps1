@@ -100,6 +100,7 @@ foreach ($name in @('LICENSE', 'THIRD_PARTY_NOTICES.md', 'licenses')) {
     Copy-Item -LiteralPath (Join-Path $notices $name) -Destination $out -Recurse -Force
 }
 Copy-Item -LiteralPath "$project/vendor/notices/combat-solver-fool" -Destination "$out/licenses" -Recurse -Force
+Copy-Item -LiteralPath "$project/vendor/notices/combat-solver-1.0.6" -Destination "$out/licenses" -Recurse -Force
 Copy-Item -LiteralPath "$project/third-party/RitsuLib/LICENSE" -Destination "$out/licenses/RitsuLib-0.6.16-MIT.txt" -Force
 Copy-Item -LiteralPath "$project/THIRD_PARTY_NOTICES.md" -Destination "$out/CoopSolver-THIRD-PARTY-NOTICES.md" -Force
 $shared = Join-Path $out 'embedded'

@@ -66,7 +66,7 @@ internal sealed partial class AnytimeSearch
         foreach(var frame in headStack)s.Board(frame.State);
         foreach(var state in roundPositions)s.Board(state);
         lock(helperBoards)foreach(var state in helperBoards)s.Board(state);
-        s.Rounds(BestRoundHp);
+        s.Rounds(BestRoundHp);s.RoundReplay(BestRoundReplay);verificationRounds?.Measure(s);
         foreach(var state in BestTrail)s.State(state);
         foreach(var state in verifyingStates)s.State(state);
         foreach(var row in PotionRoutes.Rows)s.Line(row.Value);

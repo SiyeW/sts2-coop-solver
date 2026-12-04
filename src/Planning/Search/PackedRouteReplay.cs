@@ -1,0 +1,292 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using CoopBots.Kernel;
+using CoopBots.Kernel.Vendor;
+using CoopBots.Kernel.Vendor.Engine.Common;
+using Hot = CoopBots.Kernel.ReferenceHot;
+
+namespace CoopSolver;
+
+// Translates materialized packed actions at the existing CoopSolver replay
+// boundary. Rule execution and search remain in their respective built kernels.
+internal static class PackedRouteReplay
+{
+    internal static InteractiveSearch.Line? Convert(KernelSession root, Hot.SolverResult result,out string? failure,
+        Action<int,KernelSession>? observeAction = null, Action<KernelSession>? observeOpening = null,
+        Action<IReadOnlyList<KernelChoice>>? observeOpeningChoices = null)
+    {
+        failure=null;
+        int potionCursor=0, revivalCursor=0;
+        if (result.PartyCombatEndHp?.Length != root.Party.Count ||
+            result.PartyPostCombatHp?.Length != root.Party.Count ||
+            result.PartyCombatEndMaxHp?.Length != root.Party.Count)
+        {
+            failure="The packed result lacks per-seat ending health.";
+            return null;
+        }
+        if (!result.WasReused && result.TurnSetupPlayState != null)
+        {
+            var prepared = root.ForkForReplay();
+            var pending = new Queue<Hot.PlanCardChoice>(result.TurnSetupChoices);
+            IReadOnlyList<KernelChoice> choices;
+            try
+            {
+                using var menus = new ExactMenus(prepared,[],opening:true,guide:Guide(prepared,pending));
+                if (!prepared.ForecastOpeningSetup(out choices) || pending.Count != 0)
+                {
+                    failure = "原生开局选牌未能完成复算。";
+                    return null;
+                }
+            }
+            catch (InvalidOperationException error)
+            {
+                failure = error.GetBaseException().Message;
+                return null;
+            }
+            if (!prepared.HasTerminal && result.BestNode.ReplayStates != null)
+            {
+                if (result.BestNode.PreparedReplayState is not {} checkpoint)
+                {
+                    failure = "Packed route has no post-opening observation.";
+                    return null;
+                }
+                if (checkpoint.FirstDifference(prepared) is {} mismatch)
+                {
+                    failure = "Packed route post-opening state differs: " + mismatch;
+                    return null;
+                }
+            }
+            if (!ResourcesMatch(root,prepared,-1))
+            {
+                failure = "Packed route opening resource events differ.";
+                return null;
+            }
+            root = prepared;
+            observeOpening?.Invoke(root);
+            observeOpeningChoices?.Invoke(choices);
+        }
+
+        var plan = result.BestNode;
+        var stepIndices=Enumerable.Range(0,plan.Actions.Count)
+            .Where(index=>plan.Actions[index].Turn>=result.StartTurnNumber).ToArray();
+        InteractiveSearch.Line? route = null;
+        string? replayFailure = null;
+        foreach (var _ in InteractiveSearch.ReplayRoute(root, stepIndices.Length, ApplyStep, (found, _) => route = found)) { }
+
+        bool trainingTimedOut=result.CombatOutcome==Hot.HotCombatOutcome.EventDefeat;
+        bool partySurvived=result.CombatOutcome is Hot.HotCombatOutcome.Victory or Hot.HotCombatOutcome.EventDefeat;
+        if (route is null || route.Ending is not { Verified:true } ending ||
+            result.CombatOutcome==Hot.HotCombatOutcome.Ongoing ||
+            ending.TrainingTimedOut!=trainingTimedOut ||
+            ending.Victory!=partySurvived ||
+            route.Steps.Length != stepIndices.Length ||
+            // The scoring summary can retain HP from an opponent that already left.
+            route.EnemyHp != (partySurvived ? 0 : result.Snapshot.EnemyHp) ||
+            !ending.PostCombatHp.SequenceEqual(result.PartyCombatEndHp))
+        {
+            failure = replayFailure ?? "CoopSolver route ending differs from the packed search.";
+            return null;
+        }
+
+        if (!(ending.AfterVictoryHp??ending.PostCombatHp).SequenceEqual(result.PartyPostCombatHp))
+        {
+            failure="CoopSolver route post-victory health differs from the packed search.";
+            return null;
+        }
+        if (!ending.CombatEndMaxHp!.SequenceEqual(result.PartyCombatEndMaxHp))
+        {
+            failure="CoopSolver route ending max HP differs from the packed search.";
+            return null;
+        }
+        if (ending.UnrecoveredGold!=(result.Snapshot.UnrecoveredGold??0) ||
+            ending.UnrecoveredCards!=(result.Snapshot.UnrecoveredCards??0) ||
+            ending.TheftCarrierEscaped!=result.TheftCarrierEscaped ||
+            ending.EncounterGoldPercent!=result.EncounterGoldPercent)
+        {
+            failure="CoopSolver route ending loot differs from the packed search.";
+            return null;
+        }
+        if (potionCursor!=result.PotionUses.Count || revivalCursor!=result.Revivals.Count)
+        {
+            failure = "Packed route has extra resource events.";
+            return null;
+        }
+        return route with { PackedResult = result };
+
+        bool ResourcesMatch(KernelSession before,KernelSession after,int step)
+        {
+            var initial=(SimulatedCombatState)before.Simulator.State.CombatState;
+            var current=(SimulatedCombatState)after.Simulator.State.CombatState;
+            var used=current.PotionUses;
+            var expected=result.PotionUses;
+            for (int i=initial.PotionUses.Count;i<used.Count;i++)
+            {
+                if (potionCursor>=expected.Count)
+                    return false;
+                var projected=expected[potionCursor++];
+                var actual=used[i];
+                if (projected.StepIndex!=step || projected.PlayerSeat>=after.Party.Count ||
+                    after.Party[projected.PlayerSeat].NetId!=actual.Seat || projected.Slot!=actual.Slot ||
+                    projected.PotionId!=actual.PotionId || projected.Automatic!=actual.Automatic)
+                    return false;
+            }
+            if (potionCursor<expected.Count && expected[potionCursor].StepIndex==step)
+                return false;
+
+            var startRevival=DeathSaves.Read(before);
+            var revival=DeathSaves.Read(after);
+            var expectedRevivals=result.Revivals;
+            int end=revivalCursor;
+            while (end<expectedRevivals.Count && expectedRevivals[end].StepIndex==step)
+                end++;
+            for (int i=end-1;i>=revivalCursor;i--)
+            {
+                if (revival==null || ReferenceEquals(revival,startRevival))
+                    return false;
+                var projected=expectedRevivals[i];
+                var actual=revival.Event;
+                if (projected.PlayerSeat>=after.Party.Count || after.Party[projected.PlayerSeat].NetId!=actual.Seat ||
+                    projected.SourceId!=actual.Source || projected.Potion!=actual.Potion || projected.Hp!=actual.Hp)
+                    return false;
+                revival=revival.Previous;
+            }
+            revivalCursor=end;
+            return ReferenceEquals(revival,startRevival);
+        }
+
+        bool ApplyStep(KernelSession parent, ref KernelSession child, int index,
+            out KernelTeamSearch.Action? played, out TreeStep? recipe)
+        {
+            int step=stepIndices[index];
+            var action=plan.Actions[step];
+            string model=action.Kind==Hot.PlanActionKind.UsePotion?action.PotionId:action.CardId;
+            played = null;
+            recipe = null;
+            ReplayCoverage.Begin(child);
+            try
+            {
+                var move = Bind(parent, action);
+                var pending = new Queue<Hot.PlanCardChoice>(action.GetActionChoicesInExecutionOrder()
+                    .Concat(action.TurnStartChoices ?? Array.Empty<Hot.PlanCardChoice>()));
+                var guide = Guide(parent,pending);
+
+                if (!ActionFrontier.Apply(child, move, [], out played, out var receipt, null, out var error, guide: guide)
+                    || played is null)
+                    throw new InvalidOperationException(error);
+                if (pending.Count != 0)
+                    throw new InvalidOperationException("Packed route left an unconsumed choice.");
+                observeAction?.Invoke(index,child);
+                if (!ResourcesMatch(parent,child,step))
+                {
+                    replayFailure=$"Packed route step {index + 1}, turn {action.Turn}, {action.Kind}/{model}: resource events.";
+                    return false;
+                }
+                if (plan.ReplayStates?[step]?.FirstDifference(child) is {} mismatch)
+                {
+                    replayFailure = $"Packed route step {index + 1}, turn {action.Turn}, {action.Kind}/{model}: {mismatch}.";
+                    return false;
+                }
+                recipe = new TreeStep(move, guide.Digits(), receipt);
+                return true;
+            }
+            catch (Exception error) when (error is InvalidOperationException or ArgumentException or NotSupportedException)
+            {
+                replayFailure = $"Packed route step {index + 1}, turn {action.Turn}, {action.Kind}/{model}: {error.Message}";
+                return false;
+            }
+            finally
+            {
+                ReplayCoverage.End(played);
+            }
+        }
+    }
+
+    private static NativeMenuPlan Guide(KernelSession ownerRoot,Queue<Hot.PlanCardChoice> pending)
+        => new NativeMenuPlan((_, owner, request, options, _, _) =>
+        {
+            string source = request.MenuSource ?? request.SourceId;
+            if (!pending.TryDequeue(out var choice))
+                throw new InvalidOperationException("Unexpected native selection: " + source);
+            if (choice.PlayerSeat >= 0 && ((uint)choice.PlayerSeat >= (uint)ownerRoot.Party.Count ||
+                    (options.FirstOrDefault()?.Preview.Owner ?? owner)?.NetId != ownerRoot.Party[choice.PlayerSeat].NetId) ||
+                choice.SourceId.Length != 0 && choice.SourceId != request.SourceId && choice.SourceId != request.MenuSource ||
+                choice.Effect.ToString() != request.Effect.ToString() ||
+                choice.SourcePile != request.SourcePile || choice.Timing.ToString() != request.Timing.ToString())
+                throw new InvalidOperationException($"Selection {source}: expected {choice.SourceId}/{choice.Effect}/{choice.SourcePile}/{choice.Timing}, "
+                    + $"observed {request.SourceId}/{request.Effect}/{request.SourcePile}/{request.Timing}.");
+            return Select(options, choice);
+        });
+
+    private static Move Bind(KernelSession board, Hot.PlanAction action)
+    {
+        if (action.Turn != board.TurnNumber)
+            throw new InvalidOperationException("Packed route turn differs from the replay turn.");
+        if ((uint)action.PlayerSeat >= (uint)board.Party.Count)
+            throw new InvalidOperationException("Packed action owner is outside the party.");
+        var player = board.Party[action.PlayerSeat];
+        uint? targetId = action.TargetCombatId;
+        if (action.TargetPlayerSeat >= 0)
+        {
+            if (action.TargetPlayerSeat >= board.Party.Count ||
+                board.Party[action.TargetPlayerSeat].Creature.CombatId is not {} playerTarget ||
+                (targetId.HasValue && targetId.Value != playerTarget))
+                throw new InvalidOperationException("Packed action player target does not match the party.");
+            targetId = playerTarget;
+        }
+
+        // Compact actions omit a target only when it is redundant.
+        bool implicitTarget=!targetId.HasValue && action.TargetIndex<0 && action.TargetPlayerSeat<0;
+        if (action.Kind == Hot.PlanActionKind.UsePotion)
+        {
+            var bottle=CapturedBelt.At(board,player,action.PotionSlot);
+            if (bottle==null || bottle.Id.Entry!=action.PotionId || !board.UsablePotions(player).Contains(bottle) ||
+                !KernelSession.CanModelPotion(bottle) && !KernelSession.SupportsPotionSelection(bottle))
+                throw new InvalidOperationException("Packed potion identity or availability changed.");
+            if(implicitTarget)targetId=OnlyTarget(board.PotionTargets(bottle).Select(target=>target?.CombatId));
+            return new Move(action.PlayerSeat,MoveKind.Potion,action.PotionSlot,action.PotionId,targetId);
+        }
+
+        var all = ActionFrontier.LegalMoves(board, _=>{},includePotions:false).Where(move => move.Seat == action.PlayerSeat);
+        if (action.Kind == Hot.PlanActionKind.EndTurn)
+            return all.Single(move=>move.Kind==MoveKind.End);
+        if (action.Kind != Hot.PlanActionKind.PlayCard)
+            throw new InvalidOperationException("Unsupported packed route action "+action.Kind);
+
+        var hand = board.SimulatedHand(player);
+        int slot = Enumerable.Range(0, hand.Count)
+            .Where(index=>PackedKey(hand[index]) == action.CardStateKey && hand[index].Preview.Id.Entry==action.CardId)
+            .Skip(action.CardStateOccurrence).DefaultIfEmpty(-1).First();
+        if (slot<0)
+            throw new InvalidOperationException("No exact card identity in hand for " + action.CardId);
+        var matchingCard=all.Where(move=>move.Kind==MoveKind.Card && move.Slot==slot);
+        if(implicitTarget)targetId=OnlyTarget(matchingCard.Select(move=>move.Target));
+        return matchingCard.Single(move=>move.Target==targetId);
+    }
+
+    private static uint? OnlyTarget(IEnumerable<uint?> allowed)=>
+        allowed.Distinct().Take(2).ToArray() is [var only]?only:null;
+
+    private static string PackedKey(PredictedCard card)
+        => Hot.HotImportSupport.FormatLiveChoiceCardKey(card.Preview);
+
+    internal static int[] Select(IReadOnlyList<PredictedCard> options, Hot.PlanCardChoice choice)
+    {
+        var result = new int[choice.Cards.Count];
+        var booked = new HashSet<int>();
+        for (int i = 0; i < result.Length; i++)
+        {
+            var token = choice.Cards[i];
+            int slot = Enumerable.Range(0, options.Count).Where(index=>
+                options[index].Preview.Id.Entry==token.CardId &&
+                options[index].Preview.CurrentUpgradeLevel==token.UpgradeLevel &&
+                PackedKey(options[index])==token.StateKey)
+                .Skip(token.OptionOccurrence).DefaultIfEmpty(-1).First();
+            if (slot<0 || !booked.Add(slot))
+                throw new InvalidOperationException("Packed selection cannot be bound for " + token.CardId);
+            result[i]=slot;
+        }
+        return result;
+    }
+}
+

@@ -12,6 +12,8 @@ internal sealed partial class Advisor
     private readonly Dictionary<Creature,Action<int,int>> hpObservers=new();
     private readonly Dictionary<ulong,int> lostHp=new(),healedHp=new(),battleStartMaxHp=new();
     private int PastLoss(ulong seat)=>lostHp.GetValueOrDefault(seat);
+    private (int Lost,int Recovered) ReadObservedHealth(ulong seat)
+        => (PastLoss(seat),healedHp.GetValueOrDefault(seat));
     private void WatchHealth(CombatState? room)
     {
         foreach(var (creature,handler) in hpObservers)creature.CurrentHpChanged-=handler;
@@ -68,7 +70,7 @@ internal sealed partial class Advisor
                 if(publish && owner?.exchange is {} source && livePosition!=null)source.OfferAlternative(livePosition,result.Seed!);
             }
         }
-        if(ReferenceEquals(boundRoot,root) && engine?.Latest is {} snapshot && snapshot.Generation==generation)
+        if(SearchPresentation is {} snapshot)
             Import(snapshot.Options,ref lastOffers,Follow);
         if(!Follow)Import(exchange?.OpeningOptions,ref lastPromotions,false);
     }
@@ -108,8 +110,21 @@ internal sealed partial class Advisor
             bool suffix=current && (!sharedOpening || choice!=null);
             if(row.Outcome=="胜" && rows.FirstOrDefault()?.Cost.EnemyHp!=null)return;
             if(suffix)rows=MenuWithPrefix(rows);
-            var picked=selection.Pick(rows);
-            if(picked==null)return;
+            PotionCost[] DisplayOptions()=>rows.Select(r=>r.Cost with {SeatLoss=r.Value.Result.Hud!.Party
+                .Select(s=>(s.ToEnd??0)+(suffix?PastLoss(s.Id):0)).ToArray()}).ToArray();
+            bool preserveAutomatic=(!current || choice==null) && source.shownLine?.PackedResult!=null;
+            var picked=selection.Pick(rows,keepCurrentAutomatic:preserveAutomatic);
+            if(picked==null)
+            {
+                if(preserveAutomatic)
+                {
+                    // The head and plan already describe the solver's primary.
+                    row=row with {Options=DisplayOptions(),PotionKey=null};
+                    if(saveSelection && (!current || !sharedOpening || live))
+                        source.displayedPotion=null;
+                }
+                return;
+            }
             var entry=picked.Value;var hud=entry.Result.Hud!;
             if(saveSelection && current)playbackCandidate=entry.Result;
             if(saveSelection && (!current || !sharedOpening || live))source.displayedPotion=entry;
@@ -125,7 +140,7 @@ internal sealed partial class Advisor
                 MinimumLossProven=comparable && hud is {Risks.Length:0} && row.MinimumLossProven,ZeroLossProven=HasZeroLossWin(entry.Result.Ending,hud),
                 ProofCoverage=comparable?row.ProofCoverage:null,
                 ProofPercent=comparable?row.ProofPercent:null,ProofBlocked=comparable && row.ProofBlocked,
-                Options=rows.Select(r=>r.Cost with {SeatLoss=r.Value.Result.Hud!.Party.Select(s=>(s.ToEnd??0)+(suffix?PastLoss(s.Id):0)).ToArray()}).ToArray(),PotionKey=selection.Manual?.Key,Goal=picked.Cost.Goal};
+                Options=DisplayOptions(),PotionKey=selection.Manual?.Key,Goal=picked.Cost.Goal};
             if(current==live)plan=hud;
         }
         Apply(false,this,first,ref opening);Apply(true,liveSource,second,ref realtime);

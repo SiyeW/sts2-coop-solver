@@ -8,6 +8,8 @@ using Godot;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.CardSelection;
 using MegaCrit.Sts2.Core.Entities.Cards;
+using MegaCrit.Sts2.Core.Entities.Multiplayer;
+using MegaCrit.Sts2.Core.Entities.Models;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Nodes.Cards;
@@ -93,11 +95,40 @@ internal sealed class NativeAutoMenu(Node screen,object identity)
         catch(InvalidOperationException){return false;}
     }
 
-    internal sealed record Offer(int Min,int Max,KernelChoiceCard[] Options)
+    internal sealed record Offer(int Min,int Max,KernelChoiceCard[] Options,CardModel[] Cards)
     {
         internal bool Same(Offer other)=>Min==other.Min && Max==other.Max && Options.SequenceEqual(other.Options);
         internal bool Matches(KernelChoice choice)=>choice.Minimum==Min && choice.Maximum==Max &&
             choice.Options is {} planned && planned.Count==Options.Length && planned.ToHashSet().SetEquals(Options);
+    }
+
+    internal sealed record ConfirmedAnswer(Offer Offered,int[] Slots)
+    {
+        internal bool Matches(KernelChoice choice)
+            => Offered.Matches(choice) && Slots.Select(slot=>Offered.Options[slot]).SequenceEqual(choice.Cards);
+    }
+
+    internal static Offer CaptureOffer(IReadOnlyList<CardModel> options,int min,int max)
+    {
+        var cards=options.ToArray();
+        return new(Math.Min(min,cards.Length),Math.Min(max,cards.Length),KernelChoice.MenuTokens(cards).ToArray(),cards);
+    }
+
+    internal static ConfirmedAnswer? ReadAnswer(Offer offered,NetPlayerChoiceResult answer)
+    {
+        int[]? slots = answer.type switch
+        {
+            PlayerChoiceType.Index when answer.indexes is { } indices => indices.ToArray(),
+            PlayerChoiceType.CombatCard when answer.combatCards is { } cards => cards.Select(card=>
+            {
+                var model=card.ToCardModelOrNull();
+                return Array.FindIndex(offered.Cards,pick=>ReferenceEquals(pick,model));
+            }).ToArray(),
+            _ => null
+        };
+        return slots!=null && slots.Length>=offered.Min && slots.Length<=offered.Max &&
+            slots.All(slot=>(uint)slot<(uint)offered.Options.Length) && slots.Distinct().Count()==slots.Length
+            ? new(offered,slots) : null;
     }
 
     internal static Offer? ObserveOffer(Player actor)
@@ -106,7 +137,7 @@ internal sealed class NativeAutoMenu(Node screen,object identity)
         try
         {
             var (cards,min,max)=menu.ReadOffer(actor);
-            return new(Math.Min(min,cards.Count),Math.Min(max,cards.Count),KernelChoice.MenuTokens(cards).ToArray());
+            return CaptureOffer(cards,min,max);
         }
         catch(InvalidOperationException){return null;}
     }

@@ -45,7 +45,7 @@ internal static class HudWire
             {
                 Party=structured?Seats(graph.Party):graph.Party,
                 Actions=graph.Actions.Select(action=>structured?Structured(action):
-                    action with {Move=null,Defeated=null,EnergyValues=null,DamageValues=null}).ToArray(),
+                    action with {Move=null,Defeated=null,EnergyValues=null,DamageValues=null,CardStateDigest=null}).ToArray(),
             }
         }).ToArray();
 

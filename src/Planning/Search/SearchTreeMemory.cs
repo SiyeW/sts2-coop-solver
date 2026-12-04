@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using CoopBots.Kernel;
+using Hot=CoopBots.Kernel.ReferenceHot;
 
 namespace CoopSolver;
 
@@ -12,6 +13,19 @@ namespace CoopSolver;
 internal sealed class SearchTreeMemory
 {
     private readonly HashSet<AnytimeSearch> planners=new();
+    private readonly List<WeakReference<PackedGameplaySearch.RetainedBattle>> packedExecutions=new();
+
+    internal void TrackPackedExecution(PackedGameplaySearch.RetainedBattle graph)
+    {
+        lock(planners)
+        {
+            packedExecutions.RemoveAll(entry=>!entry.TryGetTarget(out _));
+            foreach(var entry in packedExecutions)
+                if(entry.TryGetTarget(out var existing) && ReferenceEquals(existing,graph))return;
+            packedExecutions.Add(new(graph));
+            Invalidate(false);
+        }
+    }
     private AnytimeSearch.Node? battleRoot;
     private WeakReference<BattleExchange>? battle;
     private Survey? survey;
@@ -77,6 +91,7 @@ internal sealed class SearchTreeMemory
     private void Reclaim(long limit)
     {
         AnytimeSearch[] owners;
+        List<PackedGameplaySearch.RetainedBattle> packed=new();
         AnytimeSearch.Node? root;
         BattleExchange? exchange=null;
         long before;
@@ -86,6 +101,8 @@ internal sealed class SearchTreeMemory
             if(limit!=SearchCapacity.MemoryLimitMb*1_000_000L || limit<=0 || before<limit)
             {reclaimScheduled=false;return;}
             owners=System.Linq.Enumerable.ToArray(planners);
+            foreach(var entry in packedExecutions)
+                if(entry.TryGetTarget(out var graph))packed.Add(graph);
             root=battleRoot;battle?.TryGetTarget(out exchange);
             // A paused census can still retain the old graph in its stack.
             Invalidate(false);
@@ -100,9 +117,18 @@ internal sealed class SearchTreeMemory
             if(Array.Exists(owners,owner=>owner.Recovering)){canRetry=true;return;}
             // Recount after each bounded batch. A cap lowered substantially
             // mid-fight can take multiple passes without deleting the whole tree.
-            var trim=new TreeReclamation(Math.Min(before-limit*85/100,limit/8));
+            long target=Math.Min(before-limit*85/100,limit/8), optionalFreed=0;
+            foreach(var graph in packed)
+            {
+                optionalFreed+=graph.Graph.Reclaim(target-optionalFreed);
+                if(optionalFreed>=target)break;
+            }
+            var trim=new TreeReclamation(target-optionalFreed);
             if(root!=null)trim.PreserveRoot(root);
             exchange?.ProtectRetainedWork(trim);
+            foreach(var graph in packed)
+                foreach(var point in graph.ProofPositions.Values)
+                    trim.PreserveProof(point);
             foreach(var owner in owners)owner.ProtectRetainedWork(trim);
             trim.Run(()=>{
                 foreach(var owner in owners)owner.BeforeReclamation();
@@ -164,7 +190,7 @@ internal sealed class SearchTreeMemory
     {
         lock(planners)
         {
-            if(battleRoot==null && planners.Count==0)return 0;
+            if(battleRoot==null && planners.Count==0 && packedExecutions.Count==0)return 0;
             if(active)idleMeasured=false;
             ScheduleSample(active);
             return bytes;
@@ -207,16 +233,22 @@ internal sealed class SearchTreeMemory
         int version;bool recount;
         Survey? current;AnytimeSearch.Node? root;BattleExchange? exchange;AnytimeSearch[] owners;
         (SimulationMeter? Opening,BattleExchange? Exchange,SimulationMeter? Live) work;
+        List<PackedGameplaySearch.RetainedBattle> retainedBattles=new();
         lock(planners)
         {
             version=generation;recount=recountAfterReclaim;current=survey;root=battleRoot;exchange=null;battle?.TryGetTarget(out exchange);
             owners=current==null?System.Linq.Enumerable.ToArray(planners):Array.Empty<AnytimeSearch>();
             work=workSources;
+            if(current==null)
+                foreach(var entry in packedExecutions)
+                    if(entry.TryGetTarget(out var retained))retainedBattles.Add(retained);
         }
         if(current==null)
         {
             current=new Survey(root,owners,BoardBytes);
             exchange?.MeasureRetained(current);
+            foreach(var retained in retainedBattles)
+                foreach(var point in retained.ProofPositions.Values)current.Proof(point);
             foreach(var lane in lanes.Values)current.Board(Volatile.Read(ref lane.Current));
         }
         bool done=current.Advance(recount?4:SurveySliceMs);
@@ -230,7 +262,15 @@ internal sealed class SearchTreeMemory
         {
             if(version==generation)
             {
-                if(done){PublishEstimate(current.Bytes,opening,live);survey=null;idleMeasured=!active;recountAfterReclaim=false;}
+                if(done)
+                {
+                    long packedBytes=0;
+                    packedExecutions.RemoveAll(entry=>!entry.TryGetTarget(out _));
+                    foreach(var entry in packedExecutions)
+                        if(entry.TryGetTarget(out var graph))packedBytes+=graph.Graph.PackedBytes;
+                    PublishEstimate(current.Bytes+packedBytes,opening,live);
+                    survey=null;idleMeasured=!active;recountAfterReclaim=false;
+                }
                 else
                 {
                     survey=current;
@@ -285,7 +325,7 @@ internal sealed class SearchTreeMemory
             }
             if(List(line.Risks))foreach(string risk in line.Risks)Text(risk);
             if(line.Kills is {} kills && List(kills))foreach(var kill in kills)Include(kill,32);
-            Rounds(line.Rounds);
+            Rounds(line.Rounds);RoundReplay(line.RoundReplay);
         }
         private bool Map<T>(Dictionary<int,T>? values,int entryBytes)
         {
@@ -308,10 +348,37 @@ internal sealed class SearchTreeMemory
                     if(List(v))foreach(var item in v)if(Include(item,48))Text(item.Source);
             }
         }
+        internal void RoundReplay(RouteDependencySession.Replay? replay)
+        {
+            if(replay==null || !Include(replay,48))return;
+            Board(replay.Origin);
+            ReplayedRounds(replay.Rounds);
+        }
+        internal void ReplayedRounds(Dictionary<int,RouteDependencySession.ReplayedRound> rounds)
+        {
+            if(!Map(rounds,24))return;
+            foreach(var round in rounds.Values)
+            {
+                Owned(72);Board(round.Start);Board(round.Original.End);
+                if(List(round.Original.Kills))
+                    foreach(var kill in round.Original.Kills)
+                        if(Include(kill,40))Numbers(kill.Before);
+            }
+        }
         internal void Board(KernelSession? state){if(state!=null && sessions.TryAdd(state,stamp)){BoardCount++;Owned(boardBytes);}}
+        internal void Proof(AnytimeSearch.ProofPosition point)
+        {
+            if(!Include(point,96))return;
+            State(point.State);
+            scopes.Add(point.Scope);
+            var first=point.Node;
+            while(first.Parent!=null)first=first.Parent;
+            todo.Push(first);
+        }
+
         internal void State(KernelPlanningState? state)
         {
-            if(state!=null && Include(state,56)){Text(state.Semantics);Text(state.SearchMetadata);}
+            if(state!=null && Include(state,64)){Text(state.Semantics);Text(state.CachedSearchMetadata);Owned(state.SearchMetadataBytes);}
         }
         internal Survey(AnytimeSearch.Node? root,IEnumerable<AnytimeSearch> owners,long boardBytes=0)
         {
@@ -430,6 +497,7 @@ internal sealed class SearchTreeMemory
         {
             structuralBytes+=88;
             Ending(evidence.Local);Ending(evidence.Upper);Ending(evidence.CoverageTarget);Ending(evidence.CompactedUpper);
+            Ending(evidence.CompactedCoverageTarget);
             if(evidence.Solved is {} sol && Include(sol,32))
             {
                 Ending(sol.Ending);
@@ -441,8 +509,19 @@ internal sealed class SearchTreeMemory
         internal void Numbers(IReadOnlyList<int>? v)
         {if(v is {Count:>0})Include(v,Buffer(v is List<int> l?l.Capacity:v.Count,4)+(v is int[]?0:32));}
         internal void Move(Move m){if(Include(m,56))Text(m.Key);}
-        private void Step(TreeStep? s)
-        {if(s!=null && Include(s,40)){Move(s.Move);Numbers(s.Digits);Text(s.MenuEvidence);}}
+        internal void Step(TreeStep? s)
+        {
+            if(s==null || !Include(s,48))return;
+            Move(s.Move);
+            Numbers(s.Digits);
+            Text(s.SerializedEvidence);
+            if(s.Receipt is {} receipt && Include(receipt,40))
+            {
+                Choices(receipt.Answers);
+                Choices(receipt.Choices);
+                Turn(receipt.TurnStartChoices);
+            }
+        }
         private bool List<T>(IReadOnlyList<T> list)=>
             Include(list,Buffer(list is List<T> l?l.Capacity:list.Count,8)+(list is T[]?0:32));
         private void Cards(IReadOnlyList<KernelChoiceCard>? list)

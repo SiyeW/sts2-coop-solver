@@ -37,6 +37,7 @@ internal sealed partial class Advisor
             pausedRoute=new PausedRoute(root,suffix,owner?.exchange,livePosition,owner?.SeedDirectory,capturedWitness,owner?.livePotion.Manual!=null,engine??owner?.engine,pausedOrigin,pausedInputs.ToArray(),owner?.localRoutes?.ForPosition(capturedWitness)?.Seed);
         }
         var verified=pausedRoute.Result;
+        ReadRequestedSuffix(pausedRoute.RequestedSuffixVerified,pausedRoute.RequestedSuffixFailed);
         if(verified!=null && !ReferenceEquals(verified,pausedRoute.Published))
         {
             pausedRoute.Published=verified;
@@ -49,12 +50,11 @@ internal sealed partial class Advisor
         if(!ReferenceEquals(verified,pausedRoute.Result))return;
         pausedRouteRead=true;
         meter.InheritGraphWork(pausedRoute.BranchWork);
-        if(pausedRoute.RequestedSuffixVerified && pendingReadyWork>0)
-            meter.PreserveVerifiedReadyWork(pendingReadyWork);
+        ReadRequestedSuffix(pausedRoute.RequestedSuffixVerified,pausedRoute.RequestedSuffixFailed);
         pendingReadyWork=0;pendingCheckVisible=false;
         if(verified==null)
         {
-            RejectLiveRoute(deviated:!pendingInputMatched);
+            if(!pausedRoute.RequestedSuffixFailed)RejectLiveRoute(deviated:!pendingInputMatched);
             liveMessage="当前盘面没有已核实的路线";
         }
         owner!.nextHud=0;
@@ -64,7 +64,7 @@ internal sealed partial class Advisor
     // visits or estimates. The published result is consumed on the game thread.
     internal sealed class PausedRoute
     {
-        internal volatile bool Cancelled,Done,OrderConfirmed,RequestedSuffixVerified;
+        internal volatile bool Cancelled,Done,OrderConfirmed,RequestedSuffixVerified,RequestedSuffixFailed;
         internal volatile InteractiveSearch.Line? Result;
         internal InteractiveSearch.Line? Published;
         internal long BranchWork;
@@ -102,10 +102,10 @@ internal sealed partial class Advisor
             if(line!=null)
             {
                 // Preserve the selected route, including a manual potion choice.
-                foreach(var tick in InteractiveSearch.ReplayKnown(board,line,null,(value,state)=>{
-                    RequestedSuffixVerified=true;Keep(value,state);
-                },checkedOrder:()=>OrderConfirmed=true))yield return tick;
-
+                foreach(var tick in InteractiveSearch.CheckRequestedSuffix(board,line,Keep,verified=>{
+                    RequestedSuffixVerified=verified;
+                    RequestedSuffixFailed=!verified;
+                },()=>OrderConfirmed=true))yield return tick;
             }
             var roots=new HashSet<AnytimeSearch.Node>();
             if(origin!=null && inputs!=null && engine?.CurrentTree(origin) is {} previous)

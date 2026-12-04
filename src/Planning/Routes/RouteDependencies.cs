@@ -16,6 +16,7 @@ namespace CoopSolver;
 internal static class RouteDependencies
 {
     internal readonly record struct Edge(int Before,int After);
+    internal sealed record OriginalOrder(KernelSession End,KillPath[] Kills);
     internal readonly record struct ActionReading(ulong Before,int Energy,int Damage);
     internal readonly record struct DamageTransition(ulong Before,ulong After,int[] BySeat);
     internal readonly record struct ActionDisplay(int? Energy,int? Damage,int[]? EnergyValues=null,int[]? DamageValues=null);
@@ -97,8 +98,12 @@ internal static class RouteDependencies
     }
 
     internal static IEnumerable<bool> AnalyzeSteps(KernelSession root,IReadOnlyList<KernelTeamSearch.Action> actions,
-        IReadOnlyList<TreeStep?> recipes,int actionBudget,Action<Result> complete,Func<KernelSession,string?>? verifyClosingAction=null)=>
-        new Analysis(root,actions,recipes,actionBudget).Run(complete,verifyClosingAction);
+        IReadOnlyList<TreeStep?> recipes,int actionBudget,Action<Result> complete,Func<KernelSession,string?>? verifyClosingAction=null,
+        OriginalOrder? verifiedOriginal=null)=>
+        new Analysis(root,actions,recipes,actionBudget).Run(complete,verifyClosingAction,verifiedOriginal);
+
+    internal static bool HasReplayRisk(KernelSession state)=>
+        state.LastActionHadEnvironmentalRisk && !string.IsNullOrWhiteSpace(state.LastActionRiskDetail);
 
     internal static bool ReplayAction(KernelSession from,KernelTeamSearch.Action action,TreeStep? recipe,
         out KernelSession to,out string reason)
@@ -109,13 +114,17 @@ internal static class RouteDependencies
         if(recipe!=null)recipe=ActionFrontier.RebindEquivalent(to,recipe,action.CardStateOccurrence);
         if(!ActionFrontier.ReplayRecorded(from,ref to,action,ref recipe,out _,out reason))return false;
         // A later, settled snapshot cannot certify an earlier unsupported effect.
-        if(to.LastActionHadEnvironmentalRisk && !string.IsNullOrWhiteSpace(to.LastActionRiskDetail))
+        if(HasReplayRisk(to))
         {
             reason=to.LastActionRiskDetail;
             return false;
         }
         return true;
     }
+
+    internal static void RecordOriginalKills(KernelSession before,KernelSession after,int step,int[] progress,
+        List<KillPath> kills)=>Analysis.RecordKills(before,after,step,progress,
+            ((SimulatedCombatState)after.Simulator.State.CombatState).KnownEnemies,kills);
 
     private sealed record Trace(int Action,Trace? Previous);
     private sealed record Point(KernelSession State,Trace? Path)
@@ -174,37 +183,48 @@ internal static class RouteDependencies
             }
         }
 
-        internal IEnumerable<bool> Run(Action<Result> complete,Func<KernelSession,string?>? verifyClosingAction=null)
+        internal IEnumerable<bool> Run(Action<Result> complete,Func<KernelSession,string?>? verifyClosingAction=null,
+            OriginalOrder? verifiedOriginal=null)
         {
             bool originalVerified=false;
             Result Fallback(string reason)=>new(false,Array.Empty<Edge>(),spent,checks,reason,OriginalOrderVerified:originalVerified);
-            var original=root;
-            var originalKills=new List<KillPath>();
-            var counts=new int[seats.Length];
-            for(int i=0;i<actions.Count;i++)
+            if(verifiedOriginal==null)
             {
-                if(!Replay(original,i,out var next,out var reason))
+                var original=root;
+                var kills=new List<KillPath>();
+                var counts=new int[seats.Length];
+                for(int i=0;i<actions.Count;i++)
                 {
-                    var action=actions[i];
-                    string move=action.Card?.Id.Entry??action.Potion?.Id.Entry??"结束回合";
-                    complete(Fallback(exhausted?"达到验证预算":
-                        $"原路线未通过复算：#{i+1} P{lane[i]+1} {move} · {reason}"));
-                    yield break;
+                    if(!Replay(original,i,out var next,out var reason))
+                    {
+                        var action=actions[i];
+                        string move=action.Card?.Id.Entry??action.Potion?.Id.Entry??"结束回合";
+                        complete(Fallback(exhausted?"达到验证预算":
+                            $"原路线未通过复算：#{i+1} P{lane[i]+1} {move} · {reason}"));
+                        yield break;
+                    }
+                    RecordOriginalKills(original,next,i,counts,kills);
+                    counts[lane[i]]++;original=next;yield return false;
                 }
-                RecordKills(original,next,i,counts,((SimulatedCombatState)next.Simulator.State.CombatState).KnownEnemies,originalKills);
-                counts[lane[i]]++;original=next;yield return false;
+                if(verifyClosingAction!=null)
+                {
+                    if(verifyClosingAction(original) is {} error)
+                    {complete(Fallback(error));yield break;}
+                    yield return false;
+                }
+                verifiedOriginal=new(original,kills.ToArray());
             }
-            if(verifyClosingAction!=null)
+            else
             {
-                if(verifyClosingAction(original) is {} error)
-                {complete(Fallback(error));yield break;}
-                yield return false;
+                // Retain the same logical validation budget for imported proofs.
+                if(actions.Count>budget){complete(Fallback("达到验证预算"));yield break;}
+                visited=actions.Count;
             }
             originalVerified=true;
             if(queues.Count(queue=>queue.Length>0)<2)
-            {complete(new(true,Array.Empty<Edge>(),spent,checks,null,originalKills.ToArray()));yield break;}
-            killTargets=originalKills.Select(kill=>kill.Enemy).Distinct().ToArray();
-            expected=Evidence(original);
+            {complete(new(true,Array.Empty<Edge>(),spent,checks,null,verifiedOriginal.Kills));yield break;}
+            killTargets=verifiedOriginal.Kills.Select(kill=>kill.Enemy).Distinct().ToArray();
+            expected=Evidence(verifiedOriginal.End);
             if(tooLarge || !expected.Reusable)
             {
                 if(tooLarge)complete(Fallback("动作进度组合超出验证范围"));
@@ -377,7 +397,7 @@ internal static class RouteDependencies
             return bySeat??Array.Empty<int>();
         }
 
-        private static void RecordKills(KernelSession before,KernelSession after,int step,int[] progress,
+        internal static void RecordKills(KernelSession before,KernelSession after,int step,int[] progress,
             IEnumerable<Creature> targets,List<KillPath> kills)
         {
             var first=(SimulatedCombatState)before.Simulator.State.CombatState;
@@ -429,7 +449,7 @@ internal static class RouteDependencies
         }
 
         private bool Same(KernelPlanningState a,KernelPlanningState b)=>
-            a.Matches(b,originalCards) && a.SearchMetadata==b.SearchMetadata;
+            a.Matches(b,originalCards) && a.HasSameSearchMetadata(b);
 
         private Edge? ChooseDependency(Conflict conflict)
         {

@@ -263,16 +263,28 @@ internal sealed partial class AnytimeSearch
             }
             var want=group.Actions[index];
             if(failure!=null && index>farthest){farthest=index;reason=$"no legal match at action {index+1} ({want.Kind}/{want.Id}, target={want.Target}, slot={want.Slot})";}
-            foreach(var family in new ActionFrontier(start,Boundary).Families)
+            int seat=Array.FindIndex(party,player=>player.NetId==want.Seat);
+            if(seat<0)yield break;
+            var hand=want.Kind=="card"?start.Hand(party[seat]):Array.Empty<MegaCrit.Sts2.Core.Models.CardModel>();
+            int recordedSlot=-1;
+            if(want.Copy is {} copy)
             {
-                var move=family.Move;var p=party[move.Seat];
-                if(p.NetId!=want.Seat || move.Target!=want.Target)continue;
-                bool ok=move.Kind switch {
-                    MoveKind.Card=>want.Kind=="card" && start.Hand(p)[move.Slot].Id.Entry==want.Id,
-                    MoveKind.Potion=>want.Kind=="potion" && move.Slot==want.Slot,
-                    _=>want.Kind=="end"};
-                if(!ok)continue;
-                if(move.Kind==MoveKind.Card && want.Copy is {} copy && move.Key!=copy.Key)continue;
+                int occurrence=0;
+                for(int slot=0;slot<hand.Count;slot++)
+                    if(start.CardStateKey(hand[slot])==copy.Key && occurrence++==copy.Occurrence)
+                    {
+                        recordedSlot=slot;
+                        break;
+                    }
+            }
+            var families=new ActionFrontier(start,Boundary,allowMove:MatchesInput).Families
+                .Where(family=>MatchesInput(family.Move));
+            // Textual board witnesses can be identical after playing either
+            // copy. Start with the recorded occurrence; alternate candidates
+            // still need the original replay and full board checks.
+            if(recordedSlot>=0)families=families.OrderBy(family=>family.Move.Slot!=recordedSlot);
+            foreach(var family in families)
+            {
                 while(!family.Finished)
                 {
                     var next=start.ForkForReplay();
@@ -286,6 +298,14 @@ internal sealed partial class AnytimeSearch
                     yield return false;
                 }
             }
+
+            bool MatchesInput(Move move) => move.Seat==seat && move.Target==want.Target && (move.Kind switch
+            {
+                MoveKind.Card=>want.Kind=="card" && hand[move.Slot].Id.Entry==want.Id &&
+                    (want.Copy==null || move.Key==want.Copy.Key),
+                MoveKind.Potion=>want.Kind=="potion" && move.Slot==want.Slot,
+                _=>want.Kind=="end"
+            });
         }
         foreach(var tick in Find(state,0))yield return tick;
         if(matched!=null)accept(matched,chosen);else failure?.Invoke(reason);

@@ -132,7 +132,7 @@ internal sealed partial class Advisor
     private static uint? NativePotionTarget(UsePotionAction action,PotionModel? potion)=>
         action.TargetId??(potion?.TargetType.IsSingleTarget()==true?potion.Owner.Creature.CombatId:null);
     private readonly Dictionary<ulong,int> endActionRounds=new();
-    private sealed record ReadyCheckpoint(KernelSession Root,OpeningResult Result,InteractiveSearch.Line? Line,SimulationMeter? Meter);
+    private sealed record ReadyCheckpoint(KernelSession Root,OpeningResult Result,InteractiveSearch.Line? Line,SimulationMeter? Meter,long Work);
     private readonly Dictionary<ulong,ReadyCheckpoint> beforeReady=new();
     private ActionExecutor? observedExecutor;
     private void WatchNativeInput(CombatState? combat)
@@ -180,18 +180,17 @@ internal sealed partial class Advisor
         internal PotionRoute<DisplayedPotion>[] PotionRows=System.Array.Empty<PotionRoute<DisplayedPotion>>();
         internal object? LastOptions;
         internal SeedRoute? Incumbent;
-        internal (ulong Owner,int Ordinal,bool End,NativeAutoMenu.Offer Offer)? LiveOffer;
+        private readonly Dictionary<(ulong Owner,int Ordinal,bool End),
+            (NativeAutoMenu.Offer Offer,NativeAutoMenu.ConfirmedAnswer? Answer)> observedMenus=new();
         internal BattleExchange? Battle;
         internal BattleExchange.Position? Before;
         internal void StartProbe(SearchMemoryBudget memory,string? directory,FightEvaluation evaluation)
         {
             if(Probe==null && Root!=null && Move!=null)
             {
-                var locked=new Dictionary<ulong,int>(ResolvedEnemyChoices);
-                var observed=LiveOffer;
+                var known=observedMenus.ToArray();
                 Probe=new(Root,Move,MenuMeter,memory,Battle,Before,directory,Incumbent,evaluation,
-                    locked.Count==0 && observed==null?null:choices=>
-                        MatchesEnemyChoices(locked,choices) && MatchesLiveOffer(observed,choices));
+                    known.Length==0?null:choices=>MatchesObservedMenus(known,choices));
             }
         }
         internal InteractiveSearch.Line? Rendered;
@@ -200,19 +199,46 @@ internal sealed partial class Advisor
         internal PotionModel? Potion;
         internal readonly List<(ulong Owner,uint Id)> ObservedMenus=new();
         internal readonly HashSet<(ulong Owner,uint Id)> EndMenus=new();
+        internal Played? CompletedInput;
         internal InteractiveSearch.Line? MatchingMenuRoute;
         internal readonly HashSet<(ulong Owner,uint Id)> MatchingMenuReceipts=new();
-        internal readonly Dictionary<ulong,int> ResolvedEnemyChoices=new();
-        internal bool Accepts(IEnumerable<KernelChoice> choices)=>MatchesEnemyChoices(ResolvedEnemyChoices,choices) &&
-            MatchesLiveOffer(LiveOffer,choices);
-        private static bool MatchesLiveOffer((ulong Owner,int Ordinal,bool End,NativeAutoMenu.Offer Offer)? observed,
-            IEnumerable<KernelChoice> choices)=>observed is not {} menu ||
-            choices.Where(choice=>choice.Owner==menu.Owner && IsEndChoice(choice)==menu.End && choice.Options is {Count:>0})
-                .ElementAtOrDefault(menu.Ordinal) is {} match && menu.Offer.Matches(match);
-        internal void ObserveOffer(ulong owner,int ordinal,bool end,NativeAutoMenu.Offer offer)
+        internal bool Accepts(IEnumerable<KernelChoice> choices)=>MatchesObservedMenus(observedMenus,choices);
+
+        private static bool MatchesObservedMenus(
+            IEnumerable<KeyValuePair<(ulong Owner,int Ordinal,bool End),
+                (NativeAutoMenu.Offer Offer,NativeAutoMenu.ConfirmedAnswer? Answer)>> observed,
+            IEnumerable<KernelChoice> choices)=>observed.All(menu=>
+            choices.Where(choice=>choice.Owner==menu.Key.Owner && IsEndChoice(choice)==menu.Key.End &&
+                choice.Options is {Count:>0}).ElementAtOrDefault(menu.Key.Ordinal) is {} match
+            && (menu.Value.Answer?.Matches(match) ?? menu.Value.Offer.Matches(match)));
+
+        private (ulong Owner,int Ordinal,bool End) MenuPosition((ulong Owner,uint Id) key)
         {
-            if(LiveOffer is {} old && old.Owner==owner && old.Ordinal==ordinal && old.End==end && old.Offer.Same(offer))return;
-            LiveOffer=(owner,ordinal,end,offer);
+            bool end=EndMenus.Contains(key);
+            int ordinal=ObservedMenus.TakeWhile(opened=>opened!=key).Count(opened=>
+                opened.Owner==key.Owner && EndMenus.Contains(opened)==end);
+            return (key.Owner,ordinal,end);
+        }
+
+        internal void ObserveOffer((ulong Owner,uint Id) key,NativeAutoMenu.Offer offer)
+        {
+            var menu=MenuPosition(key);
+            if(observedMenus.TryGetValue(menu,out var old) && (old.Answer!=null || old.Offer.Same(offer)))return;
+            observedMenus[menu]=(offer,null);
+            RefreshMenuSearch();
+        }
+
+        internal NativeAutoMenu.ConfirmedAnswer? ReadAnswer((ulong Owner,uint Id) key,NetPlayerChoiceResult result) =>
+            observedMenus.TryGetValue(MenuPosition(key),out var known)?NativeAutoMenu.ReadAnswer(known.Offer,result):null;
+
+        internal void ConfirmOffer((ulong Owner,uint Id) key,NativeAutoMenu.ConfirmedAnswer answer)
+        {
+            observedMenus[MenuPosition(key)]=(answer.Offered,answer);
+            RefreshMenuSearch();
+        }
+
+        private void RefreshMenuSearch()
+        {
             Probe?.Cancel();Probe=null;
             PotionRows=System.Array.Empty<PotionRoute<DisplayedPotion>>();LastOptions=null;
             if(!Accepts(Choices))Choices=System.Array.Empty<KernelChoice>();
@@ -220,10 +246,6 @@ internal sealed partial class Advisor
             if(Rendered!=null && !Accepts(HandChoiceProbe.FirstChoices(Rendered)))
             {Rendered=null;Display=null;}
         }
-        private static bool MatchesEnemyChoices(IReadOnlyDictionary<ulong,int> locked,IEnumerable<KernelChoice> choices)=>locked.All(answer=>
-            choices.FirstOrDefault(choice=>choice.Owner==answer.Key && choice.Effect=="ApplyKnowledgeCurse" && IsEndChoice(choice)) is {} selected &&
-            selected.Options is {} options && (uint)answer.Value<(uint)options.Count && selected.Cards.Count==1 &&
-            selected.Cards[0]==options[answer.Value]);
         internal KernelChoice[] ActiveRecommendations=System.Array.Empty<KernelChoice>();
     }
     private readonly Dictionary<GameAction,PendingHand> openChoices=new();
@@ -248,7 +270,7 @@ internal sealed partial class Advisor
         }
         if(action is EndPlayerTurnAction end && hudRoom!=null)
         {
-            endActionRounds[end.OwnerId]=hudRoom.RoundNumber;
+            endActionRounds[end.OwnerId]=RouteTurnClock.Current(hudRoom);
             nextHud=0;share?.RefreshGraph();
         }
         else if(action is UndoEndPlayerTurnAction undo)
@@ -462,7 +484,8 @@ internal sealed partial class Advisor
     private void OnNativeAction(GameAction action)
     {
         if(action.State.ToString() is "GatheringPlayerChoice" or "ReadyToResumeExecuting")return;
-        openChoices.TryGetValue(action,out var input);
+        if(!openChoices.TryGetValue(action,out var input) && action is UsePotionAction)
+            input=PendingChoices.FirstOrDefault(pending=>ReferenceEquals(pending.Action,action));
         FinishChoice(action);
         if(action.Exception!=null || action.State==GameActionState.Canceled)
         {
@@ -499,11 +522,15 @@ internal sealed partial class Advisor
             if(ReferenceEquals(routeInputInFlight,action))
             {startingRoute=null;startingSharedProgress=null;routeInputInFlight=null;}
             nextHud=0;share?.RefreshGraph();
-            if(sharedOpening || showLive || liveAdvisor?.running==true || manuallyPaused && SearchCapacity.OpeningPercent<100)liveAdvisor!.completedInputs.Add(observed);
+            if(sharedOpening || showLive || liveAdvisor?.running==true || manuallyPaused && SearchCapacity.OpeningPercent<100)
+            {
+                liveAdvisor!.completedInputs.Add(observed);
+                if(input!=null)input.CompletedInput=observed;
+            }
             if(exchange!=null)
             {
                 int round=observed.Kind=="end"?endActionRounds.GetValueOrDefault(observed.Seat):
-                    observed.Kind=="undo"?hudRoom?.RoundNumber??0:0;
+                    observed.Kind=="undo" && hudRoom!=null?RouteTurnClock.Current(hudRoom):0;
                 tapeInputs.Add(new(observed.Seat,observed.Kind,observed.Id,observed.Slot,observed.Target,observed.Copy,round));
             }
         }

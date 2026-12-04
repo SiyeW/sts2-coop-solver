@@ -67,16 +67,18 @@ internal sealed class PotionFront<T>
 internal sealed class PotionSelection
 {
     internal PotionCost? Manual;
-    internal PotionRoute<T>? Pick<T>(PotionRoute<T>[] rows)
+    internal PotionRoute<T>? Pick<T>(PotionRoute<T>[] rows,bool keepCurrentAutomatic=false)
     {
         if(rows.Length==0)return null;
         if(Manual?.EnemyHp!=null && rows[0].Cost.EnemyHp==null)Manual=null;
-        if(Manual==null)return rows[0];
+        if(Manual==null)return keepCurrentAutomatic?null:rows[0];
         var same=rows.FirstOrDefault(r=>r.Cost.Key==Manual.Key);
         if(same!=null){Manual=same.Cost;return same;}
         var next=rows.FirstOrDefault(r=>r.Cost.Dominates(Manual));
         if(next==null && Manual.Goal!=null)next=rows.FirstOrDefault(r=>r.Cost.Goal==Manual.Goal);
-        if(next!=null)Manual=next.Cost;return next??rows[0];
+        if(next!=null){Manual=next.Cost;return next;}
+        if(keepCurrentAutomatic){Manual=null;return null;}
+        return rows[0];
     }
 }
 

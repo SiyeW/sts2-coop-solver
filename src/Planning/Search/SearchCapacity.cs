@@ -81,12 +81,31 @@ internal static class SearchCapacity
             LiveOpeningPercent=openingPercent<100?openingPercent:Math.Clamp(cfg.GetValue("search","live_opening_percent",20).AsInt32(),0,99);
         }
     }
+    // Native helper jobs already issued by the dispatcher retain their slots.
+    // The packed wave can use what remains until it returns the main lane.
+    private static bool packedWave;
+    internal static int ReservePackedWave()
+    {
+        lock(lanes)
+        {
+            int room=Limit-lanes.Count(lane=>lane.Job!=null);
+            if(room<=0)return 0;
+            packedWave=true;
+            return room;
+        }
+    }
+    internal static void ReleasePackedWave()
+    {
+        lock(lanes)packedWave=false;
+    }
+
     internal static bool TryRun(Action<int> job)
     {
         int count=Limit-1;
         if(count==0)return false;
         lock(lanes)
         {
+            if(packedWave)return false;
             for(int i=0;i<count;i++)
             {
                 if(i==lanes.Count)lanes.Add(new(i));

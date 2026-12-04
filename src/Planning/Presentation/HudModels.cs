@@ -124,8 +124,21 @@ internal sealed record HudFrame(long Visits,long? Pv,int Round,string State,stri
     internal bool CanCarryRoute=>Live && !Hidden && !RouteDiverged && LiveHold!=LiveRouteHold.Unverified &&
         State is not ("主机已关闭广播" or "等待房主共享" or "共享路线过大");
 
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal HudFrame? CarriedRoutes {get;init;}
+
     internal bool NeedsRouteGraph(int round)=>Plan==null ||
-        Graphs?.FirstOrDefault(report=>report.Round==round) is null or {Graph:null,Error:null,OriginalOrderVerified:false};
+        Graphs?.FirstOrDefault(report=>report.Round==round) is null or {GraphOmitted:true}
+            or {Graph:null,Error:null,OriginalOrderVerified:false};
+
+    internal HudFrame CarryPendingRounds(HudPlan plan,HudGraph graph,HudExecuted? progress,string? board,
+        int[] requested,IEnumerable<HudGraph> certificates)
+    {
+        if(requested.Length==0 || !requested.Any(NeedsRouteGraph))return this;
+        var carried=CarryRoute(plan,graph,progress,board,requested,certificates);
+        if(carried.Graphs?.Any(report=>report.Graph!=null && NeedsRouteGraph(report.Round))!=true)return this;
+        return requested.All(NeedsRouteGraph)?carried:this with {CarriedRoutes=carried};
+    }
 
     internal HudFrame CarryRoute(HudPlan plan,HudExecuted? progress)=>this with {
         Plan=plan,Executed=progress,LiveHold=LiveRouteHold.Settling,LiveSettling=true
@@ -144,7 +157,7 @@ internal sealed record HudFrame(long Visits,long? Pv,int Round,string State,stri
             return new HudRoundGraph(round,verified.GetValueOrDefault(round),pending?.Updating==true,
                 Computing:pending?.Computing==true);
         }).ToArray();
-        return CarryRoute(plan,progress) with {Graphs=reports,LiveBoard=board};
+        return CarryRoute(plan,progress) with {Graphs=reports,LiveBoard=board,CarriedRoutes=null};
     }
 
     internal HudFrame HoldLive(LiveRouteHold reason)=>Hidden?this:this with {
@@ -238,8 +251,10 @@ internal sealed record HudExecuted(int Round,int[] Steps)
 internal sealed record HudGraphAction(int Step,int Seat,string Name,string? Target=null,string? Choices=null,
     int Damage=0,int? Energy=null,int? EndLoss=null,bool TargetKilled=false,string? OtherKills=null,uint? EnemyTargetId=null,
     string? EnergyAlternatives=null,string? DamageAlternatives=null,HudMove? Move=null,HudTarget[]? Defeated=null,
-    int[]? EnergyValues=null,int[]? DamageValues=null)
+    int[]? EnergyValues=null,int[]? DamageValues=null,string? CardStateDigest=null)
 {
+    internal static string DigestCardState(string key)=>System.Convert.ToBase64String(
+        System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(key)));
     internal string? DamageText()=>DamageValues is {Length:>0}
         ?string.Join("|",DamageValues.Select(value=>value.ToString(Ui.Culture)))
         :DamageAlternatives??(Damage>0?Damage.ToString(Ui.Culture):null);
@@ -256,4 +271,6 @@ internal sealed record HudGraph(int Round,HudSeat[] Party,HudGraphAction[] Actio
     bool Conservative=false,int VerificationVersion=0,HudDamageOptions[]? RoundDamageValues=null);
 internal sealed record HudRoundGraph(int Round,HudGraph? Graph,bool Updating,string? Error=null,bool OriginalOrderVerified=false,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
-    bool Computing=false);
+    bool Computing=false,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    bool GraphOmitted=false);

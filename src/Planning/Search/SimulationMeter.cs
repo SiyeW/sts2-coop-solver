@@ -7,6 +7,7 @@ using System.Runtime.CompilerServices;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
 using CoopBots.Kernel;
+using CoopBots.Kernel.Vendor.Engine.InCombat.Simulation;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Models;
 
@@ -18,9 +19,19 @@ internal sealed class SimulationMeter
     private static readonly AsyncLocal<SimulationMeter?> owner=new();
     [ThreadStatic] internal static long ThreadActions;
     private long sampleAt,sampleCount,rate;
+    private long PackedTransitions=>currentBook is {} book?Interlocked.Read(ref book.PackedTransitions):0;
+    private long PackedInherited=>currentBook is {} book?Interlocked.Read(ref book.PackedInherited):0;
+    internal void SetPackedTransitions(KernelSession root,long count,long inherited=0)
+    {
+        if(tags.TryGetValue(root,out var tag))
+        {
+            Interlocked.Exchange(ref tag.Book.PackedTransitions,count);
+            Interlocked.Exchange(ref tag.Book.PackedInherited,inherited);
+        }
+    }
     internal long Rate(long now,bool running)
     {
-        long count=Plays+Potions+Ends;
+        long count=Plays+Potions+Ends+PackedTransitions;
         if(!running || sampleAt==0){sampleAt=now;sampleCount=count;return rate=0;}
         if(now-sampleAt>=1000)
         {
@@ -49,14 +60,15 @@ internal sealed class SimulationMeter
     internal long Potions=>Interlocked.Read(ref Fresh.Potions);
     internal long Ends=>Interlocked.Read(ref Fresh.Ends);
     internal void PreserveVerifiedReadyWork(long value)=>Interlocked.Exchange(ref verifiedReadyWork,value);
-    internal long Inherited=>Math.Max(Interlocked.Read(ref verifiedReadyWork),
-        Math.Max(Interlocked.Read(ref matchedWork),Interlocked.Read(ref retained)));
-    internal long Actions=>Fresh.Total+Inherited;
+    internal long Inherited=>Math.Max(PackedInherited,Math.Max(Interlocked.Read(ref verifiedReadyWork),
+        Math.Max(Interlocked.Read(ref matchedWork),Interlocked.Read(ref retained))));
+    internal long Actions=>Fresh.Total+Inherited+PackedTransitions;
     private readonly record struct FirstMove(ulong Seat,string Id,int Slot,uint? Target);
     private sealed class Bucket {internal long Count;}
     private sealed class Book
     {
         internal ulong[] Players=Array.Empty<ulong>();
+        internal long PackedTransitions,PackedInherited;
         internal readonly ConcurrentDictionary<FirstMove,Bucket> Branches=new();
         internal readonly Dictionary<CardModel,int> Cards=new();
         internal readonly Dictionary<PotionModel,int> Potions=new();
@@ -98,7 +110,7 @@ internal sealed class SimulationMeter
         if(__state!=0)m?.Memory?.SampleBoard(GC.GetAllocatedBytesForCurrentThread()-__state);
         if(m!=null && m.tags.TryGetValue(__instance,out var tag))m.tags.AddOrUpdate(__result,tag);
     }
-    private static Tag? Charge(SimulationMeter m,KernelSession state,CardModel? card,PotionModel? potion,Player? player,Creature? target)
+    private static Tag? Charge(SimulationMeter m,KernelSession state,CardModel? card,PotionModel? potion,Player? player,Creature? target,bool increment=true)
     {
         if(currentLane!=null)Volatile.Write(ref currentLane.Current,state);
         if(!m.tags.TryGetValue(state,out var tag))return null;
@@ -110,7 +122,7 @@ internal sealed class SimulationMeter
                 card!=null?tag.Book.Cards.GetValueOrDefault(card,-1):potion!=null?tag.Book.Potions.GetValueOrDefault(potion,-1):-1,target?.CombatId);
             bucket=tag.Book.Branches.GetOrAdd(key,static _=>new());
         }
-        Interlocked.Increment(ref bucket.Count);
+        if(increment)Interlocked.Increment(ref bucket.Count);
         if(tag.Branch==bucket)return null;
         m.tags.AddOrUpdate(state,new(tag.Book,bucket));
         return tag;
@@ -124,20 +136,41 @@ internal sealed class SimulationMeter
         var harmony=new Harmony("sts2.coopsolver.trial-count");
         harmony.Patch(AccessTools.Method(typeof(KernelSession),"Fork"),prefix:new HarmonyMethod(typeof(SimulationMeter),nameof(SampleFork)),postfix:new HarmonyMethod(typeof(SimulationMeter),nameof(Forked)));
         var finish=new HarmonyMethod(typeof(SimulationMeter),nameof(FinishAttempt));
-        harmony.Patch(AccessTools.Method(typeof(KernelSession),"Play"),
-            prefix:new HarmonyMethod(typeof(SimulationMeter),nameof(Count)),postfix:finish);
+        harmony.Patch(AccessTools.Method(typeof(KernelSession),"PlayCard"),
+            prefix:new HarmonyMethod(typeof(SimulationMeter),nameof(CountBoundCard)),postfix:finish);
         harmony.Patch(AccessTools.Method(typeof(KernelSession),"UsePotion",new[]{typeof(PotionModel),
                 typeof(MegaCrit.Sts2.Core.Entities.Creatures.Creature),typeof(IReadOnlyList<KernelChoice>),typeof(string).MakeByRefType()}),
             prefix:new HarmonyMethod(typeof(SimulationMeter),nameof(CountPotion)),postfix:finish);
         harmony.Patch(AccessTools.Method(typeof(KernelSession),"EndTurnCore"),
             prefix:new HarmonyMethod(typeof(SimulationMeter),nameof(CountEnd)),postfix:finish);
     }
+    private static void CountBoundCard(KernelSession __instance,CardModel __0,Creature? __2,out Tag? __state)
+        => Count(__instance,__0,__2,out __state);
+
     private static void Count(KernelSession __instance,CardModel __0,Creature? __1,out Tag? __state)
     {
         ReplayCoverage.ObservePlay(__instance,__0);
         __state=null;if(owner.Value is not {} meter)return;
         ThreadActions++;Interlocked.Increment(ref meter.Fresh.Plays);__state=Charge(meter,__instance,__0,null,null,__1);
     }
+    internal static void InheritResumeTag(KernelSession seed,KernelSession state)
+        => Forked(seed,state,0);
+
+    internal static bool ResumeCard(KernelSession state,KernelSession.SearchCardPause pause,
+        ManualCardChoiceFrame frame,bool countedPrefix,out string reason,out KernelTeamSearch.Action resolved)
+    {
+        Tag? tag=null;
+        if(!countedPrefix)Count(state,pause.Action.Card!,pause.Action.Target,out tag);
+        else if(owner.Value is {} meter)tag=Charge(meter,state,pause.Action.Card!,null,null,pause.Action.Target,increment:false);
+        bool complete=false;
+        try
+        {
+            complete=state.ResumeSearchCard(pause,frame,out reason,out resolved);
+            return complete;
+        }
+        finally { FinishAttempt(state,complete,tag); }
+    }
+
     private static void CountPotion(KernelSession __instance,PotionModel __0,Creature? __1,out Tag? __state)
     {
         __state=null;if(owner.Value is not {} meter)return;

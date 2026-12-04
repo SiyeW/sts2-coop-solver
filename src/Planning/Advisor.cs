@@ -20,6 +20,7 @@ internal sealed partial class Advisor(SceneTree tree)
     public static void Attach()
     {
         SearchCapacity.Load();
+        RouteTurnClock.Install();
         SimulationMeter.Install();
         ChoiceLayout.Install();
         ContinuationHistory.Install();
@@ -57,7 +58,7 @@ internal sealed partial class Advisor(SceneTree tree)
         bool keepFocus=automatic && tree.Root.HasFocus();
         if(!automatic || !window.IsShown)window.Open();
         if(window.Panel is {} detached && hudFrame!=null && hudRoom!=null && hudNet!=null)
-            detached.Update(hudFrame,hudNet.NetId,!FollowingHost,canSolve,hudRoom.RoundNumber,
+            detached.Update(hudFrame,hudNet.NetId,!FollowingHost,canSolve,RouteTurnClock.Current(hudRoom),
                 hudNet.Type==MegaCrit.Sts2.Core.Multiplayer.Game.NetGameType.Client,
                 hudNet.Type==MegaCrit.Sts2.Core.Multiplayer.Game.NetGameType.Host?broadcastRoutes:null,targetNames,
                 (RunManager.Instance.ActionQueueSet.NextActionId,KernelSession.LiveRevision));
@@ -161,8 +162,6 @@ internal sealed partial class Advisor(SceneTree tree)
             {
                 RecordInputGroup(SlCache.CaptureGroup(live!,tapeInputs.ToArray()));
             }
-            if(live!=null && beforeReady.Count>0)
-                foreach(var seat in beforeReady.Where(pair=>pair.Value.Root.TurnNumber!=live.RoundNumber).Select(pair=>pair.Key).ToArray())beforeReady.Remove(seat);
             // Keep the opening and actual moves available for a later local search.
             if(hotkey && (playing || hudRoom!=null || window!=null))OpenRoute();
             if(FollowingHost)
@@ -300,7 +299,8 @@ internal sealed partial class Advisor(SceneTree tree)
         if(host.rejectedPosition.HasValue)host.ClearCaptureWarnings();
         try
         {
-            var captured=KernelSession.Capture(live);
+            var captured=KernelSession.CaptureObserved(live,
+                ReferenceEquals(live,host.observedBoard)?host.ReadObservedHealth:null);
             if(captured.ProjectionDifferences.Count==0){host.ClearCaptureWarnings();return captured;}
             host.captureWarnings=captured.ProjectionDifferences.Select(s=>"盘面与模拟不一致："+s).ToArray();
             GD.PrintErr("[CoopSolver] "+string.Join("\n",host.captureWarnings));
@@ -334,7 +334,7 @@ internal sealed partial class Advisor(SceneTree tree)
         if(active.Length==0)return false;
         var capturedStamp=BoardStamp(live);
         caseStarted=true;board=live;participants=players;actors=active;root=captured;
-        stamp=capturedStamp;rootRound=live.RoundNumber;
+        stamp=capturedStamp;rootRound=captured.TurnNumber;
         initialActionId=RunManager.Instance.ActionQueueSet.NextActionId;
         revision=KernelSession.LiveRevision;
         if (caseOutput != null)
@@ -409,7 +409,7 @@ internal sealed partial class Advisor(SceneTree tree)
 
     private static string FormatSteps(CombatState board,System.Collections.Generic.IReadOnlyList<KernelTeamSearch.Action> route,int? startRound=null,KernelSession? frozen=null,System.Collections.Generic.IReadOnlyDictionary<uint,string>? positions=null)
     {
-        var s=new StringBuilder("第 ").Append(startRound??board.RoundNumber).Append(" 回合");
+        var s=new StringBuilder("第 ").Append(startRound??RouteTurnClock.Current(board)).Append(" 回合");
         void AppendChoice(KernelChoice choice)
         {
             int seat=board.Players.ToList().FindIndex(p=>p.NetId==choice.Owner)+1;

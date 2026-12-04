@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using CoopBots.Kernel;
+using Hot=CoopBots.Kernel.ReferenceHot;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Commands;
@@ -32,7 +33,13 @@ internal sealed partial class Advisor
     private CombatState? openingMenuRoom;
     private KernelSession? openingMenuRoot;
     private OpeningChoiceProbe? openingMenuProbe;
+    private OpeningChoiceProbe.VerifiedOpening? openingRouteHandoff;
+    private PackedGameplaySearch.Input? packedOpeningInput;
+    private PackedGameplaySearch.RetainedBattle? packedBattle;
+    private readonly Dictionary<(ulong Owner,string Source),(Hot.HotOpeningMenu Menu, CardModel[] Cards)> packedOpeningMenus=new();
     private readonly Dictionary<ulong,string> reservingOpeningChoice=new();
+    private readonly Dictionary<ulong,NativeAutoMenu.Offer> reservingOffers=new();
+    private readonly Dictionary<(ulong Owner,uint Id),NativeAutoMenu.Offer> openingOffers=new();
     private readonly Dictionary<(ulong Owner,uint Id),string> openingMenuIds=new();
     private readonly List<OpeningChoiceProbe.Resolved> openingMenuAnswers=new();
     private ((ulong Owner,string Source) Key,NativeAutoMenu.Offer Offer)? openingOffer;
@@ -57,16 +64,21 @@ internal sealed partial class Advisor
     }
     // The choice ID is reserved synchronously by FromChooseACardScreen. Keep the
     // call's actual offers so a first-turn relic's selector cannot claim this ID.
-    private static void OnChooseOneStarted(IReadOnlyList<CardModel> __1,Player __2,out bool __state)
+    private static void OnChooseOneStarted(IReadOnlyList<CardModel> __1,Player __2,bool __3,out bool __state)
     {
         var advisor=menuObserver;
+        if (advisor?.observedChoiceSync!=null && __1.Count>0)
+            advisor.reservingOffers[__2.NetId]=NativeAutoMenu.CaptureOffer(__1,__3?0:1,1);
         __state=advisor?.openingMenuRoot!=null && __1.Count==2 &&
             __1.Any(card=>card.Id.Entry=="SLOTH") && __1.Any(card=>card.Id.Entry=="AMNESIA") &&
             advisor.reservingOpeningChoice.TryAdd(__2.NetId,OpeningChoiceProbe.Dominion);
+        if (__state)
+            advisor!.CapturePackedOpeningMenu(__2,OpeningChoiceProbe.Dominion,__1,1,1);
     }
 
     private static void OnChooseOneReserved(Player __2,bool __state)
     {
+        menuObserver?.reservingOffers.Remove(__2.NetId);
         if(__state)menuObserver?.reservingOpeningChoice.Remove(__2.NetId);
     }
 
@@ -76,32 +88,54 @@ internal sealed partial class Advisor
         __state=__4 is GamblingChip && advisor?.openingMenuRoot!=null &&
             ReferenceEquals(advisor.openingMenuRoom,CombatManager.Instance.DebugOnlyGetState()) &&
             advisor.reservingOpeningChoice.TryAdd(__1.NetId,OpeningChoiceProbe.GamblingChip);
+        if (__state && __1.PlayerCombatState?.Hand.Cards is { } cards && cards.Count>0)
+        {
+            advisor!.reservingOffers[__1.NetId]=NativeAutoMenu.CaptureOffer(cards,0,cards.Count);
+            advisor.CapturePackedOpeningMenu(__1,OpeningChoiceProbe.GamblingChip,cards,0,cards.Count);
+        }
     }
 
     private static void OnOpeningDiscardReserved(Player __1,bool __state)
     {
-        if(__state)menuObserver?.reservingOpeningChoice.Remove(__1.NetId);
+        if (__state)
+        {
+            menuObserver?.reservingOffers.Remove(__1.NetId);
+            menuObserver?.reservingOpeningChoice.Remove(__1.NetId);
+        }
     }
 
-    private static void OnBeforePlayerSetup()
+    private static void OnBeforePlayerSetup(Player __1)
     {
         var advisor=menuObserver;
         if(advisor==null || CombatManager.Instance.DebugOnlyGetState() is not {} room ||
-            room.RoundNumber!=1 || ReferenceEquals(advisor.openingMenuRoom,room) ||
+            RouteTurnClock.Current(room)!=1 || ReferenceEquals(advisor.openingMenuRoom,room) ||
             !KernelSession.HasOpeningChoice(room) && !room.Players.Any(player=>player.Relics.Any(relic=>relic is GamblingChip)))return;
         advisor.ClearOpeningMenu();
         advisor.openingMenuRoom=room;
         advisor.WatchNativeInput(room);
-        try{advisor.openingMenuRoot=KernelSession.Capture(room);}
+        try
+        {
+            advisor.openingMenuRoot=KernelSession.CaptureObserved(room,
+                ReferenceEquals(room,advisor.observedBoard)?advisor.ReadObservedHealth:null);
+            if (ReferenceEquals(__1,room.Players[0]))
+            {
+                advisor.packedOpeningInput=PackedGameplaySearch.Capture(room,advisor.openingMenuRoot,null,__1,advisor.Memory,advisor.packedBattle);
+                advisor.packedBattle=advisor.packedOpeningInput?.Battle;
+            }
+        }
         catch(Exception error) when(error is not OutOfMemoryException)
         {Godot.GD.PrintErr("[CoopSolver] Opening choice capture: "+error.GetBaseException().Message);}
     }
 
-    private void ClearOpeningMenu()
+    private void ClearOpeningMenu(bool retainHandoff=false)
     {
+        if (!retainHandoff)openingRouteHandoff=null;
         openingMenuProbe?.Cancel();openingMenuProbe=null;openingMenuRoot=null;
         reservingOpeningChoice.Clear();openingMenuIds.Clear();openingMenuAnswers.Clear();
         openingOffer=null;openingAnswerUnverified=false;
+        packedOpeningInput=null;
+        packedOpeningMenus.Clear();
+        openingOffers.Clear();
     }
 
     private bool CanSearchOpeningMenu(CombatState? room)=>
@@ -113,9 +147,9 @@ internal sealed partial class Advisor
         if(openingMenuRoom!=null && !ReferenceEquals(openingMenuRoom,room))
         {ClearOpeningMenu();openingMenuRoom=null;}
         if(!ReferenceEquals(openingMenuRoom,room) || openingMenuRoot is not {} before)return;
-        if(room.RoundNumber!=1 || room.Players.All(player=>!player.Creature.IsAlive ||
+        if(RouteTurnClock.Current(room)!=1 || room.Players.All(player=>!player.Creature.IsAlive ||
             player.PlayerCombatState?.Phase==PlayerTurnPhase.Play) && !NativeAutoMenu.SelectionVisible())
-        {ClearOpeningMenu();nextHud=0;return;}
+        {ClearOpeningMenu(retainHandoff:RouteTurnClock.Current(room)==1);nextHud=0;return;}
         if(resultsHidden || manuallyPaused || FollowingHost || openingAnswerUnverified ||
             !ReferenceEquals(observedBoard,room) || openingMenuIds.Count==0 ||
             !searchEnabled && openingMenuIds.Values.Contains(OpeningChoiceProbe.GamblingChip))return;
@@ -129,10 +163,17 @@ internal sealed partial class Advisor
             if(openingOffer is not {} known || known.Key!=key || !known.Offer.Same(offer))
             {
                 openingOffer=(key,offer);
+                RememberOpeningRoute();
                 openingMenuProbe?.Cancel();openingMenuProbe=null;
             }
         }
-        openingMenuProbe??=new(before,Memory,evaluation,openingMenuAnswers.ToArray(),openingOffer);
+        if (openingMenuProbe==null)
+        {
+            var packed = packedOpeningInput is {} input && packedOpeningMenus.Count>0
+                ? input with {Policy=input.Policy with {OpeningMenus=packedOpeningMenus.Values.Select(row=>row.Menu).ToArray()}}
+                : null;
+            openingMenuProbe = new(before,Memory,evaluation,openingMenuAnswers.ToArray(),openingOffer,packed);
+        }
         openingMenuProbe.Pump();
     }
 
@@ -155,7 +196,12 @@ internal sealed partial class Advisor
         if(openingMenuRoot!=null && reservingOpeningChoice.TryGetValue(player.NetId,out string? openingSource))
         {
             if(openingMenuIds.TryAdd(key,openingSource))
-            {openingMenuProbe?.Cancel();openingMenuProbe=null;nextHud=0;share?.RefreshGraph();}
+            {
+                if (reservingOffers.TryGetValue(player.NetId,out var offer))
+                    openingOffers[key]=offer;
+                RememberOpeningRoute();
+                openingMenuProbe?.Cancel();openingMenuProbe=null;nextHud=0;share?.RefreshGraph();
+            }
             return;
         }
         if(openingMenuIds.ContainsKey(key) || nativeChoices.ContainsKey(key) || hudRoom==null)return;
@@ -165,18 +211,20 @@ internal sealed partial class Advisor
         if(observedExecutor?.CurrentlyRunningAction is {} action)
             openChoices.TryGetValue(action,out pending);
         pending??=openChoices.Values.LastOrDefault(s=>s.Waiting && s.Action.OwnerId==player.NetId);
+        int routeTurn=RouteTurnClock.Current(hudRoom);
         bool enemyTurn=hudRoom.CurrentSide==CombatSide.Enemy;
         bool sideEnding=enemyTurn || player.PlayerCombatState?.Phase==PlayerTurnPhase.End;
         if(pending==null && ReferenceEquals(turnStartRoom,hudRoom) && turnStartPending?.Root is {} start &&
-            (hudRoom.RoundNumber>start.TurnNumber ||
-             hudRoom.RoundNumber==start.TurnNumber && sideEnding))
+            (routeTurn>start.TurnNumber || routeTurn==start.TurnNumber && sideEnding))
             pending=turnStartPending;
         if(pending==null)return;
         if(sideEnding && ReferenceEquals(pending,turnStartPending) &&
-            hudRoom.RoundNumber==pending.Root?.TurnNumber)
+            routeTurn==pending.Root?.TurnNumber)
             pending.EndMenus.Add(key);
         nativeChoices[key]=pending;
         if(!pending.ObservedMenus.Contains(key))pending.ObservedMenus.Add(key);
+        if (reservingOffers.TryGetValue(player.NetId,out var observed))
+            pending.ObserveOffer(key,observed);
         OnChoiceWaiting(pending);
         nextHud=nextChoicePaint=0;share?.RefreshGraph();
     }
@@ -185,34 +233,31 @@ internal sealed partial class Advisor
         var key=(player.NetId,id);
         if(openingMenuIds.Remove(key,out var source))
         {
-            if(ReadOpeningAnswer(player,source,result) is {} answer)openingMenuAnswers.Add(answer);
+            if (openingOffers.Remove(key,out var offer) && NativeAutoMenu.ReadAnswer(offer,result) is {} answer)
+            {
+                RecordPackedOpeningAnswer(player,source,answer);
+                openingMenuAnswers.Add(new(player.NetId,source,answer));
+            }
             else openingAnswerUnverified=true;
             openingOffer=null;
+            RememberOpeningRoute();
             openingMenuProbe?.Cancel();openingMenuProbe=null;nextHud=0;share?.RefreshGraph();
             return;
         }
         if(!nativeChoices.Remove(key,out var pending))return;
-        CheckVisibleChoice(pending,player,id,result);
-        RecordConfirmedMenu(pending,key,player,result);
-        if(pending.EndMenus.Contains(key) && result.type==PlayerChoiceType.Index &&
-            result.indexes is {Count:1} indexes && hudRoom?.Enemies.Any(enemy=>
-                enemy.Monster is KnowledgeDemon { NextMove.Id:"CURSE_OF_KNOWLEDGE_MOVE" })==true)
-        {
-            pending.ResolvedEnemyChoices[player.NetId]=indexes[0];
-            if(nativeChoices.Keys.Any(pending.EndMenus.Contains))
-            {
-                pending.Probe?.Cancel();pending.Probe=null;
-                pending.PotionRows=Array.Empty<PotionRoute<DisplayedPotion>>();pending.LastOptions=null;
-                if(!pending.Accepts(pending.ActiveRecommendations))pending.ActiveRecommendations=Array.Empty<KernelChoice>();
-                if(!pending.Accepts(pending.Choices))pending.Choices=Array.Empty<KernelChoice>();
-                if(pending.Rendered!=null && !pending.Accepts(HandChoiceProbe.FirstChoices(pending.Rendered)))
-                {pending.Rendered=null;pending.Display=null;}
-            }
-        }
+        var observedAnswer=pending.ReadAnswer(key,result);
+        CheckVisibleChoice(pending,player,id,result,observedAnswer);
+        RecordConfirmedMenu(pending,key,player,result,observedAnswer);
+        // Future prompts in this same action can only use the choices already made.
+        // The completed action is still eligible for its existing route receipt.
+        if(observedAnswer!=null && (nativeChoices.Values.Any(waiting=>ReferenceEquals(waiting,pending)) ||
+            openChoices.ContainsKey(pending.Action) || ReferenceEquals(turnStartPending,pending)))
+            pending.ConfirmOffer(key,observedAnswer);
         FinishSettledChoice(pending);
     }
 
-    private void CheckVisibleChoice(PendingHand pending,Player player,uint id,NetPlayerChoiceResult result)
+    private void CheckVisibleChoice(PendingHand pending,Player player,uint id,NetPlayerChoiceResult result,
+        NativeAutoMenu.ConfirmedAnswer? answer)
     {
         // Preserve a confirmed action through its menu only when this answer
         // agrees with the route that was being shown.
@@ -232,37 +277,48 @@ internal sealed partial class Advisor
             if(active.Length==1)expected=active[0];
         }
         if(expected==null)return;
-        bool? matches=result.type switch
-        {
-            PlayerChoiceType.CombatCard when result.combatCards is {} cards=>MatchesCombatCardReceipt(player,expected,cards),
-            PlayerChoiceType.Index when result.indexes is {} indexes && expected.Options is {} options=>
-                indexes.All(index=>(uint)index<(uint)options.Count) &&
-                indexes.Select(index=>options[index]).SequenceEqual(expected.Cards),
-            _=>null
-        };
-        if(matches!=false)return;
+        if(MatchChoiceReceipt(player,expected,result,answer)!=false)return;
         if(openChoices.ContainsKey(pending.Action))rejectedRouteChoices.Add(pending.Action);
         ClearRouteCarry();
     }
 
-    private void RecordConfirmedMenu(PendingHand pending,(ulong Owner,uint Id) key,Player player,NetPlayerChoiceResult result)
+    internal static bool? MatchChoiceReceipt(Player player,KernelChoice choice,NetPlayerChoiceResult result,
+        NativeAutoMenu.ConfirmedAnswer? answer)
+    {
+        if(choice.Owner!=player.NetId)return false;
+        if(result.type==PlayerChoiceType.CombatCard && result.combatCards is {} cards &&
+            choice.Pile is PileType.Hand or PileType.Draw or PileType.Discard or PileType.Exhaust)
+            return MatchesCombatCardReceipt(player,choice,cards);
+        return answer?.Matches(choice);
+    }
+
+    private void RecordConfirmedMenu(PendingHand pending,(ulong Owner,uint Id) key,Player player,NetPlayerChoiceResult result,
+        NativeAutoMenu.ConfirmedAnswer? answer)
     {
         confirmedMenus.Remove(pending.Action);
         if(pending.Rendered is not {Ending.Verified:true,Steps.Length:>1} line ||
-            pending.EndMenus.Contains(key) || result.type!=PlayerChoiceType.CombatCard ||
-            result.combatCards is not {} selected)return;
+            pending.EndMenus.Contains(key))return;
         var menus=HandChoiceProbe.FirstChoices(line).Where(choice=>!IsEndChoice(choice) && choice.Options is {Count:>0}).ToArray();
         int ordinal=pending.ObservedMenus.TakeWhile(observed=>observed!=key)
             .Count(observed=>observed.Owner==player.NetId && !pending.EndMenus.Contains(observed));
         var choice=menus.Where(menu=>menu.Owner==player.NetId).ElementAtOrDefault(ordinal);
-        if(choice==null || !MatchesCombatCardReceipt(player,choice,selected))return;
+        bool matched=choice!=null && MatchChoiceReceipt(player,choice,result,answer)==true;
+        if(!matched){pending.MatchingMenuReceipts.Remove(key);return;}
         if(!ReferenceEquals(pending.MatchingMenuRoute,line))
         {
             pending.MatchingMenuRoute=line;
             pending.MatchingMenuReceipts.Clear();
         }
         pending.MatchingMenuReceipts.Add(key);
-        if(pending.MatchingMenuReceipts.Count==menus.Length)confirmedMenus.AddOrUpdate(pending.Action,line);
+        if(pending.MatchingMenuReceipts.Count!=menus.Length)return;
+        if(pending.CompletedInput==null)
+        {
+            confirmedMenus.AddOrUpdate(pending.Action,line);
+            return;
+        }
+        if(liveAdvisor?.completedInputs is not {} inputs)return;
+        int index=inputs.FindIndex(input=>ReferenceEquals(input,pending.CompletedInput));
+        if(index>=0)inputs[index]=pending.CompletedInput=pending.CompletedInput with {ConfirmedMenu=line};
     }
 
     internal static bool MatchesCombatCardReceipt(Player player,KernelChoice choice,IReadOnlyList<NetCombatCard> selected)
@@ -288,22 +344,52 @@ internal sealed partial class Advisor
         return true;
     }
 
-    private static OpeningChoiceProbe.Resolved? ReadOpeningAnswer(Player player,string source,NetPlayerChoiceResult result)
+    private void RememberOpeningRoute()
     {
-        if(source==OpeningChoiceProbe.Dominion && result.type==PlayerChoiceType.Index && result.indexes is {Count:1} indexes)
-            return new(player.NetId,source,Index:indexes[0]);
-        if(source!=OpeningChoiceProbe.GamblingChip || result.type!=PlayerChoiceType.CombatCard ||
-            result.combatCards is not {} cards || player.PlayerCombatState?.Hand.Cards is not {} hand)return null;
-        var options=hand.ToArray();
-        var tokens=KernelChoice.MenuTokens(options);
-        var picked=new List<KernelChoiceCard>(cards.Count);
-        foreach(var id in cards)
+        if (openingAnswerUnverified)
         {
-            int slot=Array.IndexOf(options,id.ToCardModelOrNull());
-            if(slot<0)return null;
-            picked.Add(tokens[slot]);
+            openingRouteHandoff=null;
+            return;
         }
-        return new(player.NetId,source,Cards:picked.ToArray());
+
+        bool Fits(OpeningChoiceProbe.VerifiedOpening route)
+            => openingMenuAnswers.All(answer=>route.Menus.Any(answer.Matches));
+        if (openingMenuProbe?.VerifiedRoute is {} candidate && Fits(candidate))
+            openingRouteHandoff=candidate;
+        else if (openingRouteHandoff is {} retained && !Fits(retained))
+            openingRouteHandoff=null;
+    }
+
+    private InteractiveSearch.Line? TakeOpeningRoute(CombatState room,KernelSession actual)
+    {
+        var route=openingRouteHandoff;
+        openingRouteHandoff=null;
+        return route!=null && ReferenceEquals(room,openingMenuRoom) && route.Matches(actual)
+            ? route.Line with { FoundAt=-1,FoundNodes=0,RequireSameEnding=true } : null;
+    }
+
+    private void CapturePackedOpeningMenu(Player owner,string source,IReadOnlyList<CardModel> options,int min,int max)
+    {
+        if (packedOpeningInput == null || openingMenuRoom is not { } room)
+            return;
+        int seat = Array.IndexOf(room.Players.ToArray(),owner);
+        if (seat < 0)
+            return;
+        var cards = options.ToArray();
+        var keys = cards.Select(card=>Hot.HotImportSupport.FormatLiveChoiceCardKey(card)).ToArray();
+        packedOpeningMenus[(owner.NetId,source)] = (new Hot.HotOpeningMenu(seat,source,min,max,keys,null),cards);
+    }
+
+    private void RecordPackedOpeningAnswer(Player owner,string source,NativeAutoMenu.ConfirmedAnswer answer)
+    {
+        if (packedOpeningInput == null)
+            return;
+        var key=(owner.NetId,source);
+        if (packedOpeningMenus.TryGetValue(key,out var observed) &&
+            observed.Cards.SequenceEqual(answer.Offered.Cards))
+            packedOpeningMenus[key]=(observed.Menu with {Answer=answer.Slots},observed.Cards);
+        else
+            packedOpeningInput=null;
     }
 
     private void FinishSettledChoice(PendingHand pending)
@@ -356,10 +442,7 @@ internal sealed partial class Advisor
             nativeChoices.TryGetValue(menu,out var slot) && ReferenceEquals(slot,pending));
         if(latest==default || hudRoom?.Players.FirstOrDefault(player=>player.NetId==local) is not {} actor ||
             NativeAutoMenu.ObserveOffer(actor) is not {} offer)return;
-        bool end=pending.EndMenus.Contains(latest);
-        int ordinal=pending.ObservedMenus.TakeWhile(opened=>opened!=latest).Count(opened=>
-            opened.Owner==local && pending.EndMenus.Contains(opened)==end);
-        pending.ObserveOffer(local,ordinal,end,offer);
+        pending.ObserveOffer(latest,offer);
     }
 
     private HudPotionMenu? ChoiceMenu(CombatState room)
@@ -402,7 +485,7 @@ internal sealed partial class Advisor
         if(prompts.Count==0)return null;
         var party=room.Players.Select((player,index)=>new HudSeat(player.NetId,playerNames.ElementAtOrDefault(index)??$"P{index+1}",
             "",null,null,false,false,null,Color:CharacterInk(player.Character))).ToArray();
-        return new(room.RoundNumber,party,prompts.ToArray());
+        return new(RouteTurnClock.Current(room),party,prompts.ToArray());
     }
 
     private void FinishPotionHook(GameAction action)
@@ -430,13 +513,13 @@ internal sealed partial class Advisor
         potionHooks.Clear();
         foreach(var pending in nativeChoices.Values.Distinct())pending.Probe?.Cancel();
         turnStartPending?.Probe?.Cancel();
-        turnStartPending=null;turnStartRoom=null;nativeChoices.Clear();
+        turnStartPending=null;turnStartRoom=null;nativeChoices.Clear();reservingOffers.Clear();
     }
     private void CloseSettledTurnStart(CombatState room)
     {
         // One seat can enter Play before a teammate's turn-start selector has
         // opened. Keep the capture through that round; the next end input replaces it.
-        if(turnStartPending?.Root is {} start && room.RoundNumber>start.TurnNumber+1 && nativeChoices.Count==0)
+        if(turnStartPending?.Root is {} start && RouteTurnClock.Current(room)>start.TurnNumber+1 && nativeChoices.Count==0)
             ClearNativeChoices();
     }
 }

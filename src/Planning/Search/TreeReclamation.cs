@@ -13,6 +13,18 @@ internal sealed class TreeReclamation(long target)
     private readonly object visited=new();
     private readonly HashSet<Node> pinned=new();
     private readonly HashSet<Scope> scopes=new();
+    private readonly HashSet<Node> proofRoots=new();
+
+    internal void PreserveProof(AnytimeSearch.ProofPosition point)
+    {
+        pending.Push(point.Node);
+        Pin(point.Node);
+        AddScope(point.Scope);
+        proofRoots.Add(point.Node);
+    }
+
+    private bool CanRemoveLeaf(Node node)
+        => node.Parent is {} parent && (!pinned.Contains(parent) || proofRoots.Contains(parent));
     private readonly SearchTreeMemory.Survey estimate=new(null,Array.Empty<AnytimeSearch>());
     private readonly Stack<Node> pending=new();
     private readonly PriorityQueue<Node,(int Confidence,double Score,int Depth)> candidates=new();
@@ -54,7 +66,7 @@ internal sealed class TreeReclamation(long target)
 
     private void Offer(Node node)
     {
-        if(IsLeaf(node) && (node.Parent==null || pinned.Contains(node.Parent)))return;
+        if(IsLeaf(node) && !CanRemoveLeaf(node))return;
         var end=node.BestTerminal?.ReachedEnd;
         double score=node.Visits>0?node.Sum/node.Visits:0;
         int band=node.Evidence?.Full==true?0:node.Evidence?.Solved!=null?1:end is {Victory:true,Verified:true}?3:2;
@@ -123,8 +135,20 @@ internal sealed class TreeReclamation(long target)
 
     private static void ForgetCoverage(AnytimeSearch.NodeEvidence evidence,bool cut)
     {
-        if(cut && evidence.Qualified && evidence.Upper!=null)
-            evidence.CompactedUpper=evidence.Upper;
+        if(evidence.Qualified)
+        {
+            if(cut && evidence.Upper!=null)evidence.CompactedUpper=evidence.Upper;
+            // Coverage already certified remains a lower bound. A later
+            // traversal can overlap it, so readers take the greater bound.
+            if(evidence.CoverageTarget is {} target && evidence.Fraction>0 &&
+                (evidence.CompactedCoverageTarget==null || evidence.Fraction>evidence.CompactedFraction ||
+                evidence.Fraction==evidence.CompactedFraction &&
+                    AnytimeSearch.Compare(target,evidence.CompactedCoverageTarget)<0))
+            {
+                evidence.CompactedCoverageTarget=target;
+                evidence.CompactedFraction=evidence.Fraction;
+            }
+        }
         evidence.Full=evidence.Terminal!=null;
         evidence.Upper=evidence.LocalUpper;
         evidence.CoverageTarget=null;evidence.Fraction=0;
@@ -138,7 +162,7 @@ internal sealed class TreeReclamation(long target)
         while(Bytes<target-target/10 && candidates.TryDequeue(out var node,out _))
         {
             bool leaf=IsLeaf(node);
-            if(leaf && (node.Parent==null || pinned.Contains(node.Parent)))continue;
+            if(leaf && !CanRemoveLeaf(node))continue;
             long largest=target-Bytes+slack;
             long size=EstimateCut(node,largest,leaf);
             if(size>largest)

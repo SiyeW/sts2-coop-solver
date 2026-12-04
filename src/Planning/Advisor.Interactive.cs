@@ -17,6 +17,10 @@ internal sealed partial class Advisor
     private string? CurrentWorkerError=>root!=null && ReferenceEquals(root,failedWorkerRoot)?workerError:null;
     private void ClearWorkerError(){failedWorkerRoot=null;workerError=null;}
     private int generation;
+    private InteractiveSearch.Output? presentedSearch;
+    private InteractiveSearch.Output? SearchPresentation =>
+        engine!=null && root!=null && ReferenceEquals(boundRoot,root) && presentedSearch?.Generation==generation
+            ? presentedSearch : null;
     private InteractiveSearch.Line? shownLine,lastPublication,pendingSuffix;
     // Keep displayed wins for immediate handoff, including lines with the same first input.
     // The battle exchange retains the compact recipes across later live positions.
@@ -146,7 +150,7 @@ internal sealed partial class Advisor
     }
     private OrderedMove? ConfirmedOrder=>orderedMove is {} order && ReferenceEquals(order.Observed,root) &&
         (pausedRoute?.OrderConfirmed==true ||
-            engine?.Latest is {OrderConfirmed:true} published && published.Generation==generation)?order:null;
+            SearchPresentation is {OrderConfirmed:true})?order:null;
 
     private static int[]? ConsumeOrder(InteractiveSearch.Line original,RouteGraphBook.VerifiedRound turn,
         IReadOnlyList<int> previous,IEnumerable<Played> played,KernelSession origin)
@@ -220,7 +224,12 @@ internal sealed partial class Advisor
         if(displayedPotion?.Line is {} selected && ReferenceEquals(potionRoot,previousRoot))
         {shownLine=selected;earlierPlan=displayedPotion.Result.Hud;}
         var activeOrder=orderedMove;orderedMove=null;
-        bool canDeviate=HasDepartureEvidence(shownLine,previousRoot,completedInputs);
+        RouteDependencies.Edge[]? dependencies=null;
+        if(previousRoot!=null && earlierPlan!=null && shownLine!=null &&
+            (owner??this).dependencyGraphs.TryGet(earlierPlan,previousRoot,shownLine,previousRoot.TurnNumber,out var verifiedRound) &&
+            verifiedRound?.Entry.Round.Start==0)
+            dependencies=verifiedRound.Entry.Graph.Dependencies;
+        bool canDeviate=HasDepartureEvidence(shownLine,previousRoot,completedInputs,dependencies);
         bool readyOnly=completedInputs.Count>0 && completedInputs.All(input=>input.Kind is "end" or "undo");
         pendingSuffix=null;lastPublication=null;pendingCheckVisible=false;pendingInputMatched=!canDeviate;lastTrim="";pendingReadyWork=0;
         transitionPlan=earlierPlan;
@@ -241,12 +250,16 @@ internal sealed partial class Advisor
                     !before.Root.PlanningState(fresh.Party.Select(p=>p.NetId)).Matches(actual))continue;
                 // Restore the verified route and its graph at the exact board
                 // that was active before the reversible ready action.
-                root=before.Root;meter=before.Meter??meter;
+                root=before.Root;
+                if(before.Meter is {} restoredMeter)meter=restoredMeter;
+                else meter.PreserveVerifiedReadyWork(before.Work);
                 savedResult=before.Result;shownLine=pendingSuffix=before.Line;
                 if(before.Result.Hud is {} restoredPlan && before.Line is {} restored &&
                     controller.dependencyGraphs.TryGet(restoredPlan,before.Root,restored,
                     fresh.TurnNumber,out var verified) && verified!=null)
                     controller.presentedRoute=new(restoredPlan,before.Root,new(fresh.TurnNumber,Array.Empty<int>()),restored,verified);
+                foreach(var reopened in completedInputs.Where(input=>input.Kind=="undo"))
+                    controller.beforeReady.Remove(reopened.Seat);
                 transitionPlan=null;routeDiverged=false;liveMessage="";
                 controller.nextHud=0;
                 return;
@@ -330,7 +343,7 @@ internal sealed partial class Advisor
             {
                 var step=shownLine.Steps[i];
                 if(step.Card==null || step.Choices is {Count:>0} || step.TurnStartChoices is { } t &&
-                    (t.ToRound!=t.FromRound || t.Choices.Count!=0))break;
+                    (t.StartsPlayerPhase || t.Choices.Count!=0))break;
                 if(!completedInputs[0].Matches(step,previousRoot))continue;
                 if(at>=0){at=-1;break;}
                 at=i;
@@ -353,7 +366,8 @@ internal sealed partial class Advisor
         RejectLiveRoute(deviated:canDeviate);
     }
 
-    internal static bool HasDepartureEvidence(InteractiveSearch.Line? line,KernelSession? origin,IReadOnlyList<Played> inputs)
+    internal static bool HasDepartureEvidence(InteractiveSearch.Line? line,KernelSession? origin,IReadOnlyList<Played> inputs,
+        IReadOnlyList<RouteDependencies.Edge>? dependencies=null)
     {
         if(!inputs.Any(input=>input.Kind is "end" or "undo"))return inputs.Count!=0;
         if(origin==null || line is not {Ending.Verified:true})
@@ -365,25 +379,40 @@ internal sealed partial class Advisor
         int closing=Array.FindIndex(line.Steps,StartsTurn);
         int length=closing<0?line.Steps.Length:closing;
         var readySeats=new HashSet<ulong>();
-        var required=new List<KernelTeamSearch.Action>();
+        var required=new List<int>();
+        var readySteps=new Dictionary<ulong,int>();
         for(int i=0;i<length;i++)
         {
             var move=line.Steps[i];
-            if(move.EndTurn)readySeats.Add(move.Player.NetId);
-            else if(!readySeats.Contains(move.Player.NetId))required.Add(move);
+            if(move.EndTurn)
+            {
+                readySeats.Add(move.Player.NetId);
+                readySteps.TryAdd(move.Player.NetId,i);
+            }
+            else if(!readySeats.Contains(move.Player.NetId))required.Add(i);
         }
         var skipped=new HashSet<ulong>();
+        var consumed=new HashSet<int>();
         foreach(var input in inputs)
         {
+            bool readyStep=readySteps.TryGetValue(input.Seat,out int end);
             if(input.Kind=="end")
             {
-                if(required.Any(move=>move.Player.NetId==input.Seat))skipped.Add(input.Seat);
+                if(required.Any(index=>line.Steps[index].Player.NetId==input.Seat))skipped.Add(input.Seat);
+                else if(readyStep)consumed.Add(end);
             }
-            else if(input.Kind=="undo")skipped.Remove(input.Seat);
+            else if(input.Kind=="undo")
+            {
+                skipped.Remove(input.Seat);
+                if(readyStep)consumed.Remove(end);
+            }
             else
             {
-                if(required.Count==0 || !input.Matches(required[0],origin))return true;
-                required.RemoveAt(0);
+                int at=required.FindIndex(index=>line.Steps[index].Player.NetId==input.Seat);
+                if(at<0 || !input.Matches(line.Steps[required[at]],origin))return true;
+                int next=required[at];
+                if(dependencies?.Any(edge=>edge.After==next && !consumed.Contains(edge.Before))==true)return true;
+                consumed.Add(next);required.RemoveAt(at);
             }
         }
         return skipped.Count!=0;
@@ -588,6 +617,7 @@ internal sealed partial class Advisor
         presentedRoute=startingRoute=null;
         openingHistory.Clear();ClearLiveHistory();
         openingChanges.Reset();liveChanges.Reset();
+        openingRouteHandoff=null;packedBattle=null;
         openingPotion.Manual=livePotion.Manual=null;playbackCandidate=null;
         hud?.ResetLiveDisplay();window?.Panel.ResetLiveDisplay();
         reuseSavedSearch=false;localRoutes=null;
@@ -604,6 +634,7 @@ internal sealed partial class Advisor
             side.engine?.RetireForRestart();side.engine=null;side.boundRoot=null;side.meter=new SimulationMeter();
             side.savedResult=null;side.archivedSeed=null;side.pendingRouteArchive=null;
             side.shownLine=side.pendingSuffix=side.lastPublication=null;
+            side.presentedSearch=null;
             side.ClearRecommendations();side.orderedMove=null;side.openingCursor=null;
             side.openingGuides.Clear();side.openingGuideRoot=null;
             side.transitionPlan=null;side.pendingReadyWork=0;side.routeDiverged=side.pendingCheckVisible=side.pendingInputMatched=false;side.lastTrim=side.liveMessage="";
@@ -653,13 +684,15 @@ internal sealed partial class Advisor
         CancelPausedRoute();pausedInputs.Clear();pausedOrigin=null;
         if(!ReferenceEquals(boundRoot,root))
         {
-            boundRoot=root;generation++;lastPublication=null;
+            boundRoot=root;generation++;lastPublication=null;presentedSearch=null;
             engine??=new InteractiveSearch();
             var first=owner??this;
             bool atOpening=!Follow || capturedWitness!=null && capturedWitness==first.openingWitness;
             if(Follow && livePosition!=null)first.exchange?.Track(livePosition,meter);
             engine.Evaluation=first.evaluation;
-            engine.Bind(generation,root,actors,Follow,meter,pendingSuffix,atOpening?first.SeedDirectory:null,first.attempt,atOpening?(first.savedResult?.Seed??first.archivedSeed):first.localRoutes?.ForPosition(capturedWitness)?.Seed,first.exchange,livePosition,first.Memory);pendingSuffix=null;
+            var packedInput=PackedGameplaySearch.Capture(board,root,pendingSuffix,memory:first.Memory,battle:first.packedBattle);
+            if (packedInput?.Battle is {} retained)first.packedBattle=retained;
+            engine.Bind(generation,root,actors,Follow,meter,pendingSuffix,atOpening?first.SeedDirectory:null,first.attempt,atOpening?(first.savedResult?.Seed??first.archivedSeed):first.localRoutes?.ForPosition(capturedWitness)?.Seed,first.exchange,livePosition,first.Memory,packedInput);pendingSuffix=null;
         }
         var update=engine!.Latest;
         if(update?.Generation==generation)
@@ -668,26 +701,24 @@ internal sealed partial class Advisor
             {
                 if(update.Result!=null)RenderLine(update.Result);
                 failedWorkerRoot=root;workerError=update.Error;(owner??this).nextHud=0;
-                activeTime.Stop();engine.Release();engine=null;boundRoot=null;
+                activeTime.Stop();engine.Release();engine=null;boundRoot=null;presentedSearch=null;
                 GD.PrintErr("[CoopSolver] "+update.Error);return;
             }
-            if(update.SuffixFailed && pendingCheckVisible)
-            {
-                RejectLiveRoute(deviated:!pendingInputMatched);
-            }
-            if(update.RequestedSuffixVerified && pendingReadyWork>0)
-            {
-                meter.PreserveVerifiedReadyWork(pendingReadyWork);
-                pendingReadyWork=0;
+            var previous=presentedSearch;
+            // All renderers run on this thread. Publish the exact output
+            // applied here so a newer worker result cannot replace only its status.
+            presentedSearch=update;
+            if(previous?.Exhausted!=update.Exhausted || previous?.MinimumLossProven!=update.MinimumLossProven)
                 (owner??this).nextHud=0;
-            }
-            else if(update.SuffixFailed)pendingReadyWork=0;
+            ReadRequestedSuffix(update.RequestedSuffixVerified,update.SuffixFailed);
+            if(update.Preview is {} preview && !ReferenceEquals(lastPreviewLine,preview))
+                (owner??this).nextHud=0;
             if(update.Result is {} line && !ReferenceEquals(lastPublication,line))
             {
                 lastPublication=line;
                 RenderLine(line);
             }
-            if(update.SuffixVerified && pendingCheckVisible)
+            if(update.RequestedSuffixVerified && pendingCheckVisible)
             {
                 pendingCheckVisible=false;
                 if(lastTrim.Length>0)liveMessage=lastTrim.Split('·')[0]+"· 已复算可继续执行的步骤";
@@ -697,6 +728,22 @@ internal sealed partial class Advisor
         // Don't queue work faster than the render loop can consume. Both
         // modes share one serial worker regardless of UI refresh frequency.
         engine.Pump(true);
+    }
+
+    private void ReadRequestedSuffix(bool verified,bool failed)
+    {
+        if(failed)
+        {
+            if(pendingCheckVisible)RejectLiveRoute(deviated:!pendingInputMatched);
+            pendingReadyWork=0;
+            return;
+        }
+        if(verified && pendingReadyWork>0)
+        {
+            meter.PreserveVerifiedReadyWork(pendingReadyWork);
+            pendingReadyWork=0;
+            (owner??this).nextHud=0;
+        }
     }
 
     private void RenderLine(InteractiveSearch.Line value)

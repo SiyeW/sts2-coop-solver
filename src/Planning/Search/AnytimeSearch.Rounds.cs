@@ -49,9 +49,9 @@ internal sealed partial class AnytimeSearch
             int seat=(firstSeat+i)%party.Length;
             if(!state.CanAct(party[seat]))continue;
             var move=new Move(seat,MoveKind.End,-1,"",null);
-            if(!ActionFrontier.Apply(state,move,Array.Empty<int>(),out _,out var evidence,null,out var reason))
+            if(!ActionFrontier.Apply(state,move,Array.Empty<int>(),out _,out var receipt,null,out var reason))
             {Boundary(reason);return false;}
-            path=new RoundPath(path,new TreeStep(move,Array.Empty<int>(),evidence));
+            path=new RoundPath(path,new TreeStep(move,Array.Empty<int>(),receipt));
         }
         return state.HasTerminal || state.RoundsAdvanced>from;
     }

@@ -91,8 +91,17 @@ internal sealed class RouteShare
                 packet=packet with {Frame=packet.Frame with {PotionMenu=null}};
             lock(gate)
             {
-                if(ctx.Message.Token!=token || ctx.Message.Battle!=battle || ctx.Message.Sequence<=lastSeen ||
-                    ctx.SenderNetId!=hostId)return;
+                if(packet.Token!=token || packet.Battle!=battle || ctx.SenderNetId!=hostId)return;
+                if(packet.Sequence<=lastSeen)
+                {
+                    // A late certificate can fill a missing round. Keep the
+                    // current plan and status, and never join across versions.
+                    if(packet.PlanVersion!=0 && packet.PlanVersion==have && packet.Frame.Plan==null &&
+                        packet.Frame.Graphs?.Any(report=>report.Graph!=null)==true &&
+                        Remote is {Plan:not null} current && SameBoard(current,packet.Frame))
+                        Remote=CompleteFrame(current,packet.Frame);
+                    return;
+                }
                 received=(ctx.SenderNetId,MergePending(received?.Data,packet));
             }
         });
@@ -142,7 +151,7 @@ internal sealed class RouteShare
         var graphs=current.Graphs?.Select(report=>
             report.Graph==null && report.Error==null &&
             prior.Graphs.FirstOrDefault(old=>old.Round==report.Round)?.Graph is {Conservative:false} graph?
-                report with {Graph=graph}:report).ToArray()??prior.Graphs;
+                report with {Graph=graph,GraphOmitted=false}:report).ToArray()??prior.Graphs;
         return frame with {Graphs=graphs};
     }
 
@@ -222,13 +231,29 @@ internal sealed class RouteShare
             yield return frame;
         }
         if(frame.Graphs is not {} graphs || !graphs.Any(round=>round.Graph!=null))yield break;
-        HudRoundGraph WithoutGraph(HudRoundGraph round)=>round.Graph is {} graph?
-            round with {Graph=null,Updating=false,Computing=false,OriginalOrderVerified=!graph.Conservative || round.OriginalOrderVerified}:round;
         // When the detached window requested a second graph, keep the main
         // graph first. Each view can still show the verified ordered route.
         if(graphs.Length>1 && graphs[0].Graph!=null && graphs.Skip(1).Any(round=>round.Graph!=null))
             yield return frame with {Graphs=graphs.Take(1).Concat(graphs.Skip(1).Select(WithoutGraph)).ToArray()};
         yield return frame with {Graphs=graphs.Select(WithoutGraph).ToArray()};
+    }
+
+    private static HudRoundGraph WithoutGraph(HudRoundGraph round)=>round.Graph is {} graph?
+        round with {Graph=null,Updating=false,Computing=false,GraphOmitted=!graph.Conservative,
+            OriginalOrderVerified=!graph.Conservative || round.OriginalOrderVerified}:round;
+
+    internal static IEnumerable<HudFrame> RemainingGraphs(HudFrame source,HudFrame sent)
+    {
+        if(source.Graphs is not {} graphs || sent.Graphs is not {} included)yield break;
+        foreach(var graph in graphs)
+        {
+            if(graph.Graph==null || !included.Any(report=>report.Round==graph.Round && report.GraphOmitted))continue;
+            // The earlier packet supplies the plan. Each supplement keeps the
+            // same version and mentions the rest of the requested rounds so
+            // the guest can merge the certificates in either arrival order.
+            yield return source with {Plan=null,History=null,Graphs=graphs.Select(report=>
+                report.Round==graph.Round?report:WithoutGraph(report)).ToArray()};
+        }
     }
 
     internal void Host(NetHostGameService net,HudFrame frame,long now,Func<ulong,HudHello,HudFrame>? project=null,
@@ -270,18 +295,21 @@ internal sealed class RouteShare
             }
             long peerVersion=peer.Version;
             var payload=HudWire.Send(h.Have==peerVersion?shown with {Plan=null}:shown,h.Structured);
-            bool attempted=false;
-            foreach(var variant in ShareVariants(payload))
+            bool Send(HudFrame variant)
             {
                 try
                 {
                     RitsuLibSidecarTypedMessageRegistry.SendToPeer(net,id,data,new(battle,h.Token,++serial,peerVersion,variant));
-                    attempted=true;
-                    break;
+                    return true;
                 }
-                catch(InvalidDataException) {}
+                catch(InvalidDataException){return false;}
             }
-            if(attempted)continue;
+            var sent=ShareVariants(payload).FirstOrDefault(Send);
+            if(sent!=null)
+            {
+                foreach(var graph in RemainingGraphs(payload,sent))Send(graph);
+                continue;
+            }
             var summary=shown with {Plan=null,Choice="",Pv=null,State="共享路线过大",Warnings=null,SearchError=null,Graphs=null,History=null,
                 Executed=null,PotionMenu=null,Opening=shown.Opening is {} o?o with {Options=null}:null,
                 Realtime=shown.Realtime is {} r?r with {Options=null}:null};

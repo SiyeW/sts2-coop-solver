@@ -15,7 +15,7 @@ internal sealed partial class AnytimeSearch : IDisposable
     {
         private static bool SameList<T>(IReadOnlyList<T>? a,IReadOnlyList<T>? b)=>
             ReferenceEquals(a,b) || a!=null && b!=null && a.SequenceEqual(b);
-        private static bool SameChoices(IReadOnlyList<KernelChoice>? a,IReadOnlyList<KernelChoice>? b)
+        internal static bool SameChoices(IReadOnlyList<KernelChoice>? a,IReadOnlyList<KernelChoice>? b)
         {
             if(ReferenceEquals(a,b))return true;
             if(a==null || b==null || a.Count!=b.Count)return false;
@@ -41,7 +41,7 @@ internal sealed partial class AnytimeSearch : IDisposable
             if(other==null)return false;
             if(Exact!=null || other.Exact!=null)
                 return Exact!=null && other.Exact!=null && Exact.Move==other.Exact.Move &&
-                    Exact.Digits.AsSpan().SequenceEqual(other.Exact.Digits) && Exact.MenuEvidence==other.Exact.MenuEvidence;
+                    Exact.Digits.AsSpan().SequenceEqual(other.Exact.Digits) && Exact.MatchesEvidence(other.Exact);
             if(Saved is {} s && other.Saved is {} t)
                 return s.Seat==t.Seat && s.Id==t.Id && s.Slot==t.Slot && s.Target==t.Target && s.Key==t.Key && s.Occurrence==t.Occurrence &&
                     SameList(s.Ordinals,t.Ordinals) && SameChoices(s.Choices,t.Choices) && SameTurn(s.Turn,t.Turn);
@@ -103,7 +103,9 @@ internal sealed partial class AnytimeSearch : IDisposable
     }
 
     private sealed record Proposal(Edge[] Prefix,IReadOnlyList<KernelTeamSearch.Action> Tail,TerminalRecord Ending,string Origin)
-    {internal bool Verified;}
+    {
+        internal bool Verified;
+    }
     private sealed record Checkpoint(Node Node,KernelSession? State);
     private readonly KernelSession root;
     private readonly Player[] party;
@@ -138,6 +140,8 @@ internal sealed partial class AnytimeSearch : IDisposable
     private readonly List<KernelPlanningState> verifyingStates=new();
     internal TreeStep?[] BestRecipes {get;private set;}=Array.Empty<TreeStep?>();
     private RouteDeaths? verificationDeaths;
+    private RouteDependencySession.ReplayRecorder? verificationRounds;
+    internal RouteDependencySession.Replay? BestRoundReplay {get;private set;}
     internal HudRoundHp[] BestRoundHp {get;private set;}=Array.Empty<HudRoundHp>();
     internal RouteKill[] BestKills {get;private set;}=Array.Empty<RouteKill>();
     internal EnemyFormation[]? BestFormations {get;private set;}
@@ -176,7 +180,8 @@ internal sealed partial class AnytimeSearch : IDisposable
     internal int TruncatedRollouts {get;private set;}
     internal int Replays {get;private set;}
     internal int RejectedReplays {get;private set;}
-    internal bool Finished=>top.Closed && savingTrial==null && rollout==null && verifying==null && waitingWins.Count==0 && waitingPotions.Count==0 && waitingTie==null && waitingLoss==null && seedReader==null && (!useRoundSearch || !HasRoundWork);
+    internal bool Finished=>
+        top.Closed && savingTrial==null && rollout==null && verifying==null && waitingWins.Count==0 && waitingPotions.Count==0 && waitingTie==null && waitingLoss==null && seedReader==null && (!useRoundSearch || !HasRoundWork);
     internal IReadOnlyDictionary<string,int> Boundaries=>boundaries;
     internal TournamentResult? Best {get;private set;}
     internal event Action? IncumbentChanged;
@@ -221,7 +226,8 @@ internal sealed partial class AnytimeSearch : IDisposable
 
     // Verified records retain pre-cleanup HP for replay. The adjustment is
     // actual recovery less the native one-HP return for each fallen teammate.
-    internal static double HealthValue(TerminalRecord ending)=>ending.PostCombatHp.Sum()-ending.ConsumablePreservationPremium;
+    internal static double HealthValue(TerminalRecord ending)
+        => ending.PostCombatHp.Sum()+ending.RankedVictoryRelicHeal-ending.ConsumablePreservationPremium;
     internal static int Compare(TerminalRecord a,TerminalRecord b)
     {
         if(a is {Victory:false,Verified:true} && b is {Victory:false,Verified:true} && a.RemainingEnemyHp!=b.RemainingEnemyHp)
@@ -332,7 +338,10 @@ internal sealed partial class AnytimeSearch : IDisposable
                 return;
             }
         }
-        if(proposal.Ending.Victory)waitingWins.Enqueue(proposal);
+        if (proposal.Ending.Victory)
+        {
+            waitingWins.Enqueue(proposal);
+        }
         else if(waitingLoss==null)waitingLoss=proposal;
         else if(Compare(proposal.Ending,waitingLoss.Ending)>0){QueuePotionAlternative(waitingLoss);waitingLoss=proposal;}
         else QueuePotionAlternative(proposal);
@@ -341,6 +350,7 @@ internal sealed partial class AnytimeSearch : IDisposable
     {
         if(!ReferenceEquals(root,previous.root))throw new InvalidOperationException("Incumbent root changed");
         if(previous.Best==null)return;
+        BestRoundReplay=previous.BestRoundReplay;
         BestRoundHp=previous.BestRoundHp;BestKills=previous.BestKills;BestFormations=previous.BestFormations;BestRecipes=previous.BestRecipes;BestFirstHp=previous.BestFirstHp;BestTrail=previous.BestTrail;Best=previous.Best;BestOrigin=previous.BestOrigin;BestRisks=previous.BestRisks;
         BestBottlesLeft=previous.BestBottlesLeft;BestTurnNumber=previous.BestTurnNumber;
         UpdateFocus();
@@ -601,15 +611,20 @@ internal sealed partial class AnytimeSearch : IDisposable
     }
     private void StartNextProposal()
     {
-        if(verifying==null && (waitingWins.Count>0 || waitingPotions.Count>0 || waitingTie!=null || waitingLoss!=null))
+        if (verifying != null) return;
+        if (waitingWins.TryDequeue(out var win))
+            verifying = win;
+        else if (waitingLoss != null) { verifying = waitingLoss; waitingLoss = null; }
+        else if (waitingPotions.Count != 0)
         {
-            if(waitingWins.TryDequeue(out var win))verifying=win;
-            else if(waitingLoss!=null){verifying=waitingLoss;waitingLoss=null;}
-            else if(waitingPotions.Count!=0){var entry=waitingPotions.First();waitingPotions.Remove(entry.Key);verifying=entry.Value;}
-            else {verifying=waitingTie;waitingTie=null;}
-            BeginVerification(verifying!);
+            var entry = waitingPotions.First();
+            waitingPotions.Remove(entry.Key);
+            verifying = entry.Value;
         }
+        else { verifying = waitingTie; waitingTie = null; }
+        if (verifying != null) BeginVerification(verifying);
     }
+
     internal bool HasPendingWin=>waitingWins.Count>0 || verifying?.Ending.Victory==true;
     internal void VerifyPendingWin(TimeSpan slice)
     {
@@ -619,17 +634,32 @@ internal sealed partial class AnytimeSearch : IDisposable
         {
             if(verifying==null && waitingWins.Count==0)break;
             StartNextProposal();
+            if(verifying==null)break;
             VerifyOne();
         }while(timer.Elapsed<slice);
     }
     private void BeginVerification(Proposal candidate)
     {
         verifying=candidate;
-        replay=root.ForkForReplay();replayIndex=0;replayed.Clear();replayWork.Clear();
+        verificationRounds=null;
+        replay=verificationRounds==null?root.ForkForReplay():root;
+        replayIndex=0;replayed.Clear();replayWork.Clear();
         pendingAnchors.Clear();replayedShapes.Clear();verifyingStates.Clear();verificationDeaths=new(root);
         lastPaidStep=0;previousBottles=DeathSaves.UsedBottles(root);previousRevive=DeathSaves.Restored(root);
         previousVerificationHp=party.Select(p=>root.Hp(p.Creature)).ToArray();verifyingFirstHp=null;replayRisks.Clear();verificationRound=replay.RoundsAdvanced;
     }
+    internal static bool SameReplayedEnding(TerminalRecord expected,TerminalRecord actual,bool compareInventory=true)
+        => (!compareInventory || actual.ResourcesConsumed==expected.ResourcesConsumed &&
+                actual.ConsumablePreservationPremium==expected.ConsumablePreservationPremium)
+            && (GoalResult.For(expected) is not {} goal || goal==GoalResult.For(actual))
+            && actual.MatchesEndingFacts(expected)
+            && actual.OutstandingStolenResource==expected.OutstandingStolenResource
+            && actual.Verified && actual.Victory==expected.Victory && actual.RoundsSurvived==expected.RoundsSurvived
+            && actual.PostCombatHp.SequenceEqual(expected.PostCombatHp)
+            && (expected.AfterVictoryHp==null || actual.AfterVictoryHp is {} recovered &&
+                recovered.SequenceEqual(expected.AfterVictoryHp))
+            && actual.RemainingEnemies==expected.RemainingEnemies && actual.RemainingEnemyHp==expected.RemainingEnemyHp;
+
     private void VerifyOne()
     {
         var p=verifying!;
@@ -666,7 +696,8 @@ internal sealed partial class AnytimeSearch : IDisposable
                 }
                 if(Best?.Record is not {} old || ComparePlans(record,replayed.Count,old,Best.Script!.Count,verificationDeaths!.Rounds(),BestRoundHp)>0)
                 {
-                    Best=new TournamentResult(replayed.FirstOrDefault(),record,Array.Empty<TerminalRecord>(),CompletedRollouts,0,"已从原盘面复算"){Script=replayed.ToArray()};
+                    var steps=replayed.ToArray();
+                    Best=new TournamentResult(replayed.FirstOrDefault(),record,Array.Empty<TerminalRecord>(),CompletedRollouts,0,"已从原盘面复算"){Script=steps};
                     BestRisks=ReplayCoverage.RouteDetails(replayRisks.Order().ToArray(),replayed);
                     if(record.Victory)StartPotionSavings(Best.Script!);
                     BestOrigin=p.Origin;
@@ -675,6 +706,8 @@ internal sealed partial class AnytimeSearch : IDisposable
                     UpdateFocus();
                     BestRecipes=new TreeStep?[replayed.Count];
                     for(int i=0;i<p.Prefix.Length;i++)BestRecipes[i]=p.Prefix[i].Exact;
+                    BestRoundReplay=replayRisks.Count==0?verificationRounds?.Complete(
+                        steps,BestRecipes,state):null;
                     BestBottlesLeft=party.Sum(state.HeldPotionCount);
                     BestTurnNumber=state.TurnNumber;
                     InstallValidatedPath(p,TreeReward(record));
@@ -695,11 +728,13 @@ internal sealed partial class AnytimeSearch : IDisposable
                 }
             }
             else {RejectedReplays++;Boundary("候选终局与重放不一致");}
-            verifying=null;replay=null;return;
+            verifying=null;replay=null;verificationRounds=null;return;
         }
         string reason="";
         KernelTeamSearch.Action? resolved=null;
         bool ok;
+        var before=state;
+        if(verificationRounds!=null)state=before.ForkForReplay();
         long actionStart=SimulationMeter.ThreadActions;
         ReplayCoverage.Begin(state);
         try
@@ -709,7 +744,10 @@ internal sealed partial class AnytimeSearch : IDisposable
                 : state.ReplayPlanned(p.Tail[replayIndex-p.Prefix.Length],int.MaxValue,out reason,out resolved));
         }
         finally {ReplayCoverage.End(resolved);}
-        if(!ok){RejectedReplays++;Boundary("候选复算："+reason);verifying=null;replay=null;return;}
+        if(!ok){RejectedReplays++;Boundary("候选复算："+reason);verifying=null;replay=null;verificationRounds=null;return;}
+        if(RouteDependencies.HasReplayRisk(state))verificationRounds=null;
+        verificationRounds?.Observe(before,state,replayIndex,resolved!);
+        replay=state;
         int bottles=DeathSaves.UsedBottles(state),revive=DeathSaves.Restored(state);
         bool paid=bottles!=previousBottles || revive!=previousRevive;
         for(int seat=0;seat<party.Length;seat++)
@@ -727,6 +765,7 @@ internal sealed partial class AnytimeSearch : IDisposable
         if(FollowEnabled || verifiedJoins!=null)replayedShapes.Add(ShapeOf(state));
         if(FollowEnabled)verifyingStates.Add(state.PlanningState(controlled));
         ReplayCoverage.Collect(state,replayRisks);
+        if(replayRisks.Count>0)verificationRounds=null;
         if(!state.HasTerminal && (replayIndex==2 || state.RoundsAdvanced!=verificationRound))
         {
             // Every boundary is eligible. Cache only a few complete boards;

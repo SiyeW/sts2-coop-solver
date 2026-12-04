@@ -49,24 +49,12 @@ internal static class InterceptMirror
             ctx.Target == power.Owner && ctx.Props.IsPoweredAttack() ? 0m : 1m);
 
         var harmony = new Harmony("sts2.coopsolver.intercept");
-        harmony.Patch(AccessTools.Method(typeof(KernelSession), nameof(KernelSession.Targets)),
-            postfix: new HarmonyMethod(typeof(InterceptMirror), nameof(AllyTargets)));
         harmony.Patch(AccessTools.Method(typeof(PowerPredictionStateSupport), "CaptureRootState"),
             postfix: new HarmonyMethod(typeof(InterceptMirror), nameof(Capture)));
         harmony.Patch(AccessTools.Method(typeof(EndTurnPowerSupport), "TriggerRegular"),
             postfix: new HarmonyMethod(typeof(InterceptMirror), nameof(Expire)));
         harmony.Patch(AccessTools.Method(typeof(SimulatedCombatState), "RemovePowersAfterDeath"),
             prefix: new HarmonyMethod(typeof(InterceptMirror), nameof(ProtectorDied)));
-    }
-
-    // The native UI's AnyAlly selector rejects the acting player. The lower
-    // level command only checks sides; using it alone could protect oneself.
-    private static void AllyTargets(KernelSession __instance, CardModel source, ref IReadOnlyList<Creature?> __result)
-    {
-        if (!__result.Any(t => t?.Player != null)) return;
-        var card = __instance.Simulator.State.FindCard(source);
-        if (card != null && __instance.Simulator.GetTargetType(card) == TargetType.AnyAlly)
-            __result = __result.Where(c => c != card.Preview.Owner.Creature).ToArray();
     }
 
     private static void Capture(CombatPredictionSimulator simulator, PowerModel target, PowerModel source)
