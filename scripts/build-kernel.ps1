@@ -92,6 +92,7 @@ if (!$OutputDir) { $OutputDir = Join-Path $project 'work/build/kernel' }
 $GameData = (Resolve-Path -LiteralPath $GameData).Path
 $RitsuLibDir = (Resolve-Path -LiteralPath $RitsuLibDir).Path
 $properties = @("-p:STS2DataDir=$GameData", "-p:RitsuLibDir=$RitsuLibDir", '-p:NuGetAudit=false')
+if ($Profile -eq 'stable') { $properties += '-p:DefineConstants=COOPSOLVER_GAME_STABLE' }
 if ($RitsuLibSharedDir) {
     $properties += "-p:RitsuLibSharedDir=$((Resolve-Path -LiteralPath $RitsuLibSharedDir).Path)"
 }

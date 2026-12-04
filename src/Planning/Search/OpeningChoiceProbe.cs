@@ -2,7 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
+using MegaCrit.Sts2.Core.Models;
 using CoopBots.Kernel;
+using Hot=CoopBots.Kernel.ReferenceHot;
 
 namespace CoopSolver;
 
@@ -11,28 +13,40 @@ namespace CoopSolver;
 internal sealed class OpeningChoiceProbe
 {
     internal const string Dominion="KNOWLEDGE_DEMON_DOMINION",GamblingChip="GAMBLING_CHIP";
-    internal sealed record Resolved(ulong Owner,string Source,int? Index=null,KernelChoiceCard[]? Cards=null)
+    internal sealed record Resolved(ulong Owner,string Source,NativeAutoMenu.ConfirmedAnswer Answer)
     {
-        internal bool Matches(KernelChoice choice)=>choice.Owner==Owner && choice.Source==Source &&
-            (Index is int index?choice.Options is {} options && (uint)index<(uint)options.Count &&
-                choice.Cards.Count==1 && choice.Cards[0]==options[index]:
-                Cards!=null && choice.Cards.SequenceEqual(Cards));
+        internal bool Matches(KernelChoice choice)=>choice.Owner==Owner && choice.Source==Source && Answer.Matches(choice);
     }
-    private sealed record Branch(KernelChoice[] Choices,AnytimeSearch Search);
+    private sealed record Branch(KernelChoice[] Choices,KernelSession Opening,AnytimeSearch Search)
+    {
+        internal object? ReviewedBest;
+    }
     internal readonly SimulationMeter Meter=new();
     private readonly SearchMemoryBudget memory;
     private readonly IEnumerator<bool> work;
     private volatile bool cancelled,finished;
     private int queued;
-    private KernelChoice[]? recommendation;
-    internal KernelChoice[]? Recommendation=>Volatile.Read(ref recommendation);
+    internal sealed record VerifiedOpening(InteractiveSearch.Line Line,KernelPlanningState Position,
+        IReadOnlySet<CardModel> PriorCards,KernelChoice[] Menus)
+    {
+        internal bool Matches(KernelSession actual)
+            => Position.Matches(actual.PlanningState(actual.Party.Select(player=>player.NetId)),PriorCards);
+    }
+
+    private sealed record Publication(KernelChoice[] Menus,InteractiveSearch.Line Line,
+        TerminalRecord OpeningQuality,VerifiedOpening? Verified);
+    private Publication? publication;
+    internal VerifiedOpening? VerifiedRoute=>Volatile.Read(ref publication)?.Verified;
+    internal KernelChoice[]? Recommendation=>Volatile.Read(ref publication)?.Menus;
     internal bool Finished=>finished && !cancelled;
 
     internal OpeningChoiceProbe(KernelSession root,SearchMemoryBudget memory,FightEvaluation evaluation,
-        IReadOnlyList<Resolved> alreadyChosen,((ulong Owner,string Source) Key,NativeAutoMenu.Offer Offer)? localOffer)
+        IReadOnlyList<Resolved> alreadyChosen,((ulong Owner,string Source) Key,NativeAutoMenu.Offer Offer)? localOffer,
+        PackedGameplaySearch.Input? packedInput=null)
     {
         this.memory=memory;
-        work=Run(root,evaluation,alreadyChosen,localOffer).GetEnumerator();
+        work=(packedInput is { } input ? RunPacked(root,input,evaluation,alreadyChosen,localOffer)
+            : Run(root,evaluation,alreadyChosen,localOffer)).GetEnumerator();
         Pump();
     }
 
@@ -63,6 +77,73 @@ internal sealed class OpeningChoiceProbe
         }
     }
 
+    private static KernelChoice[] OpeningMenus(IReadOnlyList<KernelChoice> choices)
+        => choices.Where(choice=>choice.Source is Dominion or GamblingChip).ToArray();
+
+    private static bool Accepts(IReadOnlyList<KernelChoice> openings,IReadOnlyList<Resolved> alreadyChosen,
+        ((ulong Owner,string Source) Key,NativeAutoMenu.Offer Offer)? localOffer)
+        => openings.Count>0 && alreadyChosen.All(answer=>openings.Any(answer.Matches))
+            && (localOffer is not {} menu || openings.Any(choice=>
+                (choice.Owner,choice.Source)==menu.Key && menu.Offer.Matches(choice)));
+
+    private bool Publish(InteractiveSearch.Line line,KernelSession? prepared,
+        IReadOnlySet<CardModel> priorCards,KernelChoice[] choices,ulong[] players,TerminalRecord? openingQuality=null)
+    {
+        if(line.Ending is not {Verified:true} ending)return false;
+        var quality=openingQuality??ending;
+        var previous=Volatile.Read(ref publication);
+        if(previous!=null &&
+            AnytimeSearch.ComparePlans(quality,line.Steps.Length,previous.OpeningQuality,previous.Line.Steps.Length,
+                line.Rounds,previous.Line.Rounds)<=0)
+            return false;
+        VerifiedOpening? verified=prepared?.PlanningState(players) is {Reusable:true} position
+            ? new(line,position,priorCards,choices) : null;
+        if(verified==null && previous?.Verified!=null)return false;
+        Volatile.Write(ref publication,new(choices,line,quality,verified));
+        return true;
+    }
+
+    private IEnumerable<bool> RunPacked(KernelSession root,PackedGameplaySearch.Input input,FightEvaluation evaluation,
+        IReadOnlyList<Resolved> alreadyChosen,((ulong Owner,string Source) Key,NativeAutoMenu.Offer Offer)? localOffer)
+    {
+        var search = new PackedGameplaySearch(input,lease:new PackedWorkLease(true,
+            ()=>!cancelled && !memory.Waiting(active:true)));
+        Meter.BeginRoot(root);
+        var players=root.Party.Select(player=>player.NetId).ToArray();
+        var priorCards=root.PlanningState(players).CardIdentities();
+        Hot.SolverResult? inspected = null;
+        bool validCandidate=false,useNative=false;
+        try
+        {
+            while (!cancelled)
+            {
+                bool done = search.Read(out var result,out useNative);
+                Meter.SetPackedTransitions(root,search.Expanded);
+                if (result is { } candidate && !ReferenceEquals(candidate,inspected))
+                {
+                    inspected = candidate;
+                    KernelChoice[] opening = [];
+                    KernelSession? prepared = null;
+                    var line = PackedRouteReplay.Convert(root,candidate,out _,observeOpening:position=>prepared=position,
+                        observeOpeningChoices:choices=>opening=OpeningMenus(choices));
+                    validCandidate=line is {Ending.Verified:true} && Accepts(opening,alreadyChosen,localOffer);
+                    if (validCandidate && line!=null)
+                        Publish(line,prepared,priorCards,opening,players);
+                }
+                if (done)
+                    break;
+                yield return false;
+            }
+        }
+        finally
+        {
+            search.Stop();
+        }
+        if(!cancelled && (useNative || !validCandidate))
+            foreach(var step in Run(root,evaluation,alreadyChosen,localOffer))
+                yield return step;
+    }
+
     private IEnumerable<bool> Run(KernelSession root,FightEvaluation evaluation,IReadOnlyList<Resolved> alreadyChosen,
         ((ulong Owner,string Source) Key,NativeAutoMenu.Offer Offer)? localOffer)
     {
@@ -70,7 +151,8 @@ internal sealed class OpeningChoiceProbe
         vectors.Enqueue(Array.Empty<int>());
         var branches=new List<Branch>();
         var active=new Queue<Branch>();
-        Branch? best=null;
+        var players=root.Party.Select(player=>player.NetId).ToArray();
+        var priorCards=root.PlanningState(players).CardIdentities();
         int tested=0;
         try
         {
@@ -99,7 +181,7 @@ internal sealed class OpeningChoiceProbe
                             Meter.BeginRoot(state);
                             var search=new AnytimeSearch(state){Evaluation=evaluation,HelperMeter=Meter};
                             search.TrackTree(memory.Trees);
-                            var branch=new Branch(openings,search);
+                            var branch=new Branch(openings,state,search);
                             branches.Add(branch);
                             active.Enqueue(branch);
                         }
@@ -111,13 +193,11 @@ internal sealed class OpeningChoiceProbe
                 {
                     candidate.Search.Advance(TimeSpan.FromMilliseconds(2));
                     if(!candidate.Search.Finished)active.Enqueue(candidate);
-                    if(candidate.Search.Best is {Record:{Verified:true} result,Script:{} script} &&
-                        (best?.Search.Best is not {Record:{} previous,Script:{} moves} ||
-                            AnytimeSearch.ComparePlans(result,script.Count,previous,moves.Count,
-                                candidate.Search.BestRoundHp,best.Search.BestRoundHp)>0))
+                    if(candidate.Search.Best is {} result && !ReferenceEquals(candidate.ReviewedBest,result))
                     {
-                        best=candidate;
-                        Volatile.Write(ref recommendation,best.Choices);
+                        candidate.ReviewedBest=result;
+                        if(InteractiveSearch.VerifiedBestLine(candidate.Search,Meter.Actions) is {} line)
+                            Publish(line,candidate.Opening,priorCards,candidate.Choices,players);
                     }
                     yield return false;
                 }

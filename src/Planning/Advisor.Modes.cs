@@ -100,6 +100,7 @@ internal sealed partial class Advisor
                 liveAdvisor?.DropInactiveBattle(live);
                 liveAdvisor?.completedInputs.Clear();
             }
+            if (!ReferenceEquals(packedBattle?.Room,live))packedBattle=null;
             observedBoard=live;savedResult=null;archivedSeed=null;openingKey=null;openingChecked=false;battleKey=null;localRoutes=null;exchange=null;openingWitness=null;tapeInputs.Clear();attempt=Guid.NewGuid().ToString("N");
             if(live==null)return;
         }
@@ -155,6 +156,7 @@ internal sealed partial class Advisor
         catch(Exception e) when(e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
         {RecordArchiveError("开局路线读取失败：",e);}
         exchange?.PublishOpening(savedResult?.Seed);
+        pendingSuffix=TakeOpeningRoute(live,root!);
         meter=new();if(retained!=null)meter.Retain(retained.Visits);
         rotations=0;finishedNodes=finishedSettled=finishedReplays=0;
         nextHud=0;
@@ -260,16 +262,28 @@ internal sealed partial class Advisor
                     engine?.Pump(false);
                     var previousRoot=root;
                     long priorWork=meter.Actions;
-                    if(previousRoot?.TurnNumber==live.RoundNumber && owner is {} controller)
-                    {
-                        var selected=ReferenceEquals(potionRoot,previousRoot)?displayedPotion:null;
-                        var result=selected?.Result??savedResult;
-                        if(result?.Ending?.Verified==true)
-                            foreach(var input in completedInputs.Where(input=>input.Kind=="end"))
-                                controller.beforeReady.TryAdd(input.Seat,new(previousRoot,result,selected?.Line??shownLine,
-                                    ReferenceEquals(meter,controller.meter)?null:meter));
-                    }
                     if(!Capture(live)){waitingForStable=true;if(!captureDeferred)root=null;return;}
+                    if(owner is {} controller && previousRoot!=null)
+                    {
+                        if(previousRoot.TurnNumber!=root!.TurnNumber)controller.beforeReady.Clear();
+                        else
+                        {
+                            var selected=ReferenceEquals(potionRoot,previousRoot)?displayedPotion:null;
+                            var result=selected?.Result??savedResult;
+                            foreach(var player in root.Party)
+                            {
+                                var earlier=previousRoot.Party.First(p=>p.NetId==player.NetId);
+                                var lastReady=completedInputs.LastOrDefault(input=>input.Seat==player.NetId &&
+                                    input.Kind is "end" or "undo");
+                                bool wasReady=previousRoot.IsReady(earlier),nowReady=root.IsReady(player);
+                                if(!nowReady && (wasReady || lastReady?.Kind=="end") && lastReady?.Kind!="undo")
+                                    completedInputs.Add(new(player.NetId,"undo","",null,-1,null));
+                                if(!wasReady && nowReady && result?.Ending?.Verified==true)
+                                    controller.beforeReady[player.NetId]=new(previousRoot,result,selected?.Line??shownLine,
+                                        ReferenceEquals(meter,controller.meter)?null:meter,priorWork);
+                            }
+                        }
+                    }
                     meter=new SimulationMeter();
                     capturedWitness=SlCache.Witness(live);livePosition=owner?.exchange?.Current(capturedWitness);
                     ReconcileLive(root!,previousRoot,priorWork);boundRoot=null;

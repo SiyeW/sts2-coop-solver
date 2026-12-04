@@ -40,6 +40,7 @@ internal sealed partial class Advisor
         pendingReadyWork=0;
         ClearWorkerError();CancelPausedRoute();pausedInputs.Clear();pausedOrigin=null;
         engine?.Release();engine=null;boundRoot=null;shownLine=lastPublication=pendingSuffix=null;
+        presentedSearch=null;
         transitionPlan=null;routeDiverged=pendingCheckVisible=pendingInputMatched=false;orderedMove=null;
         ClearRecommendations();
         reuseSource?.Dispose();reuseSource=null;

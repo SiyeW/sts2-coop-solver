@@ -25,7 +25,8 @@ internal sealed partial class AnytimeSearch
         internal Solution? Solved;
         internal bool Inspected,Qualified,Full;
         internal TerminalRecord? Local,Upper,Terminal,CoverageTarget;
-        internal TerminalRecord? CompactedUpper;
+        internal TerminalRecord? CompactedUpper,CompactedCoverageTarget;
+        internal double CompactedFraction;
         internal TerminalRecord? LocalUpper
         {
             get
@@ -38,7 +39,9 @@ internal sealed partial class AnytimeSearch
         internal double Covered(TerminalRecord target)
         {
             if(Upper!=null && Compare(Upper,target)<=0)return 1;
-            return CoverageTarget!=null && Compare(CoverageTarget,target)<=0?Fraction:0;
+            double current=CoverageTarget!=null && Compare(CoverageTarget,target)<=0?Fraction:0;
+            double retained=CompactedCoverageTarget!=null && Compare(CompactedCoverageTarget,target)<=0?CompactedFraction:0;
+            return Math.Max(current,retained);
         }
     }
     private EvidenceScope scope=new();
@@ -81,7 +84,7 @@ internal sealed partial class AnytimeSearch
         }
         f.Upper=f.LocalUpper;
     }
-    internal void OpenMenu(Node n,KernelSession state)
+    internal void OpenMenu(Node n,KernelSession state,bool preferEnd=false)
     {
         Inspect(n,state);
         if(n.Frontier!=null && n.Legal!=null)return;
@@ -92,7 +95,7 @@ internal sealed partial class AnytimeSearch
             n.UnknownMenu=n.MenuGap=true;
             n.Frontier=new ActionFrontier(state,forced,RequiredChoices);
         }
-        else n.Frontier=new ActionFrontier(state,reason=>{n.MenuGap=n.UnknownMenu=true;Boundary(reason);},measureCoverage:true);
+        else n.Frontier=new ActionFrontier(state,reason=>{n.MenuGap=n.UnknownMenu=true;Boundary(reason);},measureCoverage:true,preferEnd:preferEnd);
         n.Families=n.Frontier.FamilyCount;
         if(n.Families==0)n.MenuGap=true;
     }
@@ -154,11 +157,13 @@ internal sealed partial class AnytimeSearch
         for(var a=node;a!=null;a=a.Share>0?a.Parent:null)
         {
             var previous=Facts(a);
-            if(previous.Solved==null && previous.CompactedUpper==null)continue;
-            previous.Solved=null;previous.CompactedUpper=null;scope.Revision++;
+            if(previous.Solved==null && previous.CompactedUpper==null && previous.CompactedCoverageTarget==null)continue;
+            previous.Solved=null;previous.CompactedUpper=null;
+            previous.CompactedCoverageTarget=null;previous.CompactedFraction=0;scope.Revision++;
             if(ReferenceEquals(a,battle?.Tree))battle!.ForgetOpeningBound();
         }
-        f.Inspected=true;f.Solved=null;f.Qualified=f.Full=false;f.Local=f.Terminal=f.Upper=f.CompactedUpper=f.CoverageTarget=null;f.Fraction=0;
+        f.Inspected=true;f.Solved=null;f.Qualified=f.Full=false;f.Local=f.Terminal=f.Upper=f.CompactedUpper=f.CoverageTarget=f.CompactedCoverageTarget=null;
+        f.Fraction=f.CompactedFraction=0;
         for(var a=node.Parent;a!=null;a=a.Share>0?a.Parent:null)RefreshBounds(a);
     }
 
@@ -202,8 +207,8 @@ internal sealed partial class AnytimeSearch
     }
     internal IEnumerable<bool> VerifyLeaf(Node node,TerminalRecord expected,bool full,Action failed,Edge[]? suffix=null)
     {
-        expected=GoalResult.Tag(expected with {RoundsSurvived=expected.RoundsSurvived-scopeRound+root.RoundsAdvanced},GoalResult.For(expected));
         if(!full && Target!=null && Compare(expected,Target)<=0)yield break;
+        expected=GoalResult.Tag(expected with {RoundsSurvived=expected.RoundsSurvived-scopeRound+root.RoundsAdvanced},GoalResult.For(expected));
         if(Best?.Record is {} old)
         {
             int rank=Compare(expected,old);

@@ -879,8 +879,17 @@ internal sealed class CombatHud
         bool graphPending=wantedGraph.HasValue && report==null;
         var certified=report?.Graph is {Conservative:false} proof?proof:null;
         bool waitForGraph=building || graphPending;
+        HudFrame? displayedCarry=null;
         bool keepUntilGraphReady=keepPreviousPlan && (!f.Live || !f.LiveSettling && f.LiveHold==LiveRouteHold.None);
-        if(certified==null && waitForGraph && p!=null && lastDetail!=null &&
+        if(certified==null && (waitForGraph || report?.GraphOmitted==true) && !choosing && !departed &&
+            f.CarriedRoutes is {Plan:{} carriedPlan} carry &&
+            carry.Graphs?.FirstOrDefault(entry=>entry.Round==graphRound)?.Graph is {Conservative:false} carryGraph)
+        {
+            p=carriedPlan;
+            certified=carryGraph;
+            displayedCarry=carry;
+        }
+        if(certified==null && (waitForGraph || report?.GraphOmitted==true) && p!=null && lastDetail!=null &&
             (ReferenceEquals(p,lastDetail) || keepUntilGraphReady) &&
             lastDetailLive==f.Live && lastDetailGraph?.Round==graphRound)
         {
@@ -891,6 +900,7 @@ internal sealed class CombatHud
         outcome.Set(p,status,showCharts,backSize);
         outcome.Button.Disabled=p==null && !showCharts;
         var executed=f.Live?(ReferenceEquals(p,f.Plan)?f.Executed:
+            displayedCarry!=null?displayedCarry.Executed:
             ReferenceEquals(p,lastDetail) && lastDetailLive?lastDetailExecuted:null):null;
         lastDetailExecuted=executed;
         var liveNames=f.Live?enemyNames:null;
@@ -899,7 +909,7 @@ internal sealed class CombatHud
         {
             detailInitialized=true;lastDetail=p;lastDetailLive=f.Live;
         }
-        if(ReferenceEquals(p,f.Plan))
+        if(ReferenceEquals(p,f.Plan) || displayedCarry!=null)
         {
             lastDetailInput=inputRevision;lastDetailBoard=f.LiveBoard;
             lastDetailCombatRound=combatRound;lastDetailChoosing=choosing;

@@ -73,7 +73,7 @@ internal static class ReplayCoverage
             {
                 int seat=Array.FindIndex(hud.Party,s=>s.Id==step.Seat);
                 if(step.Slot>=0 && seat>=0 && counts.TryGetValue(round,out var uses))uses[seat]++;
-                if(step.Turn!=null)round=step.Turn.ToRound;
+                if(step.Turn is {StartsPlayerPhase:true})round++;
             }
             hud=hud with {Rounds=rounds.Select(r=>r.Potions!=null?r:r with {Potions=counts[r.Round]}).ToArray()};
         }

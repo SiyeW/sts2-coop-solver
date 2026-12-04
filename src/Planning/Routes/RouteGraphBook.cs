@@ -246,12 +246,12 @@ internal sealed class RouteGraphBook
             if((kill.CreditedSeat.HasValue || kill.Effect!=TurnKillEffect.None) && kill.Step>=round.Start &&
                 kill.Step<=(round.Transition??round.End-1) && source.Line.Steps[kill.Step].EndTurn)
                 kills.Add(kill);
-        return BuildView(plan,round.Number,round.Start,moves,visible,kills.ToArray(),entry.Graph.Readings,round.Transition);
+        return BuildView(plan,round.Number,round.Start,moves,visible,kills.ToArray(),entry.Graph.Readings,round.Transition,steps);
     }
 
     private static HudGraph BuildView(HudPlan plan,int round,int start,
         List<(int Step,int Seat,string Caption,bool End,uint? EnemyId)> moves,RouteDependencies.Edge[] edges,HudKill[] kills,
-        RouteDependencies.ActionReadings? readings,int? transition)
+        RouteDependencies.ActionReadings? readings,int? transition,KernelTeamSearch.Action[] steps)
     {
         var snapshot=plan.Rounds?.FirstOrDefault(row=>row.Round==round);
         var positions=moves.Select(m=>(m.Step,m.Seat,m.End)).ToArray();
@@ -274,10 +274,12 @@ internal sealed class RouteGraphBook
             string others=string.Join("、",otherKills.Select(k=>k.Name));
             var energies=amounts?.EnergyValues;
             var damages=amounts?.DamageValues;
+            string? digest=steps[i].Card!=null && !string.IsNullOrEmpty(steps[i].CardStateKey)
+                ?HudGraphAction.DigestCardState(steps[i].CardStateKey):null;
             return new(i>=0?i-start:i,seat,action[0],action.ElementAtOrDefault(1),choices,damage,energy,lost,
                 targetKilled,others.Length>0?others:null,enemyId,energies==null?null:string.Join("|",energies),
                 damages==null?null:string.Join("|",damages),move,
-                otherKills.All(k=>k.Target!=null)?otherKills.Select(k=>k.Target!).ToArray():null,energies,damages);
+                otherKills.All(k=>k.Target!=null)?otherKills.Select(k=>k.Target!).ToArray():null,energies,damages,digest);
         }
         var actions=moves.Select(m=>Describe(m.Step,m.Seat,m.Caption,m.EnemyId)).ToArray();
         var closing=transition is int ending?snapshot?.StepDamage?.GetValueOrDefault(ending):null;
