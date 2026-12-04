@@ -133,10 +133,13 @@ internal sealed class SearchTreeMemory
             trim.Run(()=>{
                 foreach(var owner in owners)owner.BeforeReclamation();
             });
-            if(trim.Bytes==0)return;
-            freed=true;
-            foreach(var owner in owners)owner.ForgetRemovedNodes(trim.Removed);
-            exchange?.VerifiedJoins.ForgetRemovedNodes(trim.Removed);
+            freed=optionalFreed>0 || trim.Bytes>0;
+            if(!freed)return;
+            if(trim.Bytes>0)
+            {
+                foreach(var owner in owners)owner.ForgetRemovedNodes(trim.Removed);
+                exchange?.VerifiedJoins.ForgetRemovedNodes(trim.Removed);
+            }
             Interlocked.Increment(ref reclaimPasses);
             Interlocked.Add(ref removedNodes,trim.Nodes);
             Interlocked.Add(ref compactedBranches,trim.Branches);
