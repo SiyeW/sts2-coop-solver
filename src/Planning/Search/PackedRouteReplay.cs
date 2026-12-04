@@ -15,8 +15,22 @@ internal static class PackedRouteReplay
     internal static InteractiveSearch.Line? Convert(KernelSession root, Hot.SolverResult result,out string? failure,
         Action<int,KernelSession>? observeAction = null, Action<KernelSession>? observeOpening = null,
         Action<IReadOnlyList<KernelChoice>>? observeOpeningChoices = null)
+        => ConvertCore(root, result, false, out failure, observeAction, observeOpening, observeOpeningChoices);
+
+    internal static InteractiveSearch.Line? VerifyPrefix(KernelSession root, Hot.SolverResult result)
+        => ConvertCore(root, result, true, out _, null, null, null);
+
+    private static InteractiveSearch.Line? ConvertCore(KernelSession root, Hot.SolverResult result,
+        bool allowPrefix, out string? failure, Action<int,KernelSession>? observeAction,
+        Action<KernelSession>? observeOpening, Action<IReadOnlyList<KernelChoice>>? observeOpeningChoices)
     {
         failure=null;
+        bool prefix = result.CombatOutcome == Hot.HotCombatOutcome.Ongoing;
+        if (prefix && !allowPrefix)
+        {
+            failure = "Packed route has no terminal outcome yet.";
+            return null;
+        }
         int potionCursor=0, revivalCursor=0;
         if (result.PartyCombatEndHp?.Length != root.Party.Count ||
             result.PartyPostCombatHp?.Length != root.Party.Count ||
@@ -72,12 +86,23 @@ internal static class PackedRouteReplay
             .Where(index=>plan.Actions[index].Turn>=result.StartTurnNumber).ToArray();
         InteractiveSearch.Line? route = null;
         string? replayFailure = null;
-        foreach (var _ in InteractiveSearch.ReplayRoute(root, stepIndices.Length, ApplyStep, (found, _) => route = found)) { }
+        foreach (var _ in InteractiveSearch.ReplayRoute(root, stepIndices.Length, ApplyStep,
+            (found, _) => route = found, allowUnfinished: prefix)) { }
+
+        if (prefix)
+        {
+            if (route is { Ending:null, Risks.Length:0 } && route.Steps.Length == stepIndices.Length &&
+                potionCursor == result.PotionUses.Count && revivalCursor == result.Revivals.Count &&
+                route.Hp.SequenceEqual(result.PartyCombatEndHp) && route.EnemyHp == result.Snapshot.EnemyHp)
+                return route with { VerifiedPrefix = true };
+
+            failure = replayFailure ?? "Packed prefix does not match the replayed position.";
+            return null;
+        }
 
         bool trainingTimedOut=result.CombatOutcome==Hot.HotCombatOutcome.EventDefeat;
         bool partySurvived=result.CombatOutcome is Hot.HotCombatOutcome.Victory or Hot.HotCombatOutcome.EventDefeat;
         if (route is null || route.Ending is not { Verified:true } ending ||
-            result.CombatOutcome==Hot.HotCombatOutcome.Ongoing ||
             ending.TrainingTimedOut!=trainingTimedOut ||
             ending.Victory!=partySurvived ||
             route.Steps.Length != stepIndices.Length ||
@@ -182,7 +207,13 @@ internal static class PackedRouteReplay
                     replayFailure=$"Packed route step {index + 1}, turn {action.Turn}, {action.Kind}/{model}: resource events.";
                     return false;
                 }
-                if (plan.ReplayStates?[step]?.FirstDifference(child) is {} mismatch)
+                var checkpoint = plan.ReplayStates?[step];
+                if (prefix && checkpoint == null)
+                {
+                    replayFailure = $"Packed prefix step {index + 1} has no exact observation.";
+                    return false;
+                }
+                if (checkpoint?.FirstDifference(child) is {} mismatch)
                 {
                     replayFailure = $"Packed route step {index + 1}, turn {action.Turn}, {action.Kind}/{model}: {mismatch}.";
                     return false;
