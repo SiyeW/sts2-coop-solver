@@ -6949,7 +6949,7 @@ index 0000000..41be492
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/CombatPlan.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/CombatPlan.cs
 new file mode 100644
-index 0000000..5df0968
+index 0000000..d953487
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/CombatPlan.cs
 @@ -0,0 +1,768 @@
@@ -7215,12 +7215,12 @@ index 0000000..5df0968
 +    public bool SingleSessionSearch { get; internal set; }
 +    public bool HadCapacityRejection { get; internal set; }
 +    /// <summary>
-+    /// True when emitted early via <c>onPreliminaryResult</c> after Stage 1 while Stage 2/3 deepening
-+    /// continues in the background. Preliminary results must never overwrite persistent route caches.
++    /// True when emitted early via <c>onPreliminaryResult</c> while the search continues.
++    /// Preliminary results must never overwrite persistent route caches.
 +    /// </summary>
 +    public bool IsPreliminary { get; internal set; }
 +    /// <summary>
-+    /// Highest adaptive escalation stage completed for this result (<c>1</c>, <c>2</c>, or <c>3</c>).
++    /// Adaptive escalation stage at publication (<c>1</c>, <c>2</c>, or <c>3</c>).
 +    /// </summary>
 +    public int EscalationStage { get; internal set; } = 1;
 +
@@ -42361,10 +42361,10 @@ index 0000000..77a512d
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs
 new file mode 100644
-index 0000000..0f627d8
+index 0000000..78cbcf8
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs
-@@ -0,0 +1,3027 @@
+@@ -0,0 +1,3030 @@
 +using System.Buffers;
 +using System.Diagnostics;
 +
@@ -42742,6 +42742,7 @@ index 0000000..0f627d8
 +            int potionHpSaved = 0;
 +            int potionBranchesRejected = 0;
 +            SolverResult? materializedBest = null;
++            SolverResult? publishedBest = null;
 +            bool bestPassInArena = false;
 +            int completedEscalationStage = 1;
 +            SearchBoundaryReason postBestBoundary = SearchBoundaryReason.None;
@@ -42814,6 +42815,28 @@ index 0000000..0f627d8
 +                }
 +            }
 +
++            void PublishMaterializedBest(int stageNumber)
++            {
++                if (onPreliminaryResult == null || materializedBest is not {} best ||
++                    ReferenceEquals(best, publishedBest) || cancellationToken.IsCancellationRequested)
++                    return;
++
++                var preliminary = best.CloneAsPreliminary(escalationStage: stageNumber);
++                StampAggregateTelemetry(preliminary, totalExpanded, totalTransitions, totalChoices, totalAllocated,
++                    totalGen0, totalGen1, totalGen2, totalGcPause, requestClock.Elapsed, passCount,
++                    escalationStage: stageNumber, isPreliminary: true);
++                publishedBest = best;
++                onPreliminaryResult(preliminary);
++            }
++
++            void ResetForNextPass()
++            {
++                EnsureBestMaterializedBeforeReset();
++                if (materializedBest is { CombatOutcome: not HotCombatOutcome.Ongoing })
++                    PublishMaterializedBest(completedEscalationStage);
++                ResetSearchStateForNextPass(nodeArena, mainStateArena, compactStateArena, tt, expander);
++            }
++
 +            bool RunAdaptiveStage(
 +                int stageNumber,
 +                int stageWidth,
@@ -42878,8 +42901,7 @@ index 0000000..0f627d8
 +                    // Phase A: 0-paid-potion single-tree MAP-Elites pass (or all-allowed when not Smart).
 +                    if (passCount > 0)
 +                    {
-+                        EnsureBestMaterializedBeforeReset();
-+                        ResetSearchStateForNextPass(nodeArena, mainStateArena, compactStateArena, tt, expander);
++                        ResetForNextPass();
 +                    }
 +
 +                    int stageAvailableNodes = (int)Math.Max(1, stageNodeCeiling - totalExpanded);
@@ -43079,8 +43101,7 @@ index 0000000..0f627d8
 +                    return phaseAWasLosslesslyExhausted && !smartNeedsPhaseB;
 +                }
 +
-+                EnsureBestMaterializedBeforeReset();
-+                ResetSearchStateForNextPass(nodeArena, mainStateArena, compactStateArena, tt, expander);
++                ResetForNextPass();
 +
 +                int phaseBNodes = (int)Math.Max(1, stageNodeCeiling - totalExpanded);
 +                int potionWidth = ResolveStagePotionBeamWidth(stageWidth);
@@ -43237,25 +43258,7 @@ index 0000000..0f627d8
 +                if (onPreliminaryResult != null && hasBestPass && bestPass.HasBest && !cancellationToken.IsCancellationRequested)
 +                {
 +                    EnsureBestMaterializedBeforeReset();
-+                    if (materializedBest != null)
-+                    {
-+                        SolverResult preliminary = materializedBest.CloneAsPreliminary(escalationStage: 1);
-+                        StampAggregateTelemetry(
-+                            preliminary,
-+                            totalExpanded,
-+                            totalTransitions,
-+                            totalChoices,
-+                            totalAllocated,
-+                            totalGen0,
-+                            totalGen1,
-+                            totalGen2,
-+                            totalGcPause,
-+                            requestClock.Elapsed,
-+                            passCount,
-+                            escalationStage: 1,
-+                            isPreliminary: true);
-+                        onPreliminaryResult(preliminary);
-+                    }
++                    PublishMaterializedBest(stageNumber: 1);
 +                }
 +
 +                // =========================================================================
