@@ -10420,10 +10420,10 @@ index 0000000..3bd7899
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/SearchPolicySnapshot.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/SearchPolicySnapshot.cs
 new file mode 100644
-index 0000000..8de12fe
+index 0000000..adf52d6
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/SearchPolicySnapshot.cs
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,88 @@
 +namespace CoopBots.Kernel.ReferenceHot;
 +
 +internal sealed record SearchPolicySnapshot(
@@ -10451,6 +10451,7 @@ index 0000000..8de12fe
 +    internal HotExecutionGraph.Reader? RetainedExecution { get; init; }
 +    internal Action<System.Diagnostics.Stopwatch,CancellationToken>? RequestWave { get; init; }
 +    internal Func<int>? AvailableWorkers { get; init; }
++    internal bool UseNodeBudgets { get; init; }
 +    internal Action<SolverResult,IReadOnlyList<(HotAction Action, HotTeamState State)>>? ObserveTeamReplay { get; init; }
 +    public bool Act3BossStrategy { get; init; }
 +
@@ -10888,10 +10889,10 @@ index 0000000..bb672f7
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/SolverProgress.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/SolverProgress.cs
 new file mode 100644
-index 0000000..80f54f7
+index 0000000..9b36ed8
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/SolverProgress.cs
-@@ -0,0 +1,289 @@
+@@ -0,0 +1,290 @@
 +namespace CoopBots.Kernel.ReferenceHot;
 +
 +internal enum SearchTakeoverKind
@@ -11180,7 +11181,8 @@ index 0000000..80f54f7
 +    SolverCurrentTurnPreview? CurrentTurnPreview = null,
 +    SolverSpeculativeRoutePreview? SpeculativeRoutePreview = null,
 +    SolverRouteAdoptionSeed? RouteAdoptionSeed = null,
-+    int RequestBudgetMilliseconds = 0);
++    int RequestBudgetMilliseconds = 0,
++    long TotalTransitions = 0);
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/SolverSearchProfile.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/SolverSearchProfile.cs
 new file mode 100644
 index 0000000..8660fe3
@@ -42127,10 +42129,10 @@ index 0000000..77a512d
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs
 new file mode 100644
-index 0000000..43f70cc
+index 0000000..0f627d8
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs
-@@ -0,0 +1,2988 @@
+@@ -0,0 +1,3027 @@
 +using System.Buffers;
 +using System.Diagnostics;
 +
@@ -42141,27 +42143,28 @@ index 0000000..43f70cc
 +    private readonly Stopwatch _clock;
 +    private readonly Action<Stopwatch,CancellationToken>? _requestWave;
 +    public readonly int MaxExpandedNodes;
-+    public readonly long SoftTimeBudgetMilliseconds;
++    public readonly long? SoftTimeBudgetMilliseconds;
 +    public readonly CancellationToken CancellationToken;
 +
 +    public HotSearchBudget(
 +        Stopwatch clock,
 +        int maxExpandedNodes,
-+        long softTimeBudgetMilliseconds,
++        long? softTimeBudgetMilliseconds,
 +        CancellationToken cancellationToken,
 +        Action<Stopwatch,CancellationToken>? requestWave=null)
 +    {
 +        _clock = clock;
 +        _requestWave = requestWave;
 +        MaxExpandedNodes = Math.Max(1, maxExpandedNodes);
-+        SoftTimeBudgetMilliseconds = Math.Max(1L, softTimeBudgetMilliseconds);
++        SoftTimeBudgetMilliseconds = softTimeBudgetMilliseconds is long limit ? Math.Max(1L, limit) : null;
 +        CancellationToken = cancellationToken;
 +    }
 +
 +    public long ElapsedMilliseconds => _clock.ElapsedMilliseconds;
 +    public TimeSpan Elapsed => _clock.Elapsed;
-+    public long RemainingMilliseconds => SoftTimeBudgetMilliseconds - _clock.ElapsedMilliseconds;
-+    public bool IsTimeExpired => _clock.ElapsedMilliseconds >= SoftTimeBudgetMilliseconds;
++    public long RemainingMilliseconds => SoftTimeBudgetMilliseconds is long limit
++        ? limit - _clock.ElapsedMilliseconds : long.MaxValue;
++    public bool IsTimeExpired => SoftTimeBudgetMilliseconds is long limit && _clock.ElapsedMilliseconds >= limit;
 +    public bool IsCanceled => CancellationToken.IsCancellationRequested;
 +    internal void EnterWave() => _requestWave?.Invoke(_clock,CancellationToken);
 +}
@@ -42460,7 +42463,9 @@ index 0000000..43f70cc
 +            ? Math.Max(stage3NodeCeiling, Stage3bRescueNodes)
 +            : configuredNodes;
 +
-+        HotSearchBudget fullBudget = new(requestClock, maxTotalNodes, softBudgetMs, cancellationToken,policy.RequestWave);
++        bool useNodeBudgets = policy.UseNodeBudgets && !policy.FixedBudget && policy.BudgetOverrideMilliseconds == null;
++        HotSearchBudget fullBudget = new(requestClock, maxTotalNodes,
++            useNodeBudgets ? null : softBudgetMs, cancellationToken, policy.RequestWave);
 +        int dop = ResolveEffectiveDop(policy);
 +        bool disableTt = (policy.TranspositionPruningDisabledMask & 1) != 0;
 +
@@ -42542,6 +42547,27 @@ index 0000000..43f70cc
 +                var metrics=passMetrics with {PotionHpRequired=key.OptionalPotionStrategicCost};
 +                policy.ObservePhaseRoute!(DeferPhaseRoute(root,displayNames,battleDamage,policy,rootBundle,
 +                    hotPolicy,rootPotionCosts,trace.Actions,trace.Choices,key,metrics));
++            }
++
++            void PublishCompletedTurn(int nodeId, HotRouteKey key, HotWaveStats stats, int searchedTurns)
++            {
++                if (cancellationToken.IsCancellationRequested)
++                    return;
++                var observation = default(HotPassOutcome) with
++                {
++                    BestNodeId = nodeId,
++                    BestKey = key,
++                    HasBest = true,
++                    HasCompletedTurnOngoing = true,
++                    SearchedTurns = searchedTurns,
++                    Stats = stats
++                };
++                var preview = MaterializePassResult(root, displayNames, battleDamage, policy, rootBundle,
++                    in hotPolicy, rootPotionCosts, nodeArena, in observation, tt,
++                    totalExpanded + stats.ExpandedParents, totalTransitions + stats.Transitions,
++                    totalChoices + stats.ChoiceBranches, totalAllocated + stats.WorkerAllocatedBytes,
++                    requestClock.Elapsed, potionHpSaved, potionBranchesRejected);
++                onPreliminaryResult?.Invoke(preview.CloneAsPreliminary(escalationStage: 1));
 +            }
 +
 +            void EnsureBestMaterializedBeforeReset()
@@ -42647,11 +42673,12 @@ index 0000000..43f70cc
 +                        : stageAvailableNodes;
 +
 +                    HotSearchBudget phaseABudget = stageBudget;
-+                    if (reserveForPaidPotions && stageBudget.RemainingMilliseconds >= 400L)
++                    if (reserveForPaidPotions && stageBudget.SoftTimeBudgetMilliseconds is long phaseDeadline &&
++                        stageBudget.RemainingMilliseconds >= 400L)
 +                    {
 +                        long remMs = stageBudget.RemainingMilliseconds;
 +                        long phaseATimeCapMs = Math.Min(
-+                            stageBudget.SoftTimeBudgetMilliseconds,
++                            phaseDeadline,
 +                            requestClock.ElapsedMilliseconds + Math.Max(150L, (remMs * phaseATimePercent) / 100L));
 +                        phaseABudget = new HotSearchBudget(requestClock, phaseANodes, phaseATimeCapMs, cancellationToken,policy.RequestWave);
 +                    }
@@ -42688,9 +42715,11 @@ index 0000000..43f70cc
 +                        progressCallback: progressCallback,
 +                        phaseLabel: mainPhaseLabel,
 +                        reviewedOffset: totalExpanded,
++                        transitionOffset: totalTransitions,
 +                        enableTurnBoundaryRollouts: policy.EnableTurnBoundaryRollouts,
 +                        rolloutHorizonTurns: rolloutHorizonTurns,
-+                        allowDeathSaveRescue: allowDeathSaveRescue, alternatives: phaseAOptions);
++                        allowDeathSaveRescue: allowDeathSaveRescue, alternatives: phaseAOptions,
++                        onCompletedTurnPreview: useNodeBudgets && stageNumber == 1 && onPreliminaryResult != null ? PublishCompletedTurn : null);
 +
 +                    hadCapacityRejection |= phaseA.CapacityBounded || phaseA.RolloutStats.RolloutCapacityDrops != 0;
 +                    AccumulatePassTotals(phaseA,
@@ -42774,13 +42803,15 @@ index 0000000..43f70cc
 +                    && hasCleanSurvivalBest
 +                    && (stage1PhaseBTimedOut || bestPassKey.ProjectedBattleHpLost >= 20)
 +                    && !fullBudget.IsCanceled
++                    && fullBudget.SoftTimeBudgetMilliseconds is long overallDeadline
++                    && phaseBBudget.SoftTimeBudgetMilliseconds is long phaseBDeadline
 +                    && fullBudget.RemainingMilliseconds >= 800L)
 +                {
 +                    long phaseBSharePercent = stage1PhaseACompletedCleanly ? 85L : 80L;
 +                    long extendedDeadlineMs = Math.Min(
-+                        fullBudget.SoftTimeBudgetMilliseconds,
++                        overallDeadline,
 +                        requestClock.ElapsedMilliseconds + Math.Max(400L, (fullBudget.RemainingMilliseconds * phaseBSharePercent) / 100L));
-+                    if (extendedDeadlineMs > stageBudget.SoftTimeBudgetMilliseconds)
++                    if (extendedDeadlineMs > phaseBDeadline)
 +                    {
 +                        phaseBBudget = new HotSearchBudget(
 +                            requestClock,
@@ -42861,6 +42892,7 @@ index 0000000..43f70cc
 +                    progressCallback: progressCallback,
 +                    phaseLabel: potionPhaseLabel,
 +                    reviewedOffset: totalExpanded,
++                    transitionOffset: totalTransitions,
 +                    enableTurnBoundaryRollouts: policy.EnableTurnBoundaryRollouts,
 +                    rolloutHorizonTurns: rolloutHorizonTurns,
 +                    allowDeathSaveRescue: phaseBAllowDeathSaveRescue, alternatives: phaseBOptions);
@@ -42922,7 +42954,7 @@ index 0000000..43f70cc
 +            // STAGE 1: FAST SINGLE-TREE MAP-ELITES (W=96, 150k nodes, Balanced, rolloutHorizon=4 normal / 6 elite+boss)
 +            // =========================================================================
 +            HotSearchBudget stage1Budget = fullBudget;
-+            if (canScaleAdaptiveStages && softBudgetMs >= 1500L)
++            if (!useNodeBudgets && canScaleAdaptiveStages && softBudgetMs >= 1500L)
 +            {
 +                long stage1TimeCapMs = Math.Clamp((softBudgetMs * 50L) / 100L, 600L, softBudgetMs);
 +                stage1Budget = new HotSearchBudget(requestClock, stage1NodeCeiling, stage1TimeCapMs, cancellationToken,policy.RequestWave);
@@ -42999,7 +43031,7 @@ index 0000000..43f70cc
 +                // Reserve >=20% of total time budget for Stage 3 / Rescue (including fixedSearchBudget=true).
 +                // =========================================================================
 +                HotSearchBudget stage2Budget = fullBudget;
-+                if (canScaleAdaptiveStages && softBudgetMs >= 1500L && fullBudget.RemainingMilliseconds >= 900L)
++                if (!useNodeBudgets && canScaleAdaptiveStages && softBudgetMs >= 1500L && fullBudget.RemainingMilliseconds >= 900L)
 +                {
 +                    long stage3ReservedMs = (softBudgetMs * 20L) / 100L;
 +                    long minStage2SliceMs = Math.Min(
@@ -43089,7 +43121,7 @@ index 0000000..43f70cc
 +
 +                        HotSearchBudget stage3aBudget = fullBudget;
 +                        long stage3RemMs = fullBudget.RemainingMilliseconds;
-+                        if (stage3RemMs >= 1200L)
++                        if (!useNodeBudgets && stage3RemMs >= 1200L)
 +                        {
 +                            long stage3aAllocMs = Math.Max(300L, (stage3RemMs * 55L) / 100L);
 +                            long stage3aTimeCapMs = Math.Min(softBudgetMs, requestClock.ElapsedMilliseconds + stage3aAllocMs);
@@ -43288,10 +43320,12 @@ index 0000000..43f70cc
 +        Action<SolverProgress>? progressCallback,
 +        string phaseLabel,
 +        long reviewedOffset,
++        long transitionOffset = 0,
 +        bool enableTurnBoundaryRollouts = true,
 +        int rolloutHorizonTurns = 4,
 +        bool allowDeathSaveRescue = false,
-+        HotPhaseOptions? alternatives = null)
++        HotPhaseOptions? alternatives = null,
++        Action<int, HotRouteKey, HotWaveStats, int>? onCompletedTurnPreview = null)
 +    {
 +        Stopwatch passClock = Stopwatch.StartNew();
 +        int gen0Start = GC.CollectionCount(0);
@@ -43866,7 +43900,8 @@ index 0000000..43f70cc
 +                            ElapsedMilliseconds: budget.ElapsedMilliseconds,
 +                            Phase: phaseLabel,
 +                            CurrentBestResult: interim,
-+                            RequestBudgetMilliseconds: (int)Math.Min(int.MaxValue, budget.SoftTimeBudgetMilliseconds)));
++                            RequestBudgetMilliseconds: (int)Math.Min(int.MaxValue, budget.SoftTimeBudgetMilliseconds ?? 0L),
++                            TotalTransitions: transitionOffset + stats.Transitions));
 +                    }
 +                }
 +
@@ -43958,6 +43993,12 @@ index 0000000..43f70cc
 +                        ref bestCompletedTurnOngoingKey,
 +                        ref bestCompletedTurnOngoingTurn,
 +                        ref hasCompletedTurnOngoing);
++                }
++
++                if (onCompletedTurnPreview != null && !hasVictory && hasCompletedTurnOngoing)
++                {
++                    onCompletedTurnPreview(bestCompletedTurnOngoingId, bestCompletedTurnOngoingKey, stats, searchedTurns);
++                    onCompletedTurnPreview = null;
 +                }
 +
 +                if (stopTargetReached || boundaryReason is SearchBoundaryReason.TimeLimit or SearchBoundaryReason.NodeLimit)

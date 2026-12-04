@@ -417,12 +417,11 @@ internal sealed class InteractiveSearch
         }
         var work=packed!;
         var completed=work.Read(out var result,out bool useNative);
+        work.ReportWork(request.Root,request.Meter);
         var previousPrimary=line;
         if(result!=null && !ReferenceEquals(lastResult,result))
         {
             lastResult=result;
-            var counted=work.CountWork(result);
-            request.Meter.SetPackedTransitions(request.Root,counted.NewTransitions,counted.InheritedTransitions);
             bool unfinished = result.CombatOutcome == CoopBots.Kernel.ReferenceHot.HotCombatOutcome.Ongoing;
             if (unfinished && line == null && packedPreview == null)
                 packedPreview = PackedRouteReplay.VerifyPrefix(request.Root, result);
@@ -431,7 +430,9 @@ internal sealed class InteractiveSearch
             lastPackedCandidateVerified = candidate != null;
             if(candidate!=null)
             {
-                candidate=candidate with {FoundAt=request.Meter.Actions,FoundNodes=result.TotalExpandedNodes};
+                var counted=work.CountWork(result);
+                candidate=candidate with {FoundAt=request.Meter.ActionsWithPacked(counted.NewTransitions,counted.InheritedTransitions),
+                    FoundNodes=result.TotalExpandedNodes};
                 // The coordinator has already compared the winners of this
                 // request. Keep its ordering instead of reranking those winners
                 // with the native planner's different economy.
@@ -524,7 +525,7 @@ internal sealed class InteractiveSearch
         completed &= !work.HasAlternatives;
         var options=packedOptions.Rows;
         if(options.Length==1 && ReferenceEquals(options[0].Value,line))options=[];
-        int nodes=(int)Math.Min(int.MaxValue,result?.TotalExpandedNodes??work.Expanded);
+        int nodes=(int)Math.Min(int.MaxValue,Math.Max(result?.TotalExpandedNodes??0,work.Expanded));
         var metrics=new Stats(nodes,0,0,0,false,0,InheritedWork:request.Meter.Inherited);
         Volatile.Write(ref output,new Output(request.Generation,line,metrics,null,suffixFailed,completed)
         {Preview=line==null?packedPreview:null,OrderConfirmed=orderConfirmed,

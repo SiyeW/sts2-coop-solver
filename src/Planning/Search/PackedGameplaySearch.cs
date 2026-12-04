@@ -135,6 +135,7 @@ internal sealed class PackedGameplaySearch
             IgnoreLongTermRewards=true,
             StopAtAcceptableBattleHpLoss=false,
             CaptureReplayState=true,
+            UseNodeBudgets=team!=null,
             Act3BossStrategy=Hot.SearchPolicySnapshot.IsAct3BossEncounter(room.RunState.CurrentActIndex,room.Encounter?.Id.Entry),
         };
         var damage = activity.Total;
@@ -164,6 +165,7 @@ internal sealed class PackedGameplaySearch
     private readonly Hot.HotExecutionGraph.Reader? reader;
     private readonly ConditionalWeakTable<Hot.SolverResult,Work> publishedWork=new();
     internal sealed record Work(long NewTransitions,long ReusedTransitions,long InheritedTransitions);
+    private Work? latestWork;
     private Hot.SolverResult? partial;
     private readonly ConcurrentQueue<Func<Hot.SolverResult>> alternatives=new();
     internal bool HasAlternatives=>!alternatives.IsEmpty;
@@ -204,7 +206,11 @@ internal sealed class PackedGameplaySearch
             try
             {
                 var result=Hot.HotSearchCoordinator.Solve(input.Root,input.Names,input.Damage,policy,token,
-                    progressCallback:progress=>Interlocked.Exchange(ref expanded,progress.ReviewedWorldlines),
+                    progressCallback:progress=>
+                    {
+                        Interlocked.Exchange(ref expanded,progress.ReviewedWorldlines);
+                        Volatile.Write(ref latestWork,ReadWork(progress.TotalTransitions));
+                    },
                     onPreliminaryResult:result=>
                     {
                         CaptureWork(result);
@@ -222,10 +228,21 @@ internal sealed class PackedGameplaySearch
 
     private void CaptureWork(Hot.SolverResult result)
     {
-        if (reader==null)return;
-        long reused=reader.ReusedCalls;
-        publishedWork.AddOrUpdate(result,new Work(Math.Max(0,result.TotalTransitionCount-reused),
-            reused,reader.InheritedTransitions));
+        var work=ReadWork(result.TotalTransitionCount);
+        publishedWork.AddOrUpdate(result,work);
+        Volatile.Write(ref latestWork,work);
+    }
+
+    private Work ReadWork(long transitions)
+    {
+        long reused=reader?.ReusedCalls??0;
+        return new(Math.Max(0,transitions-reused),reused,reader?.InheritedTransitions??0);
+    }
+
+    internal void ReportWork(KernelSession root,SimulationMeter meter)
+    {
+        if(Volatile.Read(ref latestWork) is {} work)
+            meter.SetPackedTransitions(root,work.NewTransitions,work.InheritedTransitions);
     }
 
     internal Work CountWork(Hot.SolverResult result)
