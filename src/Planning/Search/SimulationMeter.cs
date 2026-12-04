@@ -153,24 +153,6 @@ internal sealed class SimulationMeter
         __state=null;if(owner.Value is not {} meter)return;
         ThreadActions++;Interlocked.Increment(ref meter.Fresh.Plays);__state=Charge(meter,__instance,__0,null,null,__1);
     }
-    internal static void InheritResumeTag(KernelSession seed,KernelSession state)
-        => Forked(seed,state,0);
-
-    internal static bool ResumeCard(KernelSession state,KernelSession.SearchCardPause pause,
-        ManualCardChoiceFrame frame,bool countedPrefix,out string reason,out KernelTeamSearch.Action resolved)
-    {
-        Tag? tag=null;
-        if(!countedPrefix)Count(state,pause.Action.Card!,pause.Action.Target,out tag);
-        else if(owner.Value is {} meter)tag=Charge(meter,state,pause.Action.Card!,null,null,pause.Action.Target,increment:false);
-        bool complete=false;
-        try
-        {
-            complete=state.ResumeSearchCard(pause,frame,out reason,out resolved);
-            return complete;
-        }
-        finally { FinishAttempt(state,complete,tag); }
-    }
-
     private static void CountPotion(KernelSession __instance,PotionModel __0,Creature? __1,out Tag? __state)
     {
         __state=null;if(owner.Value is not {} meter)return;
