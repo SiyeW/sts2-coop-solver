@@ -61798,10 +61798,10 @@ index 0000000..1aa5566
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.CardPlay.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.CardPlay.cs
 new file mode 100644
-index 0000000..ee48801
+index 0000000..814e04c
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.CardPlay.cs
-@@ -0,0 +1,1866 @@
+@@ -0,0 +1,1886 @@
 +using System.Runtime.CompilerServices;
 +using MegaCrit.Sts2.Core.Combat;
 +using MegaCrit.Sts2.Core.Entities.Cards;
@@ -62104,17 +62104,10 @@ index 0000000..ee48801
 +        }
 +
 +        TargetType effectiveTarget = GetEffectiveCardTargetType(in s, in autoCardCheck, cardDef, rules);
-+        if (effectiveTarget == TargetType.AnyEnemy)
++        if (!TryResolveAutoPlayTarget(ref s, scratch, effectiveTarget, cardDef.CardId, ref targetEnemySlot))
 +        {
-+            if (targetEnemySlot < 0)
-+            {
-+                targetEnemySlot = PickRandomLivingEnemySlot(ref s);
-+                if (targetEnemySlot < 0)
-+                {
-+                    MoveCardToResultPileWithoutPlaying(ref s, ref cold, rules, scratch, cardIdx, forceExhaust);
-+                    return false;
-+                }
-+            }
++            MoveCardToResultPileWithoutPlaying(ref s, ref cold, rules, scratch, cardIdx, forceExhaust);
++            return false;
 +        }
 +
 +        ref HotCard autoCard = ref s.Cards[cardIdx];
@@ -62155,6 +62148,39 @@ index 0000000..ee48801
 +        if (played)
 +            CheckForEmptyHand(ref s, ref cold, rules, scratch);
 +        return played;
++    }
++
++    private static bool TryResolveAutoPlayTarget(ref CombatHotState s, HotExecScratch scratch,
++        TargetType targetType, HotCustomCardId card, ref int targetSlot)
++    {
++        if (targetType == TargetType.AnyEnemy)
++        {
++            if (targetSlot < 0)
++                targetSlot = PickRandomLivingEnemySlot(ref s);
++            return targetSlot >= 0;
++        }
++
++        if (targetType != TargetType.AnyAlly)
++            return true;
++
++        var team = scratch.TeamEnemyTurn?.CurrentState ?? scratch.TeamActionState;
++        if (team is null)
++            return false;
++        Span<byte> targets = stackalloc byte[team.PlayerCount];
++        int count = team.WriteLivingAllySeats(s.PlayerSeat, targets);
++        if (count == 0)
++            return false;
++
++        // Selecting a seat is shared; effects must explicitly model what
++        // they do to or with that seat before search can rely on them.
++        if (card != HotCustomCardId.Mimic)
++            throw new HotUnmodeledAutoplayException(card);
++        if (HotAction.GetPlayerTarget(targetSlot) < 0)
++        {
++            int pick = HotRng.NextInt(ref s.Rng[(int)HotRngStream.CombatTargets], count);
++            targetSlot = HotAction.EncodePlayerTarget(targets[pick]);
++        }
++        return true;
 +    }
 +
 +    private static void MoveCardToResultPileWithoutPlaying(
@@ -62204,15 +62230,9 @@ index 0000000..ee48801
 +            return false;
 +
 +        HotCardDef cardDef = rules.Cards[card.CardDefId];
-+        if (GetEffectiveCardTargetType(in s, in card, cardDef, rules) == TargetType.AnyEnemy)
-+        {
-+            if (targetEnemySlot < 0)
-+            {
-+                targetEnemySlot = PickRandomLivingEnemySlot(ref s);
-+                if (targetEnemySlot < 0)
-+                    return false;
-+            }
-+        }
++        var target = GetEffectiveCardTargetType(in s, in card, cardDef, rules);
++        if (!TryResolveAutoPlayTarget(ref s, scratch, target, cardDef.CardId, ref targetEnemySlot))
++            return false;
 +
 +        HotCard copy = card;
 +        bool costsX = (copy.Flags & HotCardFlags.CostsX) != 0;
@@ -63670,10 +63690,10 @@ index 0000000..ee48801
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs
 new file mode 100644
-index 0000000..f30c8da
+index 0000000..e4aa191
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs
-@@ -0,0 +1,3869 @@
+@@ -0,0 +1,3875 @@
 +using System.Runtime.CompilerServices;
 +using MegaCrit.Sts2.Core.Entities.Cards;
 +using MegaCrit.Sts2.Core.Entities.Powers;
@@ -66425,9 +66445,15 @@ index 0000000..f30c8da
 +            }
 +
 +            case HotCustomCardId.Mimic:
-+                if (IsValidEnemyTarget(in s, targetEnemySlot))
++            {
++                int ally = HotAction.GetPlayerTarget(targetEnemySlot);
++                var team = scratch.TeamEnemyTurn?.CurrentState ?? scratch.TeamActionState;
++                if (team != null && (uint)ally < (uint)team.PlayerCount)
++                    GainPlayedCardBlock(ref s, ref cold, rules, scratch, playOffsetInPlay, playedCard.CardDefId, team.ReadPlayerBlock(ally));
++                else if (IsValidEnemyTarget(in s, targetEnemySlot))
 +                    GainPlayedCardBlock(ref s, ref cold, rules, scratch, playOffsetInPlay, playedCard.CardDefId, s.Enemies[targetEnemySlot].Vital.Block);
 +                break;
++            }
 +
 +            case HotCustomCardId.NeowsFury:
 +            {
@@ -78195,10 +78221,10 @@ index 0000000..e7abe1e
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.cs
 new file mode 100644
-index 0000000..1fc3e78
+index 0000000..16f98b7
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.cs
-@@ -0,0 +1,944 @@
+@@ -0,0 +1,947 @@
 +using System.Runtime.CompilerServices;
 +using MegaCrit.Sts2.Core.Entities.Cards;
 +
@@ -78221,7 +78247,10 @@ index 0000000..1fc3e78
 +    // Keep the original enemy slots and -1 for implicit targets.
 +    // The remaining negative slots identify player targets.
 +    public sbyte TargetEnemySlot => TargetSlot >= 0 ? TargetSlot : (sbyte)-1;
-+    public int TargetPlayerSeat => TargetSlot < -1 ? -TargetSlot - 2 : -1;
++    public int TargetPlayerSeat => GetPlayerTarget(TargetSlot);
++
++    internal static int GetPlayerTarget(int slot) => slot < -1 ? -slot - 2 : -1;
++    internal static sbyte EncodePlayerTarget(byte seat) => checked((sbyte)(-2 - seat));
 +
 +    public static HotAction PlayCard(int handIdx, int targetEnemySlot = -1, byte playerSeat = 0)
 +        => new(HotActionKind.PlayCard, (byte)handIdx, (sbyte)targetEnemySlot, playerSeat);
@@ -78236,7 +78265,7 @@ index 0000000..1fc3e78
 +        => new(HotActionKind.TurnSetup, 0, -1, playerSeat);
 +    
 +    public HotAction WithPlayerTarget(byte targetPlayerSeat)
-+        => this with { TargetSlot = checked((sbyte)(-2 - targetPlayerSeat)) };
++        => this with { TargetSlot = EncodePlayerTarget(targetPlayerSeat) };
 +}
 +
 +internal readonly record struct HotStepResult(
@@ -81516,10 +81545,10 @@ index 0000000..1a559c2
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotLimits.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotLimits.cs
 new file mode 100644
-index 0000000..ed3010f
+index 0000000..453ee1d
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotLimits.cs
-@@ -0,0 +1,169 @@
+@@ -0,0 +1,171 @@
 +namespace CoopBots.Kernel.ReferenceHot;
 +
 +internal static class HotLimits
@@ -81689,6 +81718,8 @@ index 0000000..ed3010f
 +internal sealed class HotCapacityExceededException(string reason) : Exception(reason);
 +
 +internal sealed class HotUnsupportedEffectException(string reason) : Exception(reason);
++internal sealed class HotUnmodeledAutoplayException(HotCustomCardId card)
++    : Exception($"Unmodeled ally-targeted autoplay: {card}.");
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotOpeningMenu.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotOpeningMenu.cs
 new file mode 100644
 index 0000000..87f1868
@@ -82875,10 +82906,10 @@ index 0000000..5536cc4
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs
 new file mode 100644
-index 0000000..03b44a8
+index 0000000..991a43c
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs
-@@ -0,0 +1,461 @@
+@@ -0,0 +1,463 @@
 +using System;
 +using MegaCrit.Sts2.Core.Combat;
 +
@@ -83009,6 +83040,7 @@ index 0000000..03b44a8
 +                {
 +                    rules = beforeSetup.Read(seat, ref view, out cold);
 +                    scratch.PlayerSetupResumeWorld = current;
++                    scratch.TeamActionState = current;
 +                    try
 +                    {
 +                        if (!HotCombatEngine.StepTeamPlayerStart(HotCombatEngine.PlayerStartStage.Setup,
@@ -83043,6 +83075,7 @@ index 0000000..03b44a8
 +
 +                var remaining = setup ? default : choices[used..];
 +                int beforeCount = current.roundWorkspace is null ? -1 : CopyEnemyPowers(in view, before);
++                scratch.TeamActionState = current;
 +                bool complete = HotCombatEngine.StepTeamPlayerStart(stage, ref view, ref cold, rules, scratch,
 +                    extraTurn, seat != lastActive, ref histories[seat], remaining, nextGroup);
 +                if (!complete)
@@ -83515,10 +83548,10 @@ index 0000000..1fea02a
 +
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.Search.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.Search.cs
 new file mode 100644
-index 0000000..2176eea
+index 0000000..ac44339
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.Search.cs
-@@ -0,0 +1,361 @@
+@@ -0,0 +1,382 @@
 +using System;
 +using System.Buffers;
 +using System.Linq;
@@ -83687,6 +83720,27 @@ index 0000000..2176eea
 +    }
 +
 +    internal HotStepResult StepForSearch(ref CombatHotState primary, ref HotColdSidecar? cold,
++        HotExecScratch scratch, HotAction action, ReadOnlySpan<HotChoiceSelection> choices)
++    {
++        var previousTeam = scratch.TeamActionState;
++        scratch.TeamActionState = this;
++        try
++        {
++            return StepTeamAction(ref primary, ref cold, scratch, action, choices);
++        }
++        catch (HotUnmodeledAutoplayException)
++        {
++            // The trial cannot establish an exact successor. The expander
++            // counts a team branch that did not execute as a truncation.
++            return new HotStepResult(false, false, primary.TerminalOutcome);
++        }
++        finally
++        {
++            scratch.TeamActionState = previousTeam;
++        }
++    }
++
++    private HotStepResult StepTeamAction(ref CombatHotState primary, ref HotColdSidecar? cold,
 +        HotExecScratch scratch, HotAction action, ReadOnlySpan<HotChoiceSelection> choices)
 +    {
 +        if (action.Kind==HotActionKind.TurnSetup)
@@ -83882,10 +83936,10 @@ index 0000000..2176eea
 +
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
 new file mode 100644
-index 0000000..94d36ee
+index 0000000..5e81d7c
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
-@@ -0,0 +1,621 @@
+@@ -0,0 +1,638 @@
 +using System;
 +using System.Linq;
 +using MegaCrit.Sts2.Core.Combat;
@@ -84182,6 +84236,22 @@ index 0000000..94d36ee
 +        return true;
 +    }
 +
++    internal int WriteLivingAllySeats(int ownerSeat, Span<byte> targets)
++    {
++        int count = 0;
++        for (byte seat = 0; seat < seats.Length; seat++)
++            if (seat != ownerSeat && seats[seat].Alive)
++                targets[count++] = seat;
++        return count;
++    }
++
++    internal int ReadPlayerBlock(int seat)
++    {
++        CombatHotState view = default;
++        Read(seat, ref view, out _);
++        return view.Player.Block;
++    }
++
 +    internal int SumOtherPlayerSidePower(int activeSeat, HotPowerId power)
 +    {
 +        int total = 0;
@@ -84223,6 +84293,7 @@ index 0000000..94d36ee
 +                scratch.UnresolvedPowerOrigin = false;
 +                // Player and pet listeners run in their own views; the shared
 +                // enemy listeners run once, after the other player views.
++                scratch.TeamActionState = stageRoot;
 +                var result = StepPlayerEndForSeat(ref state, ref cold, rules, scratch, stage,
 +                    ref ethereal[seat], omitEnemyListeners: seat != lastParticipant,choices[consumed..],groupOffset);
 +                consumed += scratch.ChoiceCursor;
