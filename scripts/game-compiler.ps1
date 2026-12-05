@@ -19,7 +19,7 @@ function Compile-GameLibrary(
         'System.ComponentModel.Primitives', 'System.Memory', 'netstandard', 'GodotSharp', 'sts2', '0Harmony'
     )
     $flags = @('/noconfig', '/nostdlib+', '/target:library', '/langversion:preview', '/nullable:enable',
-        '/utf8output', "/out:$Destination")
+        '/utf8output', '/optimize+', "/out:$Destination")
     $flags += $gameReferences | ForEach-Object { "/reference:$GameData/$_.dll" }
     if ($References.Count) { $flags += $References | ForEach-Object { "/reference:$_" } }
     if ($Locales.Count) {
