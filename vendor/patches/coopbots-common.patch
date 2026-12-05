@@ -1210,7 +1210,7 @@ index 08e6a8b..4fdd24b 100644
      }
  }
 diff --git a/src/CoopBots.Kernel/KernelPlanningState.cs b/src/CoopBots.Kernel/KernelPlanningState.cs
-index 304a73f..613e133 100644
+index 304a73f..914bf0b 100644
 --- a/src/CoopBots.Kernel/KernelPlanningState.cs
 +++ b/src/CoopBots.Kernel/KernelPlanningState.cs
 @@ -27,15 +27,59 @@ public sealed class KernelPlanningState
@@ -1294,12 +1294,14 @@ index 304a73f..613e133 100644
          text.Append("\nplanning-round=").Append(Combat.RoundNumber)
              .Append(";enemy-phase=").Append(EnemyPhaseCompleted)
              .Append(";horizon-closed=").Append(HorizonClosed)
-@@ -160,8 +209,10 @@ public sealed partial class KernelSession
+@@ -160,8 +209,12 @@ public sealed partial class KernelSession
                  .Append('/').Append(Combat.GetPlayerTurnNumber(player))
                  .Append('/').Append(CardsPlayedThisTurn(player))
                  .Append('/').Append(Combat.GetEnergySpentThisTurn(player));
 -            cards.AddRange(Hand(player)); cards.AddRange(DrawPile(player));
 -            cards.AddRange(Discard(player)); cards.AddRange(Exhaust(player));
++            if (Combat.IsTurnReopeningPrevented(player))
++                text.Append("/locked");
 +            var state = simulator.State.GetPlayerCombatState(player);
 +            AddOriginalCards(state.Hand); AddOriginalCards(state.DrawPile);
 +            AddOriginalCards(state.DiscardPile); AddOriginalCards(state.ExhaustPile);
@@ -1307,7 +1309,7 @@ index 304a73f..613e133 100644
          }
          foreach (var creature in Combat.Creatures)
              text.Append(";attacks=").Append(creature.CombatId).Append('/')
-@@ -173,7 +224,7 @@ public sealed partial class KernelSession
+@@ -173,7 +226,7 @@ public sealed partial class KernelSession
          }
          foreach (var (_, pending) in PlanningHistoryCoursePendingAttacks())
              if (pending is not null) cards.Add(pending.Original);
@@ -1316,7 +1318,7 @@ index 304a73f..613e133 100644
          // A pending native selector or prepared answer is part of an action,
          // not a settled root. This qualifies reuse evidence only; it does not
          // refuse a legal game action or change native choice resolution.
-@@ -189,6 +240,12 @@ public sealed partial class KernelSession
+@@ -189,6 +242,12 @@ public sealed partial class KernelSession
              && Qualify(preparedAfterStartChoices is not { Count: > 0 }, "prepared-after-start-answers", ref reuseFailure),
              reuseFailure) { SearchMetadata = PlanningSearchMetadata() };
  
@@ -2106,7 +2108,7 @@ index 0000000..caf050f
 +    }
 +}
 diff --git a/src/CoopBots.Kernel/KernelSession.cs b/src/CoopBots.Kernel/KernelSession.cs
-index 81a1492..38b39b8 100644
+index 81a1492..8fc40c4 100644
 --- a/src/CoopBots.Kernel/KernelSession.cs
 +++ b/src/CoopBots.Kernel/KernelSession.cs
 @@ -3,13 +3,11 @@ using MegaCrit.Sts2.Core.Combat;
@@ -2241,7 +2243,7 @@ index 81a1492..38b39b8 100644
      {
          KernelIsolation.Initialize();
          using var isolation = SimulationNotificationIsolation.Enter();
-@@ -341,26 +324,14 @@ public sealed partial class KernelSession
+@@ -341,26 +324,19 @@ public sealed partial class KernelSession
          CardDynamicVarWarmup.EnsureMaterialized(live);
          var session = new KernelSession(
              new CombatPredictionSimulator(new SimulatedCombatState(live, live.IterateHookListeners().ToArray())), new(), live,
@@ -2266,13 +2268,18 @@ index 81a1492..38b39b8 100644
 -            p => (IReadOnlyDictionary<string, decimal>)p.DynamicVars.Values.ToDictionary(v => v.Name, v => v.BaseValue));
 -        session.potionTargetRules = session.capturedPotions.Keys.ToDictionary(p => p,
 -            p => (IReadOnlyDictionary<Creature, bool>)live.Creatures.ToDictionary(c => c, p.IsValidTarget));
++#if !COOPSOLVER_GAME_STABLE
++        if (live.Players.Count > 1 && session.ready.Count != 0)
++            session.Combat.PreventTurnReopeningFor(live.Players.Where(player =>
++                session.ready.Contains(player.NetId) && !CombatManager.Instance.CanUnEndTurn(player)));
++#endif
 +        session.potionSnapshot = CapturePotions(live, session.Combat);
 +        session.ObservedBattleActivity = CoopBots.Kernel.ReferenceHot.BattleActivity.Capture(
 +            live.Players,session.Combat.ObservedHistory,observedHealth);
          session.VerifyProjection(live);
          return session;
      }
-@@ -414,19 +385,21 @@ public sealed partial class KernelSession
+@@ -414,19 +390,21 @@ public sealed partial class KernelSession
      {
          if (failedBoundary is not null) throw new InvalidOperationException("Cannot fork incomplete action: " + failedBoundary);
          using var isolation = SimulationNotificationIsolation.Enter();
@@ -2300,7 +2307,7 @@ index 81a1492..38b39b8 100644
      public IReadOnlyList<Creature> Enemies => Combat.HittableEnemies.Where(c => Hp(c) > 0).ToArray();
  
      // Targetability is not progress: a reviving boss still owns its future
-@@ -515,38 +488,134 @@ public sealed partial class KernelSession
+@@ -515,38 +493,134 @@ public sealed partial class KernelSession
          var card = simulator.State.FindCard(source);
          return card is null ? source.TargetType : simulator.GetTargetType(card);
      }
@@ -2459,7 +2466,7 @@ index 81a1492..38b39b8 100644
  
      // Original is a stable physical identity; transfers update the branch preview.
      public Player CardOwner(CardModel source) => simulator.State.FindCard(source)?.Preview.Owner ?? source.Owner;
-@@ -576,50 +645,6 @@ public sealed partial class KernelSession
+@@ -576,50 +650,6 @@ public sealed partial class KernelSession
      public IReadOnlyList<CardModel> DrawPile(Player player) => simulator.State.GetPlayerCombatState(player).DrawPile.Cards.Select(c => c.Original).ToArray();
      public int OrbCount(Player player) => simulator.State.GetPlayerCombatState(player).OrbQueue.Orbs.Count;
      public bool HasOsty(Player player) => Combat.GetOsty(player) is not null;
@@ -2510,7 +2517,7 @@ index 81a1492..38b39b8 100644
      /// <summary>
      /// The status card the player's next play would hand them, or null when no
      /// enemy counts their plays or the counter is not yet at its last step. Only
-@@ -646,52 +671,48 @@ public sealed partial class KernelSession
+@@ -646,52 +676,48 @@ public sealed partial class KernelSession
          }
          return null;
      }
@@ -2591,7 +2598,7 @@ index 81a1492..38b39b8 100644
          // Any exception/choice/risk after this point leaves an unusable branch.
          // Never allow a partially resolved action to enter a subsequent fork.
          failedBoundary = "incomplete-action";
-@@ -707,7 +728,9 @@ public sealed partial class KernelSession
+@@ -707,7 +733,9 @@ public sealed partial class KernelSession
          {
              using (Combat.BeginCardExecutionScope(processedDeaths))
              {
@@ -2602,7 +2609,7 @@ index 81a1492..38b39b8 100644
                  // A card the snapshot cannot mirror would otherwise be dropped from
                  // the search entirely. Price the shapes we can describe exactly
                  // from their own declared variables instead.
-@@ -750,126 +773,26 @@ public sealed partial class KernelSession
+@@ -750,126 +778,26 @@ public sealed partial class KernelSession
          finally { Combat.EndActionChoices(); }
          var requestedEnd = Combat.ConsumePlayerTurnEndRequest();
          simulator.CheckWinCondition(Combat.GetPlayerTurnNumber(actingOwner));
@@ -85875,10 +85882,10 @@ index 1d73425..77fe83a 100644
      }
  }
 diff --git a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.ActionChoices.cs b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.ActionChoices.cs
-index 2951aa6..b196b42 100644
+index 2951aa6..c5dd521 100644
 --- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.ActionChoices.cs
 +++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.ActionChoices.cs
-@@ -106,6 +106,29 @@ internal sealed partial class SimulatedCombatState :
+@@ -106,6 +106,28 @@ internal sealed partial class SimulatedCombatState :
              maxBranches);
      }
  
@@ -85887,8 +85894,7 @@ index 2951aa6..b196b42 100644
 +        if (simulator.IsOverOrEnding || simulator.State.GetCreature(picker.Creature).IsDead)
 +            return;
 +
-+        if (CurrentSide == MegaCrit.Sts2.Core.Combat.CombatSide.Player)
-+            (_reopenedPlayerTurns ??= []).Add(picker.NetId);
++        ReopenTurnForChoice(picker);
 +        var drawPile = simulator.State.GetPlayerCombatState(picker).DrawPile.Cards;
 +        if (drawPile.Count == 0)
 +            return;
@@ -85908,7 +85914,7 @@ index 2951aa6..b196b42 100644
      private bool ResolveActionCardChoice(
          CombatPredictionSimulator simulator,
          PredictedCard playedCard,
-@@ -124,7 +147,7 @@ internal sealed partial class SimulatedCombatState :
+@@ -124,7 +146,7 @@ internal sealed partial class SimulatedCombatState :
              spec,
              contextIdOverride ?? spec.ContextId,
              Timing: _activeActionChoiceTiming,
@@ -85917,7 +85923,7 @@ index 2951aa6..b196b42 100644
          if (!choices.TryTake(request, out PlanCardChoice? choice))
          {
              if (!HasPendingChoice)
-@@ -186,7 +209,7 @@ internal sealed partial class SimulatedCombatState :
+@@ -186,7 +208,7 @@ internal sealed partial class SimulatedCombatState :
              0,
              emptySpec,
              Timing: _activeActionChoiceTiming,
@@ -86573,10 +86579,22 @@ index f7f4645..844429e 100644
          }
          _swordSageCardsInitialized = true;
 diff --git a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.ReactiveRelics.cs b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.ReactiveRelics.cs
-index c971123..aa3d251 100644
+index c971123..b4b23ce 100644
 --- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.ReactiveRelics.cs
 +++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.ReactiveRelics.cs
-@@ -294,7 +294,8 @@ internal sealed partial class SimulatedCombatState
+@@ -17,6 +17,11 @@ internal sealed partial class SimulatedCombatState
+     // The upstream owner-scoped hook cannot observe that negative case.
+     public void SetPlayerTurnParticipation(IReadOnlyList<Player> participants)
+     {
++        // New turn: discard the old locks and exclude seats outside an extra turn.
++        if (participants.Count == Players.Count)
++            _playersPreventedFromReopening = [];
++        else
++            PreventTurnReopeningFor(Players.Where(player => !participants.Contains(player)));
+         foreach (Player seat in Players.Where(seat =>
+                      _predictionState?.GetCreature(seat.Creature).IsAlive ?? seat.Creature.IsAlive))
+         foreach (PaelsEye relic in RelicsOf(seat).OfType<PaelsEye>().Where(static r => !r.IsMelted))
+@@ -294,7 +299,8 @@ internal sealed partial class SimulatedCombatState
          int historyEntryStart)
      {
          foreach (CombatPredictionHistoryEntry entry in simulator.History.EntriesFrom(historyEntryStart))
@@ -86626,7 +86644,7 @@ index b7ee698..00bc0dc 100644
                      break;
                  case ThieveryPower thievery:
 diff --git a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
-index 2b93efa..0a51b28 100644
+index 2b93efa..347cab8 100644
 --- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
 +++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
 @@ -51,6 +51,7 @@ internal sealed partial class SimulatedCombatState
@@ -86676,11 +86694,24 @@ index 2b93efa..0a51b28 100644
          _nextCreatureId = (uint)NextCreatureIdField.GetValue(inner)!;
          _roundNumber = inner.RoundNumber;
          _currentSide = inner.CurrentSide;
-@@ -433,6 +443,14 @@ internal sealed partial class SimulatedCombatState
+@@ -433,6 +443,27 @@ internal sealed partial class SimulatedCombatState
          }
      }
  
 +    private HashSet<ulong>? _reopenedPlayerTurns;
++    private ulong[] _playersPreventedFromReopening = [];
++
++    internal void PreventTurnReopeningFor(IEnumerable<Player> players)
++        => _playersPreventedFromReopening = players.Select(player => player.NetId).ToArray();
++
++    internal bool IsTurnReopeningPrevented(Player player)
++        => _playersPreventedFromReopening.Contains(player.NetId);
++
++    private void ReopenTurnForChoice(Player player)
++    {
++        if (CurrentSide == CombatSide.Player && !IsTurnReopeningPrevented(player))
++            (_reopenedPlayerTurns ??= []).Add(player.NetId);
++    }
 +
 +    internal bool WasPlayerTurnReopened(Player player) => _reopenedPlayerTurns?.Contains(player.NetId) == true;
 +
@@ -86691,16 +86722,17 @@ index 2b93efa..0a51b28 100644
      private SimulatedCombatState(
          SimulatedCombatState source,
          ForkableList<Creature> allies,
-@@ -470,6 +488,8 @@ internal sealed partial class SimulatedCombatState
+@@ -470,6 +501,9 @@ internal sealed partial class SimulatedCombatState
          _playerNames = source._playerNames;
          _rootFloatingCards = source._rootFloatingCards;
          _rootDeadCreatures = source._rootDeadCreatures;
++        _playersPreventedFromReopening = source._playersPreventedFromReopening;
 +        if (source._reopenedPlayerTurns is { Count: > 0 } reopened)
 +            _reopenedPlayerTurns = new(reopened);
          _allies = allies;
          _enemies = enemies;
          _knownEnemies = knownEnemies;
-@@ -556,8 +576,10 @@ internal sealed partial class SimulatedCombatState
+@@ -556,8 +590,10 @@ internal sealed partial class SimulatedCombatState
      public IReadOnlyList<Creature> CreaturesOnCurrentSide => GetCreaturesOnSide(CurrentSide);
      public IReadOnlyList<Creature> HittableEnemies => _deathPhases == null
          ? _enemies
@@ -86713,7 +86745,7 @@ index 2b93efa..0a51b28 100644
  
      internal string? NextFreeSlot()
          => _encounter == null
-@@ -631,11 +653,27 @@ internal sealed partial class SimulatedCombatState
+@@ -631,11 +667,27 @@ internal sealed partial class SimulatedCombatState
      public void Apply<T>(Creature target, int amount, Creature? applier = null) where T : PowerModel
          => ApplyWithBeforeApplied<T>(target, amount, applier, null);
  
@@ -86742,7 +86774,7 @@ index 2b93efa..0a51b28 100644
              return 0;
          T incoming = CreatePowerForApplication<T>(target, null, applier);
          amount = ModifyPowerAmountForRelics(incoming, target, amount, applier);
-@@ -661,6 +699,7 @@ internal sealed partial class SimulatedCombatState
+@@ -661,6 +713,7 @@ internal sealed partial class SimulatedCombatState
          if (instanced)
          {
              simulated = incoming;
@@ -86750,7 +86782,7 @@ index 2b93efa..0a51b28 100644
              (_addedPowerInstances ??= []).Add(simulated);
              InvalidateHookListeners();
          }
-@@ -715,6 +754,21 @@ internal sealed partial class SimulatedCombatState
+@@ -715,6 +768,21 @@ internal sealed partial class SimulatedCombatState
              foreach (var ally in Players.Where(p => p.Creature != target && p.Creature.Side == target.Side
                  && CanReceivePredictedPowers(p.Creature)))
                  AddPowerInstance<GuardedPower>(ally.Creature, simulated._amount, target);
@@ -86772,7 +86804,7 @@ index 2b93efa..0a51b28 100644
          if (previousAmount == 0 && simulated._amount != 0 && simulated is PhantomBladesPower phantom)
              PhantomBladesPowerMirrors.AfterApplied(phantom, _predictionState
                  ?? throw new InvalidOperationException("Phantom blades requires attached branch card state."));
-@@ -755,7 +809,7 @@ internal sealed partial class SimulatedCombatState
+@@ -755,7 +823,7 @@ internal sealed partial class SimulatedCombatState
          bool alreadyPresent = EffectivePowers().Any(power =>
              power.GetType() == powerType && ReferenceEquals(power.Owner, target) && power.Amount > 0);
          ApplyPower(powerType, target, amount, applier);
@@ -86781,7 +86813,7 @@ index 2b93efa..0a51b28 100644
              (_skipNextDurationTick ??= []).Add((target, powerType));
      }
  
-@@ -824,10 +878,14 @@ internal sealed partial class SimulatedCombatState
+@@ -824,10 +892,14 @@ internal sealed partial class SimulatedCombatState
      {
          bool alreadyPresent = GetAmount<T>(target) > 0;
          Apply<T>(target, amount, applier);
@@ -86797,7 +86829,7 @@ index 2b93efa..0a51b28 100644
      public void TickDuration<T>(Creature target) where T : PowerModel
      {
          if (_skipNextDurationTick?.Remove((target, typeof(T))) == true)
-@@ -858,6 +916,7 @@ internal sealed partial class SimulatedCombatState
+@@ -858,6 +930,7 @@ internal sealed partial class SimulatedCombatState
          simulated._amount = Math.Clamp(amount, -999_999_999, 999_999_999);
          UpdatePowerListenerOrder(simulated, previousAmount, simulated._amount);
          InvalidateHookListenersForAmountTransition(previousAmount, simulated._amount);
@@ -86805,7 +86837,7 @@ index 2b93efa..0a51b28 100644
      }
  
      public void SetPowerAmount(PowerModel power, int amount)
-@@ -867,6 +926,46 @@ internal sealed partial class SimulatedCombatState
+@@ -867,6 +940,46 @@ internal sealed partial class SimulatedCombatState
          mutable._amount = Math.Clamp(amount, -999_999_999, 999_999_999);
          UpdatePowerListenerOrder(mutable, previousAmount, mutable._amount);
          InvalidateHookListenersForAmountTransition(previousAmount, mutable._amount);
@@ -86852,7 +86884,7 @@ index 2b93efa..0a51b28 100644
      }
  
      public void SetPowerDynamicVar(
-@@ -936,6 +1035,7 @@ internal sealed partial class SimulatedCombatState
+@@ -936,6 +1049,7 @@ internal sealed partial class SimulatedCombatState
          if (incoming.InstanceType == MegaCrit.Sts2.Core.Entities.Powers.PowerInstanceType.Instanced)
          {
              simulated = incoming;
@@ -86860,7 +86892,7 @@ index 2b93efa..0a51b28 100644
              (_addedPowerInstances ??= []).Add(simulated);
              InvalidateHookListeners();
          }
-@@ -1025,7 +1125,10 @@ internal sealed partial class SimulatedCombatState
+@@ -1025,7 +1139,10 @@ internal sealed partial class SimulatedCombatState
          simulated._target = existingPower != null ? existingPower.Target : prototype.Target;
          simulated._amount = existingPower?.Amount ?? 0;
          if (existingPower == null)
@@ -86871,7 +86903,7 @@ index 2b93efa..0a51b28 100644
          (_powers ??= [])[key] = simulated;
          InvalidateHookListeners();
          return simulated;
-@@ -1517,22 +1620,31 @@ internal sealed partial class SimulatedCombatState
+@@ -1517,22 +1634,31 @@ internal sealed partial class SimulatedCombatState
              int hex = GetAmount<HexPower>(player.Creature);
              int tangled = GetAmount<TangledPower>(player.Creature);
              int ringing = GetAmount<RingingPower>(player.Creature);
@@ -86917,7 +86949,7 @@ index 2b93efa..0a51b28 100644
                  }
              }
          }
-@@ -1888,7 +2000,7 @@ internal sealed partial class SimulatedCombatState
+@@ -1888,7 +2014,7 @@ internal sealed partial class SimulatedCombatState
                  capacity += predictionState.GetPlayerCombatState(players[index]).OrbQueue.Orbs.Count;
              for (int index = 0; index < cards.Count; index++)
              {
@@ -86926,7 +86958,7 @@ index 2b93efa..0a51b28 100644
                  if (preview.HasBeenRemovedFromState)
                      continue;
                  capacity++;
-@@ -1910,10 +2022,9 @@ internal sealed partial class SimulatedCombatState
+@@ -1910,10 +2036,9 @@ internal sealed partial class SimulatedCombatState
                      ? new(_registeredCombatCards.Count) : null;
              for (int cardIndex = 0; cardIndex < _registeredCombatCards.Count; cardIndex++)
              {
@@ -86939,7 +86971,7 @@ index 2b93efa..0a51b28 100644
                  listeners.Add(preview);
                  if (preview.Affliction != null)
                      listeners.Add(preview.Affliction);
-@@ -2047,13 +2158,16 @@ internal sealed partial class SimulatedCombatState
+@@ -2047,13 +2172,16 @@ internal sealed partial class SimulatedCombatState
          if (!NGame.IsMainThread())
              throw new InvalidOperationException("Combat prediction root can only be materialized on the main thread.");
          simulator.State.MaterializeRoot();
@@ -86958,7 +86990,7 @@ index 2b93efa..0a51b28 100644
              if (_modHookSubscribers.HasBaseLibCardModifiers)
                  card.EnableAttachedModelForkIsolation();
              ObserveCardMutations(card);
-@@ -2197,8 +2311,8 @@ internal sealed partial class SimulatedCombatState
+@@ -2197,8 +2325,8 @@ internal sealed partial class SimulatedCombatState
  
      public void RegisterGeneratedCombatCard(PredictedCard card)
      {
@@ -86969,7 +87001,7 @@ index 2b93efa..0a51b28 100644
          if (_modHookSubscribers.HasBaseLibCardModifiers)
              card.EnableAttachedModelForkIsolation();
          ObserveCardMutations(card);
-@@ -2320,6 +2434,7 @@ internal sealed partial class SimulatedCombatState
+@@ -2320,6 +2448,7 @@ internal sealed partial class SimulatedCombatState
          fingerprint.Add('g');
          fingerprint.Add(_longTermResourceValue);
          _growthRewards.AppendFingerprint(ref fingerprint);
@@ -86977,7 +87009,7 @@ index 2b93efa..0a51b28 100644
          fingerprint.Add(_brightestFlameMaxHpSpent);
          fingerprint.Add('A');
          fingerprint.Add(_angerCopiesGenerated);
-@@ -2356,6 +2471,8 @@ internal sealed partial class SimulatedCombatState
+@@ -2356,6 +2485,8 @@ internal sealed partial class SimulatedCombatState
          item.Add(power.Owner.CombatId ?? uint.MaxValue);
          item.Add(power.Applier?.CombatId ?? uint.MaxValue);
          item.Add(power.Target?.CombatId ?? uint.MaxValue);
@@ -86986,7 +87018,7 @@ index 2b93efa..0a51b28 100644
          item.Add(power.Id.Entry);
          item.Add(power.Amount);
          item.Add(PowerLifecycleSupport.SemanticallyRelevantAmountOnTurnStart(power));
-@@ -2364,6 +2481,8 @@ internal sealed partial class SimulatedCombatState
+@@ -2364,6 +2495,8 @@ internal sealed partial class SimulatedCombatState
              item.Add(ritual._wasJustAppliedByEnemy);
          if (power is SurroundedPower surrounded)
              item.Add((int)PowerPredictionStateSupport.SurroundedFacing(simulator, surrounded));
@@ -86995,7 +87027,7 @@ index 2b93efa..0a51b28 100644
          ulong dynamicFirst = 0;
          ulong dynamicSecond = 0;
          int dynamicCount = 0;
-@@ -2768,7 +2887,7 @@ internal sealed partial class SimulatedCombatState
+@@ -2768,7 +2901,7 @@ internal sealed partial class SimulatedCombatState
      public void RemoveCard(CardModel card) => throw new NotSupportedException();
      public bool ContainsCard(CardModel card)
          => _rootFloatingCards.Contains(card)
@@ -87004,7 +87036,7 @@ index 2b93efa..0a51b28 100644
      public void AddPlayer(Player player) => throw new NotSupportedException();
      public Creature CreateCreature(MonsterModel monster, CombatSide side, string? slot)
      {
-@@ -2948,6 +3067,10 @@ internal sealed partial class SimulatedCombatState
+@@ -2948,6 +3081,10 @@ internal sealed partial class SimulatedCombatState
              .ToArray();
          for (int index = 0; index < ordered.Length; index++)
              _enemies[index] = ordered[index];
