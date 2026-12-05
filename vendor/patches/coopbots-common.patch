@@ -34179,10 +34179,10 @@ index 0000000..6a5f44e
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotPlanMaterializer.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotPlanMaterializer.cs
 new file mode 100644
-index 0000000..2e9729c
+index 0000000..8ad4a84
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotPlanMaterializer.cs
-@@ -0,0 +1,2277 @@
+@@ -0,0 +1,2286 @@
 +using MegaCrit.Sts2.Core.Combat;
 +using MegaCrit.Sts2.Core.Entities.Cards;
 +using MegaCrit.Sts2.Core.Entities.Creatures;
@@ -35300,6 +35300,15 @@ index 0000000..2e9729c
 +        ref bool seenTurn1Toolbox)
 +    {
 +        bool isOptional = probeScratch.NeedsChoice && probeScratch.PendingChoiceMin == 0;
++
++        // Choices on a different seat may name their source without using either seat's card-table index.
++        if (sourceCardDefId == 0 && pendingKind == HotChoiceKind.DrawPile &&
++            probeScratch.TeamChoice?.SourceId is { Length: > 0 } cardSource)
++        {
++            return new ChoicePromptMeta(cardSource, PlanChoiceEffect.MoveToHand,
++                Math.Max(1, (int)probeScratch.PendingChoiceMax), isOptional, IsTouchOfInsanity: false,
++                IsChoicesParadox: false, KiChantTopLimit: 0, ConsumesTurnStartHandQueue: false);
++        }
 +
 +        // 1. Card-sourced choice (sourceCardDefId > 0)
 +        if (sourceCardDefId > 0 && sourceCardDefId < rules.Cards.Length)
@@ -55102,10 +55111,10 @@ index 0000000..4f182ac
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRegentNecro.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRegentNecro.cs
 new file mode 100644
-index 0000000..aed9a6a
+index 0000000..3eadf69
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRegentNecro.cs
-@@ -0,0 +1,3270 @@
+@@ -0,0 +1,3279 @@
 +using System.Runtime.CompilerServices;
 +using MegaCrit.Sts2.Core.Entities.Cards;
 +using MegaCrit.Sts2.Core.Entities.Powers;
@@ -55877,13 +55886,9 @@ index 0000000..aed9a6a
 +
 +            case HotCustomCardId.Tutor:
 +            {
-+                if (!HotCombatEngine.IsOverOrEnding(in s) && s.DrawCount > 0)
-+                {
-+                    if (!HotCombatEngine.TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Draw, HotChoiceKind.DrawPile, cardDefId, HotCustomCardId.None, out int idx, cold: cold))
-+                        return PauseForChoice(in s, out result);
-+                    if (idx >= 0)
-+                        MoveCardToHandOrDiscard(ref s, idx);
-+                }
++                if (!HotCombatEngine.IsOverOrEnding(in s))
++                    HotTeamState.ApplyToCardRecipient(ref s, ref cold, rules, scratch,
++                        HotAction.GetPlayerTarget(targetEnemySlot), def.Entry, TutorFromDraw, reopenTurn: true);
 +                return Complete(in s, scratch, out result);
 +            }
 +
@@ -57934,6 +57939,19 @@ index 0000000..aed9a6a
 +            ref s, ref cold, rules, scratch,
 +            dealerSlot: 0, cardIdx: playIdx, cardDefId: cardDefId,
 +            baseDamage: dmg, hits: hits, powered: true);
++    }
++
++    private static void TutorFromDraw(ref CombatHotState s, ref HotColdSidecar? cold, HotRules rules,
++        HotExecScratch scratch, string source)
++    {
++        if (!HotCombatEngine.TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Draw,
++            HotChoiceKind.DrawPile, sourceCardDefId: 0, HotCustomCardId.None, out int selected, cold: cold))
++        {
++            scratch.SaveTeamChoice(in s, cold, rules, sourceId: source);
++            return;
++        }
++        if (selected >= 0)
++            MoveCardToHandOrDiscard(ref s, selected);
 +    }
 +
 +    private static void GainPlayedCardBlock(
@@ -62129,7 +62147,7 @@ index 0000000..be63078
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.CardPlay.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.CardPlay.cs
 new file mode 100644
-index 0000000..2080b5a
+index 0000000..4b65482
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.CardPlay.cs
 @@ -0,0 +1,1891 @@
@@ -62517,7 +62535,7 @@ index 0000000..2080b5a
 +    internal static bool ModelsAllyTarget(HotCustomCardId card)
 +        => card is HotCustomCardId.Mimic or HotCustomCardId.Intercept or HotCustomCardId.Blaze
 +            or HotCustomCardId.Concoct or HotCustomCardId.Coordinate or HotCustomCardId.Enrapture or HotCustomCardId.Fade
-+            or HotCustomCardId.BelieveInYou or HotCustomCardId.Ignition;
++            or HotCustomCardId.BelieveInYou or HotCustomCardId.Ignition or HotCustomCardId.Tutor;
 +
 +    private static void MoveCardToResultPileWithoutPlaying(
 +        ref CombatHotState s,
@@ -84402,10 +84420,10 @@ index 0000000..ac44339
 +
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
 new file mode 100644
-index 0000000..5669a35
+index 0000000..857f37a
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
-@@ -0,0 +1,802 @@
+@@ -0,0 +1,804 @@
 +using System;
 +using System.Linq;
 +using MegaCrit.Sts2.Core.Combat;
@@ -84714,7 +84732,7 @@ index 0000000..5669a35
 +        HotRules rules, HotExecScratch scratch, T value);
 +
 +    internal static void ApplyToCardRecipient<T>(ref CombatHotState actor, ref HotColdSidecar? actorCold,
-+        HotRules actorRules, HotExecScratch scratch, int recipient, T value, RecipientEffect<T> settle)
++        HotRules actorRules, HotExecScratch scratch, int recipient, T value, RecipientEffect<T> settle, bool reopenTurn = false)
 +    {
 +        int source = actor.PlayerSeat;
 +        if (recipient < 0 || recipient == source)
@@ -84739,6 +84757,8 @@ index 0000000..5669a35
 +            scratch.UnresolvedPowerOrigin = true;
 +            return;
 +        }
++        if (reopenTurn && updated.TrySetReady(recipient, false, false, out var reopened))
++            updated = reopened;
 +        SetActionWorld(scratch, updated);
 +        CombatHotState target = default;
 +        var targetRules = updated.Read(recipient, ref target, out var targetCold);
