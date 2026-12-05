@@ -6657,7 +6657,7 @@ index 1da34d2..1997d24 100644
          => $"KNOWLEDGE_DEMON:{source.CombatId ?? uint.MaxValue}:{counter}";
  }
 diff --git a/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs b/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs
-index 9c8d7d3..0834f01 100644
+index 9c8d7d3..4e5a004 100644
 --- a/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs
 +++ b/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs
 @@ -53,7 +53,7 @@ internal static partial class MonsterMoveEffects
@@ -6679,7 +6679,15 @@ index 9c8d7d3..0834f01 100644
      {
          killedOwner = false;
          var targets = partyTargets ?? new[] { player };
-@@ -313,7 +314,8 @@ internal static partial class MonsterMoveEffects
+@@ -295,7 +296,6 @@ internal static partial class MonsterMoveEffects
+             case ("TheObscura", "ILLUSION_MOVE"):
+                 MonsterSpawnSupport.Spawn<Parafright>(
+                     simulator, combat, move.Owner, "illusion");
+-                combat.SetMonsterBool(move.Owner, "_hasSummoned", true);
+                 return true;
+             case ("TwoTailedRat", "CALL_FOR_BACKUP_MOVE"):
+             {
+@@ -313,7 +313,8 @@ internal static partial class MonsterMoveEffects
              case ("ToughEgg", "HATCH_MOVE"):
              {
                  combat.SetMonsterBool(move.Owner, "_isHatched", true);
@@ -6689,7 +6697,7 @@ index 9c8d7d3..0834f01 100644
                  foreach (PowerModel power in combat.EffectivePowers()
                               .Where(power => power.Owner == move.Owner && power is not MinionPower)
                               .ToArray())
-@@ -350,7 +352,7 @@ internal static partial class MonsterMoveEffects
+@@ -350,7 +351,7 @@ internal static partial class MonsterMoveEffects
                              partyTarget,
                              plannedChoices,
                              autoResolveKnowledgeChoices,
@@ -6698,7 +6706,7 @@ index 9c8d7d3..0834f01 100644
                      {
                          // A planned branch is waiting for its explicit choice; do not
                          // advance the counter for a move that has not resolved.
-@@ -529,6 +531,9 @@ internal static partial class MonsterMoveEffects
+@@ -529,6 +530,9 @@ internal static partial class MonsterMoveEffects
              case ("Nibbit", "SLICE_MOVE"):
                  GainBlock(simulator, move.Owner, combat.GetMonsterStaticInt(move.Owner, "SliceBlock"));
                  return true;
