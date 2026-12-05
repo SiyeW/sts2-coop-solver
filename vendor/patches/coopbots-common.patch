@@ -9656,13 +9656,14 @@ index 0000000..aec98d0
 +
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/PlanReplayState.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/PlanReplayState.cs
 new file mode 100644
-index 0000000..71471f8
+index 0000000..9aa4326
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/PlanReplayState.cs
-@@ -0,0 +1,211 @@
+@@ -0,0 +1,233 @@
 +using CoopBots.Kernel.Vendor;
 +using CoopBots.Kernel.Vendor.Engine.Common;
 +using CoopBots.Kernel.Vendor.Engine.InCombat.Simulation;
++using CoopBots.Kernel.Vendor.Engine.InCombat.Mirrors.Orbs;
 +
 +namespace CoopBots.Kernel.ReferenceHot;
 +
@@ -9671,7 +9672,8 @@ index 0000000..71471f8
 +{
 +    private readonly record struct Vitals(int Hp, int MaxHp, int Block);
 +    private readonly record struct Enemy(uint Id, Vitals Health, string Move);
-+    private sealed record Seat(int Turn, Vitals Health, int Energy, int Stars, int Gold,
++    private readonly record struct Orb(string Id, decimal Passive, decimal Evoke);
++    private sealed record Seat(int Turn, Vitals Health, int Energy, int Stars, int Gold, int OrbCapacity, Orb[] Orbs,
 +        Card[][] Piles, string?[] Potions, PredictionRngState NonCombatGeneration);
 +
 +    private readonly Seat[] seats;
@@ -9749,7 +9751,16 @@ index 0000000..71471f8
 +            if (id != 0)
 +                potions[slot] = rules.Potions[id].Entry;
 +        }
++        Orb[] orbs = state.OrbCount == 0 ? [] : new Orb[state.OrbCount];
++        for (int index = 0; index < orbs.Length; index++)
++        {
++            ref readonly var orb = ref state.Orbs[index];
++            orbs[index] = new(rules.Orbs[orb.OrbTypeId].Entry,
++                HotCombatEngine.GetOrbPassiveValue(in state, rules, in orb),
++                HotCombatEngine.GetOrbEvokeValue(in state, rules, in orb));
++        }
 +        return new Seat(state.PlayerTurnNumber, Vital(state.Player), state.Energy, state.Stars, state.Gold,
++            state.OrbCapacity, orbs,
 +            piles, potions, ReadRandom(in state.Rng[(int)HotRngStream.NonCombatGeneration]));
 +    }
 +
@@ -9789,6 +9800,17 @@ index 0000000..71471f8
 +                combat.GetPlayerTurnNumber(player), combat.GetPlayerGold(player));
 +            if (difference != null)
 +                return difference;
++
++            var orbQueue = pcs.OrbQueue;
++            if (seat.OrbCapacity != orbQueue.Capacity || seat.Orbs.Length != orbQueue.Orbs.Count)
++                return $"player {i + 1} orb queue ({seat.Orbs.Length}/{seat.OrbCapacity}, {orbQueue.Orbs.Count}/{orbQueue.Capacity})";
++            for (int slot = 0; slot < seat.Orbs.Length; slot++)
++            {
++                var orb = orbQueue.Orbs[slot];
++                Orb live = new(orb.Id.Entry, OrbMirrors.GetPassiveValue(simulator, orb), OrbMirrors.GetEvokeValue(simulator, orb));
++                if (seat.Orbs[slot] != live)
++                    return $"player {i + 1} orb {slot + 1} ({seat.Orbs[slot]}/{live})";
++            }
 +
 +            for (int slot = 0; slot < seat.Potions.Length; slot++)
 +                if (seat.Potions[slot] != combat.GetPotionAtSlot(player, slot)?.Id.Entry)
@@ -17722,7 +17744,7 @@ index 0000000..d34d135
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotCatalog.Cards.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotCatalog.Cards.cs
 new file mode 100644
-index 0000000..9bcac25
+index 0000000..98679ed
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotCatalog.Cards.cs
 @@ -0,0 +1,1808 @@
@@ -18595,7 +18617,7 @@ index 0000000..9bcac25
 +                ops.Add(new HotCardEffectOp(HotCardOpKind.ApplyPowerTarget, HotCardOpFlags.UseCardMagic, (short)ensurePowerDefId(HotPowerId.VulnerablePower)));
 +                break;
 +            case HotCustomCardId.BelieveInYou:
-+                ops.Add(new HotCardEffectOp(HotCardOpKind.GainEnergy, HotCardOpFlags.UseCardMagic, 0));
++                ops.Add(new HotCardEffectOp(HotCardOpKind.GainEnergyTarget, HotCardOpFlags.UseCardMagic, 0));
 +                break;
 +            case HotCustomCardId.BlackHole:
 +                ops.Add(new HotCardEffectOp(HotCardOpKind.ApplyPowerSelf, HotCardOpFlags.UseCardMagic, (short)ensurePowerDefId(HotPowerId.BlackHolePower)));
@@ -20948,10 +20970,10 @@ index 0000000..92d0723
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotDefinitions.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotDefinitions.cs
 new file mode 100644
-index 0000000..87f7ee3
+index 0000000..986966c
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotDefinitions.cs
-@@ -0,0 +1,487 @@
+@@ -0,0 +1,488 @@
 +using System.Runtime.InteropServices;
 +using MegaCrit.Sts2.Core.Entities.Cards;
 +using MegaCrit.Sts2.Core.Entities.Potions;
@@ -21022,6 +21044,7 @@ index 0000000..87f7ee3
 +    DiscardHand           = 21,
 +    Custom                = 22,
 +    DrawRetained          = 23,
++    GainEnergyTarget      = 24,
 +}
 +
 +[Flags]
@@ -26606,10 +26629,10 @@ index 0000000..c72f17b
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotEvaluator.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotEvaluator.cs
 new file mode 100644
-index 0000000..ef30e06
+index 0000000..340aa19
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotEvaluator.cs
-@@ -0,0 +1,2945 @@
+@@ -0,0 +1,2946 @@
 +using System.Collections.Frozen;
 +using System.Runtime.CompilerServices;
 +using MegaCrit.Sts2.Core.Entities.Cards;
@@ -27098,6 +27121,7 @@ index 0000000..ef30e06
 +                    flags |= HotCardRoleFlags.HasDraw;
 +                    break;
 +                case HotCardOpKind.GainEnergy:
++                case HotCardOpKind.GainEnergyTarget:
 +                case HotCardOpKind.GainStars:
 +                    flags |= HotCardRoleFlags.HasEnergyOrStarGain;
 +                    break;
@@ -30184,7 +30208,7 @@ index 0000000..b06306e
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotParallelExpander.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotParallelExpander.cs
 new file mode 100644
-index 0000000..7f14d53
+index 0000000..cfaea3f
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotParallelExpander.cs
 @@ -0,0 +1,3895 @@
@@ -31765,7 +31789,7 @@ index 0000000..7f14d53
 +                HotCardOpKind kind = rules.EffectOps[op].Op;
 +                if (kind is HotCardOpKind.Draw or HotCardOpKind.DrawRetained)
 +                    hasDraw = true;
-+                else if (kind is HotCardOpKind.GainEnergy or HotCardOpKind.GainStars)
++                else if (kind is HotCardOpKind.GainEnergy or HotCardOpKind.GainEnergyTarget or HotCardOpKind.GainStars)
 +                    hasEnergy = true;
 +                else if (kind is HotCardOpKind.ApplyPowerTarget or HotCardOpKind.ApplyPowerAllEnemies)
 +                    hasWeakOrDebuff = true;
@@ -37294,10 +37318,10 @@ index 0000000..d948341
 +
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotRolloutEvaluator.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotRolloutEvaluator.cs
 new file mode 100644
-index 0000000..862571c
+index 0000000..344f1ce
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotRolloutEvaluator.cs
-@@ -0,0 +1,3887 @@
+@@ -0,0 +1,3888 @@
 +using System.Diagnostics;
 +using System.Runtime.CompilerServices;
 +using System.Runtime.InteropServices;
@@ -40353,6 +40377,7 @@ index 0000000..862571c
 +                    hasDraw = true;
 +                    break;
 +                case HotCardOpKind.GainEnergy:
++                case HotCardOpKind.GainEnergyTarget:
 +                case HotCardOpKind.GainStars:
 +                    hasEnergyOrStarGain = true;
 +                    break;
@@ -61289,10 +61314,10 @@ index 0000000..5d28e88
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Bytecode.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Bytecode.cs
 new file mode 100644
-index 0000000..0b9cfc0
+index 0000000..be63078
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Bytecode.cs
-@@ -0,0 +1,799 @@
+@@ -0,0 +1,809 @@
 +using System.Runtime.CompilerServices;
 +using MegaCrit.Sts2.Core.Entities.Cards;
 +
@@ -61580,6 +61605,16 @@ index 0000000..0b9cfc0
 +                {
 +                    int amt = ResolveOpAmount(op, in playedCard, cardDef, potionPrimaryValue);
 +                    GainEnergy(ref s, rules, amt);
++                    break;
++                }
++
++                case HotCardOpKind.GainEnergyTarget:
++                {
++                    int amount = ResolveOpAmount(op, in playedCard, cardDef, potionPrimaryValue);
++                    HotTeamState.ApplyToCardRecipient(ref s, ref cold, rules, scratch,
++                        HotAction.GetPlayerTarget(targetEnemySlot), amount,
++                        static (ref CombatHotState target, ref HotColdSidecar? _, HotRules targetRules, HotExecScratch _, int gain)
++                            => GainEnergy(ref target, targetRules, gain));
 +                    break;
 +                }
 +
@@ -62094,10 +62129,10 @@ index 0000000..0b9cfc0
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.CardPlay.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.CardPlay.cs
 new file mode 100644
-index 0000000..1a61dff
+index 0000000..2080b5a
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.CardPlay.cs
-@@ -0,0 +1,1890 @@
+@@ -0,0 +1,1891 @@
 +using System.Runtime.CompilerServices;
 +using MegaCrit.Sts2.Core.Combat;
 +using MegaCrit.Sts2.Core.Entities.Cards;
@@ -62481,7 +62516,8 @@ index 0000000..1a61dff
 +
 +    internal static bool ModelsAllyTarget(HotCustomCardId card)
 +        => card is HotCustomCardId.Mimic or HotCustomCardId.Intercept or HotCustomCardId.Blaze
-+            or HotCustomCardId.Concoct or HotCustomCardId.Coordinate or HotCustomCardId.Enrapture or HotCustomCardId.Fade;
++            or HotCustomCardId.Concoct or HotCustomCardId.Coordinate or HotCustomCardId.Enrapture or HotCustomCardId.Fade
++            or HotCustomCardId.BelieveInYou or HotCustomCardId.Ignition;
 +
 +    private static void MoveCardToResultPileWithoutPlaying(
 +        ref CombatHotState s,
@@ -63990,10 +64026,10 @@ index 0000000..1a61dff
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs
 new file mode 100644
-index 0000000..11d2b88
+index 0000000..daf8b70
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs
-@@ -0,0 +1,3883 @@
+@@ -0,0 +1,3886 @@
 +using System.Runtime.CompilerServices;
 +using MegaCrit.Sts2.Core.Entities.Cards;
 +using MegaCrit.Sts2.Core.Entities.Powers;
@@ -65949,7 +65985,10 @@ index 0000000..11d2b88
 +            }
 +
 +            case HotCustomCardId.Ignition:
-+                ChannelOrb(ref s, ref cold, rules, scratch, HotOrbId.Plasma);
++                HotTeamState.ApplyToCardRecipient(ref s, ref cold, rules, scratch,
++                    HotAction.GetPlayerTarget(targetEnemySlot), HotOrbId.Plasma,
++                    static (ref CombatHotState target, ref HotColdSidecar? targetCold, HotRules targetRules,
++                        HotExecScratch run, HotOrbId orb) => ChannelOrb(ref target, ref targetCold, targetRules, run, orb));
 +                break;
 +
 +            case HotCustomCardId.MeteorStrike:
@@ -81470,10 +81509,10 @@ index 0000000..8d978da
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotExecScratch.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotExecScratch.cs
 new file mode 100644
-index 0000000..00818dd
+index 0000000..367fa21
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotExecScratch.cs
-@@ -0,0 +1,271 @@
+@@ -0,0 +1,282 @@
 +using System.Runtime.CompilerServices;
 +
 +namespace CoopBots.Kernel.ReferenceHot;
@@ -81664,6 +81703,16 @@ index 0000000..00818dd
 +    public bool AttackActive;
 +    public HotTeamState.EnemyTurn? TeamEnemyTurn;
 +    internal HotTeamState? TeamActionState;
++    internal bool SwitchedTeamProjection;
++
++    internal void PreserveTeamChoice(in CombatHotState state, HotColdSidecar? cold, HotRules rules,
++        PlanChoiceTiming? timing = null)
++    {
++        if (PendingChoicePlayerSeat < 0)
++            SaveTeamChoice(in state, cold, rules, timing);
++        else if (timing != null && TeamChoice is { Timing: null } pause)
++            pause.Timing = timing;
++    }
 +    internal int? PartySurroundedFacing;
 +    public uint AttackUnblockedEnemyMask;
 +    // STS2 0.114.0 Creature.IsAttacking / MonsterModel.IsPerformingMove deferred death cleanup:
@@ -81726,6 +81775,7 @@ index 0000000..00818dd
 +        InPlayerTurnSetup = false;
 +        TurnSetupTakingExtraTurn = false;
 +        TurnSetupSideStartDone = false;
++        SwitchedTeamProjection = false;
 +        CurrentPlayIndex = 0;
 +        CurrentPlayTargetSlot = -1;
 +        CardBlockGainsInCurrentPlay = 0;
@@ -83309,10 +83359,10 @@ index 0000000..5536cc4
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs
 new file mode 100644
-index 0000000..991a43c
+index 0000000..d3b12f1
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs
-@@ -0,0 +1,463 @@
+@@ -0,0 +1,471 @@
 +using System;
 +using MegaCrit.Sts2.Core.Combat;
 +
@@ -83451,11 +83501,11 @@ index 0000000..991a43c
 +                                choices[used..], nextGroup))
 +                        {
 +                            if (scratch.NeedsChoice)
-+                                scratch.SaveTeamChoice(in view, cold, rules, PlanChoiceTiming.PlayerTurnStart);
++                                scratch.PreserveTeamChoice(in view, cold, rules, PlanChoiceTiming.PlayerTurnStart);
 +                            return false;
 +                        }
 +                        if (scratch.PlayerSetupResumeWorld != null ||
-+                            !current.TryCommitProjection(seat, rules, ref view, cold, scratch, out current))
++                            !current.TryCommitPreparedProjection(seat, rules, ref view, cold, default, -1, scratch, out current))
 +                            return false;
 +                    }
 +                    finally
@@ -83487,7 +83537,7 @@ index 0000000..991a43c
 +                        return false;
 +                    if (!setup)
 +                    {
-+                        scratch.SaveTeamChoice(in view, cold, rules, PlanChoiceTiming.PlayerTurnStart);
++                        scratch.PreserveTeamChoice(in view, cold, rules, PlanChoiceTiming.PlayerTurnStart);
 +                        return false;
 +                    }
 +                    (setupStarts ??= new HotTeamState?[PlayerCount])[seat] = current.PreserveBeforeSetup();
@@ -83522,9 +83572,16 @@ index 0000000..991a43c
 +
 +    private bool TryCommitPreparedProjection(int seat, HotRules rules, ref CombatHotState view, HotColdSidecar? cold,
 +        ReadOnlySpan<HotPower> before, int beforeCount, HotExecScratch scratch, out HotTeamState next)
-+        => beforeCount < 0
++    {
++        if (scratch.SwitchedTeamProjection)
++        {
++            scratch.SwitchedTeamProjection = false;
++            return ActionWorld(scratch)!.TryCommitProjection(seat, rules, ref view, cold, scratch, out next);
++        }
++        return beforeCount < 0
 +            ? TryCommitProjection(seat, rules, ref view, cold, scratch, out next)
 +            : TryCommit(seat, rules, ref view, cold, before[..beforeCount], scratch, out next);
++    }
 +
 +    private bool TryCommitProjection(int seat, HotRules rules, ref CombatHotState view, HotColdSidecar? cold,
 +        HotExecScratch? scratch, out HotTeamState next)
@@ -83539,6 +83596,7 @@ index 0000000..991a43c
 +        private HotTeamState state = world;
 +        internal bool Rejected { get; private set; }
 +        internal HotTeamState CurrentState => state;
++        internal void SetActionWorld(HotTeamState world) => state = world;
 +
 +        internal bool Run(HotExecScratch scratch, out HotTeamState next,
 +            ReadOnlySpan<HotChoiceSelection> choices, ushort groupOffset)
@@ -83844,10 +83902,10 @@ index 0000000..fad54ff
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.Potions.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.Potions.cs
 new file mode 100644
-index 0000000..1fea02a
+index 0000000..f439734
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.Potions.cs
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,106 @@
 +using System;
 +using MegaCrit.Sts2.Core.Entities.Cards;
 +
@@ -83888,7 +83946,12 @@ index 0000000..1fea02a
 +        const HotHookMask generatorHooks = HotHookMask.AfterCardGenerated | HotHookMask.AfterCardEnteredCombat;
 +        ulong generatorMask = (ownerHooks | target.ActiveHookMask) & (ulong)generatorHooks;
 +
++        // Spend the potion in the branch before any recipients can act. A
++        // card played by the recipient can settle effects on the original sender.
++        if (!TryCommitProjection(sender, ownerRules, ref owner, ownerCold, null, out var consumed))
++            return false;
 +        scratch.BeginAction(choices);
++        scratch.TeamActionState = consumed;
 +        scratch.ForeignSenderPowerHooks = ownerHooks;
 +        scratch.InvalidPotionSelection = false;
 +        scratch.PotionSenderGeneratedCards = 0;
@@ -83908,7 +83971,7 @@ index 0000000..1fea02a
 +        bool endRequested = HotCombatEngine.ConsumePlayerTurnEndRequest();
 +        if (scratch.NeedsChoice)
 +        {
-+            scratch.SaveTeamChoice(in target,targetCold,targetRules);
++            scratch.PreserveTeamChoice(in target, targetCold, targetRules);
 +            return false;
 +        }
 +
@@ -83917,10 +83980,10 @@ index 0000000..1fea02a
 +        if (endRequested || scratch.InvalidPotionSelection || scratch.UnresolvedPowerOrigin ||
 +            target.TerminalOutcome != HotCombatOutcome.Ongoing ||
 +            target.HistoryCardsGenerated != generated || (scratch.PotionSenderGeneratedCards > 0 && generatorMask != 0) ||
-+            !TryCommitProjection(sender, ownerRules, ref owner, ownerCold, null, out var consumed) ||
-+            !consumed.TryCommitProjection(receiver, targetRules, ref target, targetCold, scratch, out var applied))
++            !scratch.TeamActionState!.TryCommitProjection(receiver, targetRules, ref target, targetCold, scratch, out var applied))
 +            return false;
 +
++        scratch.TeamActionState = applied;
 +        ownerRules = applied.Read(sender, ref owner, out ownerCold);
 +        owner.HistoryCardsGenerated += scratch.PotionSenderGeneratedCards;
 +        previousRules = HotPiles.PushActiveRules(ownerRules);
@@ -83929,7 +83992,7 @@ index 0000000..1fea02a
 +            var result = HotPotions.FinishPotionUse(ref owner, ref ownerCold, ownerRules, scratch, ownerPotion);
 +            if (result.NeedsChoice)
 +            {
-+                scratch.SaveTeamChoice(in owner,ownerCold,ownerRules);
++                scratch.PreserveTeamChoice(in owner, ownerCold, ownerRules);
 +                return false;
 +            }
 +            if (!result.Executed || scratch.UnresolvedPowerOrigin || result.Outcome != HotCombatOutcome.Ongoing ||
@@ -83940,7 +84003,7 @@ index 0000000..1fea02a
 +        {
 +            HotPiles.PopActiveRules(previousRules);
 +        }
-+        if (!applied.TryCommitProjection(sender, ownerRules, ref owner, ownerCold, scratch, out var finished))
++        if (!scratch.TeamActionState!.TryCommitProjection(sender, ownerRules, ref owner, ownerCold, scratch, out var finished))
 +            return false;
 +        finished.NotePotionUse(sender,rootSlotBit);
 +        next = finished;
@@ -84339,10 +84402,10 @@ index 0000000..ac44339
 +
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
 new file mode 100644
-index 0000000..6cf5ade
+index 0000000..5669a35
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
-@@ -0,0 +1,732 @@
+@@ -0,0 +1,802 @@
 +using System;
 +using System.Linq;
 +using MegaCrit.Sts2.Core.Combat;
@@ -84631,7 +84694,7 @@ index 0000000..6cf5ade
 +        var result = HotCombatEngine.Step(ref state, ref cold, rules, scratch, action, choices);
 +        if (result.NeedsChoice)
 +        {
-+            scratch.SaveTeamChoice(in state,cold,rules);
++            scratch.PreserveTeamChoice(in state, cold, rules);
 +            return false;
 +        }
 +        if (!result.Executed || scratch.UnresolvedPowerOrigin ||
@@ -84640,11 +84703,81 @@ index 0000000..6cf5ade
 +            (state.Player.Flags & HotCreatureFlags.Alive) == 0)
 +            return false;
 +
-+        if (!TryCommit(action.PlayerSeat, rules, ref state, cold, previousEnemyPowers[..previousCount], scratch, out next))
++        if (!TryCommitPreparedProjection(action.PlayerSeat, rules, ref state, cold, previousEnemyPowers, previousCount, scratch, out next))
 +            return false;
 +        if (action.Kind==HotActionKind.UsePotion)
 +            next.NotePotionUse(action.PlayerSeat,rootSlotBit);
 +        return true;
++    }
++
++    internal delegate void RecipientEffect<T>(ref CombatHotState state, ref HotColdSidecar? cold,
++        HotRules rules, HotExecScratch scratch, T value);
++
++    internal static void ApplyToCardRecipient<T>(ref CombatHotState actor, ref HotColdSidecar? actorCold,
++        HotRules actorRules, HotExecScratch scratch, int recipient, T value, RecipientEffect<T> settle)
++    {
++        int source = actor.PlayerSeat;
++        if (recipient < 0 || recipient == source)
++        {
++            settle(ref actor, ref actorCold, actorRules, scratch, value);
++            return;
++        }
++
++        var world = ActionWorld(scratch);
++        if (world == null || (uint)recipient >= (uint)world.PlayerCount)
++        {
++            scratch.UnresolvedPowerOrigin = true;
++            return;
++        }
++        if (!world.IsAlive(recipient))
++            return;
++
++        // The source action has already paid for the card. Suspend its live
++        // play frame, settle the effect on the recipient, then resume the source.
++        if (!world.TryCommitProjection(source, actorRules, ref actor, actorCold, scratch, out var updated))
++        {
++            scratch.UnresolvedPowerOrigin = true;
++            return;
++        }
++        SetActionWorld(scratch, updated);
++        CombatHotState target = default;
++        var targetRules = updated.Read(recipient, ref target, out var targetCold);
++        var previous = HotPiles.PushActiveRules(targetRules);
++        try
++        {
++            settle(ref target, ref targetCold, targetRules, scratch, value);
++            if (scratch.NeedsChoice)
++            {
++                scratch.PreserveTeamChoice(in target, targetCold, targetRules);
++                return;
++            }
++            if (scratch.UnresolvedPowerOrigin ||
++                !ActionWorld(scratch)!.TryCommitProjection(recipient, targetRules, ref target, targetCold, scratch, out updated))
++            {
++                scratch.UnresolvedPowerOrigin = true;
++                return;
++            }
++            SetActionWorld(scratch, updated);
++        }
++        finally
++        {
++            HotPiles.PopActiveRules(previous);
++            ActionWorld(scratch)!.Read(source, ref actor, out actorCold);
++        }
++    }
++
++    private static HotTeamState? ActionWorld(HotExecScratch scratch)
++        => scratch.TeamEnemyTurn?.CurrentState ?? scratch.TeamActionState;
++
++    private static void SetActionWorld(HotExecScratch scratch, HotTeamState world)
++    {
++        if (scratch.TeamEnemyTurn is { } enemyTurn)
++        {
++            enemyTurn.SetActionWorld(world);
++            return;
++        }
++        scratch.TeamActionState = world;
++        scratch.SwitchedTeamProjection = true;
 +    }
 +
 +    internal int WriteLivingAllySeats(int ownerSeat, Span<byte> targets)
@@ -84711,13 +84844,13 @@ index 0000000..6cf5ade
 +                groupOffset = scratch.NextChoiceGroupSeq;
 +                if (result.NeedsChoice)
 +                {
-+                    scratch.SaveTeamChoice(in state,cold,rules,PlanChoiceTiming.PlayerTurnEnd);
++                    scratch.PreserveTeamChoice(in state, cold, rules, PlanChoiceTiming.PlayerTurnEnd);
 +                    return false;
 +                }
 +                if (scratch.UnresolvedPowerOrigin ||
 +                    (!result.Executed && result.Outcome == HotCombatOutcome.Ongoing) ||
 +                    state.CurrentSide != side || state.RoundNumber != round ||
-+                    !stageRoot.TryCommit(seat, rules, ref state, cold, previous[..previousCount], scratch, out var updated))
++                    !stageRoot.TryCommitPreparedProjection(seat, rules, ref state, cold, previous, previousCount, scratch, out var updated))
 +                    return false;
 +                stageRoot = updated;
 +                if (stageRoot.outcome != HotCombatOutcome.Ongoing)
