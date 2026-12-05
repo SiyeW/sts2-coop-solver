@@ -6471,7 +6471,7 @@ index ca866b1..cdc5590 100644
 +                    simulator,
 +                    combat,
 +                    card.Owner.Creature);
-                 combat.RequestPlayerTurnEnd();
+                 combat.RequestPlayerTurnEnd(card.Owner);
                  break;
          }
 diff --git a/src/CoopBots.Kernel/Vendor/Prediction/CardOnPlaySupport.cs b/src/CoopBots.Kernel/Vendor/Prediction/CardOnPlaySupport.cs
