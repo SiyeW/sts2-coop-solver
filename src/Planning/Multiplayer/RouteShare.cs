@@ -175,7 +175,8 @@ internal sealed class RouteShare
                         received=null;lastSeen=p.Sequence;
                         var frame=p.PlanVersion==0?p.Frame with {Plan=null}:reuse?CompleteFrame(p.Frame,Remote!):p.Frame;
                         Remote=HudWire.Receive(frame);
-                        if(Remote.Plan is {} plan && plan.Outcome is not ("胜" or "败"))Remote=Remote with {Plan=null,Choice="",Pv=null};
+                        if(Remote.Plan is {VerifiedPrefix:false} plan && plan.Outcome is not ("胜" or "败"))
+                            Remote=Remote with {Plan=null,Choice="",Pv=null};
                         if(have!=p.PlanVersion)nextHello=0;
                         have=p.PlanVersion;lastRemoteUpdate=now;
                     }

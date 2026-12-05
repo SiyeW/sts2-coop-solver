@@ -247,7 +247,7 @@ internal sealed partial class Advisor
         if((battleGoal??goal)?.Label() is {Length:>0} objective)summary=objective+"  ·  "+summary;
         var model=new HudPlan(choiceOrigin?.TurnNumber??rootRound,line.EndTurn,seats,route,summary,string.Join("\n",line.Risks),
             kills,line.Rounds,line.EnemyHp,seats.Sum(s=>(s.ToEnd??0)+(owner?.PastLoss(s.Id)??0)),Ui.Terms(line),Ui.Language,
-            goal,targets,moves,outcome){BattleGoal=battleGoal==goal?null:battleGoal};
+            goal,targets,moves,outcome){BattleGoal=battleGoal==goal?null:battleGoal,VerifiedPrefix=line.VerifiedPrefix};
         if(origin!=null)(owner??this).dependencyGraphs.Track(model,origin,line);
         return model;
     }

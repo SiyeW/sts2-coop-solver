@@ -64,7 +64,7 @@ internal sealed class RouteGraphBook
 
     internal void Track(HudPlan plan,KernelSession root,InteractiveSearch.Line line)
     {
-        if(line.Ending is {Verified:true})sources.GetValue(plan,_=>new(plan,root,line));
+        if(line.HasVerifiedRoute)sources.GetValue(plan,_=>new(plan,root,line));
     }
     internal bool ReuseRound(HudPlan plan,KernelSession root,InteractiveSearch.Line line,VerifiedRound previous,int[] retained)
     {
