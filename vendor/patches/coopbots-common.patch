@@ -6927,10 +6927,10 @@ index 14a0ac2..f3cb4cc 100644
      private static (string SourceId, string Method, string Reason, bool Compensated) DescribeGap(CombatPredictionRiskEntry entry)
 diff --git a/src/CoopBots.Kernel/Vendor/Prediction/ReviewedMonsterAttacks.cs b/src/CoopBots.Kernel/Vendor/Prediction/ReviewedMonsterAttacks.cs
 new file mode 100644
-index 0000000..cd5058d
+index 0000000..8ba8f3f
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/Prediction/ReviewedMonsterAttacks.cs
-@@ -0,0 +1,114 @@
+@@ -0,0 +1,121 @@
 +using MegaCrit.Sts2.Core.Models;
 +using MegaCrit.Sts2.Core.MonsterMoves.Intents;
 +using MegaCrit.Sts2.Core.MonsterMoves.MonsterMoveStateMachine;
@@ -6938,21 +6938,12 @@ index 0000000..cd5058d
 +namespace CoopBots.Kernel.Vendor;
 +
 +// The original implementations of these moves only execute a normal monster attack.
-+// Entries outside the shared list were reviewed against v0.114.
++// The shared entries were checked against both native versions.
 +internal static class ReviewedMonsterAttacks
 +{
 +    internal static bool Supports(MonsterModel monster, MoveState move) =>
 +        move.Intents.Any() && move.Intents.All(intent => intent is AttackIntent) &&
 +        (monster.GetType().Name, move.Id) is
-+            ("DecimillipedeSegmentBack", "WRITHE_MOVE") or
-+            ("DecimillipedeSegmentFront", "WRITHE_MOVE") or
-+            ("DecimillipedeSegmentMiddle", "WRITHE_MOVE") or
-+            ("Fogmog", "HEADBUTT_MOVE") or
-+            ("Inklet", "JAB_MOVE" or "PIERCING_GAZE_MOVE" or "WHIRLWIND_MOVE") or
-+            ("Parafright", "SLAM_MOVE") or
-+            ("TheObscura", "PIERCING_GAZE_MOVE")
-+#if !COOPSOLVER_GAME_STABLE
-+            or
 +            ("Aeonglass", "EYE_LASERS_MOVE") or
 +            ("AssassinRubyRaider", "KILLSHOT_MOVE") or
 +            ("AxeRubyRaider", "BIG_SWING") or
@@ -6960,63 +6951,47 @@ index 0000000..cd5058d
 +            ("BowlbugNectar", "THRASH2_MOVE" or "THRASH_MOVE") or
 +            ("BowlbugSilk", "THRASH_MOVE") or
 +            ("BruteRubyRaider", "BEAT_MOVE") or
-+            ("BygoneEffigy", "SLASHES_MOVE") or
 +            ("Byrdonis", "PECK_MOVE" or "SWOOP_MOVE") or
-+            ("CalcifiedCultist", "DARK_STRIKE_MOVE") or
-+            ("CeremonialBeast", "STOMP_MOVE") or
 +            ("Chomper", "CLAMP_MOVE") or
 +            ("CorpseSlug", "GLOMP_MOVE" or "WHIP_SLAP_MOVE") or
-+            ("CrossbowRubyRaider", "FIRE_MOVE") or
-+            ("Crusher", "ENLARGING_STRIKE_MOVE" or "THRASH_MOVE") or
-+            ("CubexConstruct", "EXPEL_MOVE") or
-+            ("DampCultist", "DARK_STRIKE_MOVE") or
-+            ("DevotedSculptor", "SAVAGE_MOVE") or
-+            ("Entomancer", "BEES_MOVE" or "SPEAR_MOVE") or
++            ("DecimillipedeSegmentBack", "WRITHE_MOVE") or
++            ("DecimillipedeSegmentFront", "WRITHE_MOVE") or
++            ("DecimillipedeSegmentMiddle", "WRITHE_MOVE") or
++            ("Entomancer", "BEES_MOVE") or
 +            ("Exoskeleton", "MANDIBLES_MOVE" or "SKITTER_MOVE") or
 +            ("Fabricator", "DISINTEGRATE_MOVE") or
-+            ("FakeMerchantMonster", "SPEW_COINS_MOVE" or "SWIPE_MOVE") or
 +            ("FlailKnight", "FLAIL_MOVE" or "RAM_MOVE") or
 +            ("Flyconid", "SMASH_MOVE") or
++            ("Fogmog", "HEADBUTT_MOVE") or
 +            ("FossilStalker", "LASH_MOVE" or "LATCH_MOVE") or
 +            ("FrogKnight", "STRIKE_DOWN_EVIL") or
-+            ("FuzzyWurmCrawler", "ACID_GOOP" or "FIRST_ACID_GOOP") or
 +            ("GlobeHead", "THUNDER_STRIKE") or
 +            ("HauntedShip", "STOMP_MOVE" or "SWIPE_MOVE") or
 +            ("HunterKiller", "BITE_MOVE" or "PUNCTURE_MOVE") or
-+            ("InfestedPrism", "JAB_MOVE" or "JAB_MOVE_2" or "WHIRLWIND_MOVE") or
-+            ("KinFollower", "BOOMERANG_MOVE" or "QUICK_SLASH_MOVE") or
-+            ("KinPriest", "BEAM_MOVE") or
-+            ("KnowledgeDemon", "KNOWLEDGE_OVERWHELMING_MOVE" or "SLAP_MOVE") or
-+            ("LagavulinMatriarch", "DISEMBOWEL_MOVE" or "SLASH_MOVE") or
++            ("InfestedPrism", "JAB_MOVE" or "WHIRLWIND_MOVE") or
++            ("Inklet", "JAB_MOVE" or "PIERCING_GAZE_MOVE" or "WHIRLWIND_MOVE") or
++            ("KinFollower", "QUICK_SLASH_MOVE") or
++            ("KnowledgeDemon", "SLAP_MOVE") or
 +            ("LeafSlimeM", "CLUMP_SHOT") or
 +            ("LeafSlimeS", "TACKLE_MOVE") or
-+            ("LivingFog", "SUPER_GAS_BLAST_MOVE") or
 +            ("LivingShield", "SHIELD_SLAM_MOVE") or
-+            ("LouseProgenitor", "POUNCE_MOVE") or
-+            ("MagiKnight", "MAGIC_BOMB" or "RAM_MOVE") or
++            ("MagiKnight", "RAM_MOVE") or
 +            ("Mawler", "CLAW_MOVE" or "RIP_AND_TEAR_MOVE") or
-+            ("MechaKnight", "CHARGE_MOVE" or "HEAVY_CLEAVE_MOVE") or
-+            ("MultiAttackMoveMonster", "POKE") or
 +            ("MysteriousKnight", "FLAIL_MOVE" or "RAM_MOVE") or
 +            ("Myte", "BITE_MOVE") or
 +            ("Nibbit", "BUTT_MOVE") or
 +            ("Ovicopter", "SMASH_MOVE") or
 +            ("OwlMagistrate", "MAGISTRATE_SCRUTINY" or "PECK_ASSAULT") or
-+            ("PhantasmalGardener", "BITE_MOVE" or "FLAIL_MOVE" or "LASH_MOVE") or
-+            ("PhrogParasite", "LASH_MOVE") or
++            ("Parafright", "SLAM_MOVE") or
 +            ("PunchConstruct", "STRONG_PUNCH_MOVE") or
 +            ("Queen", "EXECUTION_MOVE" or "OFF_WITH_YOUR_HEAD_MOVE") or
-+            ("Rocket", "CALCULATING_MOVE" or "PRECISE_SMASH_MOVE" or "ROCKET_CLAW_MOVE") or
 +            ("ScrollOfBiting", "CHEW" or "CHOMP") or
 +            ("Seapunk", "SEA_KICK_MOVE" or "SPINNING_KICK_MOVE") or
-+            ("SewerClam", "JET_MOVE") or
 +            ("ShrinkerBeetle", "CHOMP_MOVE" or "STOMP_MOVE") or
-+            ("SingleAttackMoveMonster", "POKE") or
 +            ("SkulkingColony", "PIERCING_STABS_MOVE" or "ZOOM_MOVE" or "ZOOM_MOVE_2") or
-+            ("SlimedBerserker", "FURIOUS_PUMMELING_MOVE" or "SMOTHER_MOVE") or
++            ("SlimedBerserker", "SMOTHER_MOVE") or
 +            ("SlitheringStrangler", "LASH") or
 +            ("SludgeSpinner", "SLAM_MOVE") or
-+            ("SneakyGremlin", "TACKLE_MOVE") or
 +            ("SoulFysh", "DE_GAS_MOVE") or
 +            ("SoulNexus", "MAELSTROM_MOVE" or "SOUL_BURN_MOVE") or
 +            ("SpectralKnight", "SOUL_FLAME" or "SOUL_SLASH") or
@@ -7026,22 +7001,54 @@ index 0000000..cd5058d
 +            ("TheAdversaryMkOne", "BEAM_MOVE" or "SMASH_MOVE") or
 +            ("TheAdversaryMkThree", "CRASH_MOVE" or "FLAME_BEAM_MOVE") or
 +            ("TheAdversaryMkTwo", "BASH_MOVE" or "FLAME_BEAM_MOVE") or
-+            ("TheForgotten", "DREAD") or
 +            ("TheInsatiable", "LUNGING_BITE_MOVE" or "THRASH_MOVE" or "THRASH_MOVE_2") or
-+            ("TheLost", "EYE_LASERS") or
++            ("TheObscura", "PIERCING_GAZE_MOVE") or
 +            ("ThievingHopper", "HAT_TRICK_MOVE" or "NAB_MOVE") or
 +            ("Toadpole", "WHIRL_MOVE") or
-+            ("TorchHeadAmalgam", "BEAM_MOVE" or "STRONG_TACKLE_MOVE" or "TACKLE_2_MOVE" or "TACKLE_3_MOVE" or "TACKLE_4_MOVE") or
-+            ("ToughEgg", "NIBBLE_MOVE") or
-+            ("TrackerRubyRaider", "HOUNDS_MOVE") or
-+            ("Tunneler", "BITE_MOVE" or "FROM_BELOW_MOVE") or
++            ("TorchHeadAmalgam", "STRONG_TACKLE_MOVE" or "TACKLE_2_MOVE" or "TACKLE_3_MOVE" or "TACKLE_4_MOVE") or
 +            ("TurretOperator", "UNLOAD_MOVE" or "UNLOAD_MOVE_2") or
 +            ("TwigSlimeM", "POKEY_POUNCE_MOVE") or
 +            ("TwigSlimeS", "TACKLE_MOVE") or
-+            ("Vantom", "INKY_LANCE_MOVE" or "INK_BLOT_MOVE") or
 +            ("VineShambler", "CHOMP_MOVE" or "SWIPE_MOVE") or
-+            ("Wriggler", "NASTY_BITE_MOVE") or
 +            ("Zapbot", "ZAP")
++#if !COOPSOLVER_GAME_STABLE
++            or
++            ("BygoneEffigy", "SLASHES_MOVE") or
++            ("CalcifiedCultist", "DARK_STRIKE_MOVE") or
++            ("CeremonialBeast", "STOMP_MOVE") or
++            ("CrossbowRubyRaider", "FIRE_MOVE") or
++            ("Crusher", "ENLARGING_STRIKE_MOVE" or "THRASH_MOVE") or
++            ("CubexConstruct", "EXPEL_MOVE") or
++            ("DampCultist", "DARK_STRIKE_MOVE") or
++            ("DevotedSculptor", "SAVAGE_MOVE") or
++            ("Entomancer", "SPEAR_MOVE") or
++            ("FakeMerchantMonster", "SPEW_COINS_MOVE" or "SWIPE_MOVE") or
++            ("FuzzyWurmCrawler", "ACID_GOOP" or "FIRST_ACID_GOOP") or
++            ("InfestedPrism", "JAB_MOVE_2") or
++            ("KinFollower", "BOOMERANG_MOVE") or
++            ("KinPriest", "BEAM_MOVE") or
++            ("KnowledgeDemon", "KNOWLEDGE_OVERWHELMING_MOVE") or
++            ("LagavulinMatriarch", "DISEMBOWEL_MOVE" or "SLASH_MOVE") or
++            ("LivingFog", "SUPER_GAS_BLAST_MOVE") or
++            ("LouseProgenitor", "POUNCE_MOVE") or
++            ("MagiKnight", "MAGIC_BOMB") or
++            ("MechaKnight", "CHARGE_MOVE" or "HEAVY_CLEAVE_MOVE") or
++            ("MultiAttackMoveMonster", "POKE") or
++            ("PhantasmalGardener", "BITE_MOVE" or "FLAIL_MOVE" or "LASH_MOVE") or
++            ("PhrogParasite", "LASH_MOVE") or
++            ("Rocket", "CALCULATING_MOVE" or "PRECISE_SMASH_MOVE" or "ROCKET_CLAW_MOVE") or
++            ("SewerClam", "JET_MOVE") or
++            ("SingleAttackMoveMonster", "POKE") or
++            ("SlimedBerserker", "FURIOUS_PUMMELING_MOVE") or
++            ("SneakyGremlin", "TACKLE_MOVE") or
++            ("TheForgotten", "DREAD") or
++            ("TheLost", "EYE_LASERS") or
++            ("TorchHeadAmalgam", "BEAM_MOVE") or
++            ("ToughEgg", "NIBBLE_MOVE") or
++            ("TrackerRubyRaider", "HOUNDS_MOVE") or
++            ("Tunneler", "BITE_MOVE" or "FROM_BELOW_MOVE") or
++            ("Vantom", "INKY_LANCE_MOVE" or "INK_BLOT_MOVE") or
++            ("Wriggler", "NASTY_BITE_MOVE")
 +#endif
 +            ;
 +}
@@ -85193,10 +85200,10 @@ index 0000000..eb75214
 +
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
 new file mode 100644
-index 0000000..1fa8ae2
+index 0000000..7877c78
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
-@@ -0,0 +1,879 @@
+@@ -0,0 +1,883 @@
 +using System;
 +using System.Linq;
 +using MegaCrit.Sts2.Core.Combat;
@@ -85366,6 +85373,10 @@ index 0000000..1fa8ae2
 +        for (int i = 0; i < seats.Length; i++)
 +        {
 +            var root = i == 0 ? first : HotRootBuilder.BuildFromLive(room, room.Players[i],retained?.seats[i].Rules);
++            // Reject at capture so the same combat can use the native search.
++            // Accepting this root would discard every transition into the next turn.
++            if (!SupportsTeamTurnPhases(root.Rules.Dominion))
++                throw new HotUnsupportedEffectException($"Team turns for {root.Rules.Dominion}.");
 +            var coverage = root.Rules.CoverageManifest;
 +            if (!coverage.IsRootFullySupported)
 +                throw new HotUnsupportedEffectException(string.Join(", ", coverage.UnsupportedReasons));
