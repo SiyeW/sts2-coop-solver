@@ -34,7 +34,17 @@ internal sealed partial class Advisor
         if(pausedRoute==null)
         {
             var suffix=pendingSuffix??(pendingCheckVisible?shownLine:null);
-            pausedRoute=new PausedRoute(root,suffix,owner?.exchange,livePosition,owner?.SeedDirectory,capturedWitness,owner?.livePotion.Manual!=null,engine??owner?.engine,pausedOrigin,pausedInputs.ToArray(),owner?.localRoutes?.ForPosition(capturedWitness)?.Seed);
+            var packed=PackedGameplaySearch.Capture(board,root,suffix,memory:owner?.Memory,
+                battle:owner?.packedBattle,retainedOnly:true);
+            if(packed?.RetainedRootWork is {Length:>0} retained)
+            {
+                meter.BeginRoot(root);
+                meter.SetPackedTransitions(root,0,retained.Length);
+                owner!.nextHud=0;
+            }
+            pausedRoute=new PausedRoute(root,suffix,owner?.exchange,livePosition,owner?.SeedDirectory,capturedWitness,
+                owner?.livePotion.Manual!=null,engine??owner?.engine,pausedOrigin,pausedInputs.ToArray(),
+                owner?.localRoutes?.ForPosition(capturedWitness)?.Seed,packed);
         }
         var verified=pausedRoute.Result;
         ReadRequestedSuffix(pausedRoute.RequestedSuffixVerified,pausedRoute.RequestedSuffixFailed);
@@ -64,6 +74,8 @@ internal sealed partial class Advisor
     // visits or estimates. The published result is consumed on the game thread.
     internal sealed class PausedRoute
     {
+        internal readonly KernelSession Root;
+        internal readonly PackedGameplaySearch.Input? Packed;
         internal volatile bool Cancelled,Done,OrderConfirmed,RequestedSuffixVerified,RequestedSuffixFailed;
         internal volatile InteractiveSearch.Line? Result;
         internal InteractiveSearch.Line? Published;
@@ -71,8 +83,10 @@ internal sealed partial class Advisor
         internal bool TreeHit {get;private set;}
         private readonly IEnumerator<bool> job;
         internal PausedRoute(KernelSession board,InteractiveSearch.Line? line,BattleExchange? battle,
-            BattleExchange.Position? position,string? directory,string witness,bool manual,InteractiveSearch? engine=null,KernelSession? origin=null,TapeGroup[]? inputs=null,SeedRoute? localSeed=null)
+            BattleExchange.Position? position,string? directory,string witness,bool manual,InteractiveSearch? engine=null,
+            KernelSession? origin=null,TapeGroup[]? inputs=null,SeedRoute? localSeed=null,PackedGameplaySearch.Input? packed=null)
         {
+            Root=board;Packed=packed;
             job=Check(board,line,battle,position,directory,witness,manual,engine,origin,inputs,localSeed).GetEnumerator();
             InteractiveSearch.Dispatcher.Post(Slice,true);
         }

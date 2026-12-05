@@ -40,11 +40,12 @@ internal sealed class PackedGameplaySearch
         RetainedBattle? Battle,Hot.HotExecutionGraph? Graph,bool Rebound,long[] RetainedRootWork);
 
     internal static Input? Capture(CombatState? room,KernelSession native,InteractiveSearch.Line? previous,
-        Player? beforeOpeningSetup = null,SearchMemoryBudget? memory = null,RetainedBattle? battle = null)
+        Player? beforeOpeningSetup = null,SearchMemoryBudget? memory = null,RetainedBattle? battle = null,
+        bool retainedOnly = false)
     {
         try
         {
-            return CaptureSupported(room,native,previous,beforeOpeningSetup,memory,battle);
+            return CaptureSupported(room,native,previous,beforeOpeningSetup,memory,battle,retainedOnly);
         }
         catch (Exception error) when (CannotRepresent(error))
         {
@@ -58,13 +59,15 @@ internal sealed class PackedGameplaySearch
                 && reasons.All(CannotRepresent);
 
     private static Input? CaptureSupported(CombatState? room,KernelSession native,InteractiveSearch.Line? previous,
-        Player? beforeOpeningSetup,SearchMemoryBudget? memory,RetainedBattle? battle)
+        Player? beforeOpeningSetup,SearchMemoryBudget? memory,RetainedBattle? battle,bool retainedOnly)
     {
         if (room == null ||
             native.HasTerminal || native.ObservedBattleActivity is not {} activity ||
             !room.Players.Select(player => player.NetId).SequenceEqual(native.Party.Select(player => player.NetId)))
             return null;
         var retained=ReferenceEquals(battle?.Room,room) ? battle : null;
+        if (retainedOnly && retained==null)
+            return null;
         Hot.HotTeamState? team = room.Players.Count <= 1 ? null
             : beforeOpeningSetup is { } first ? Hot.HotTeamState.CaptureBeforeOpeningSetup(room, first)
             : Hot.HotTeamState.Capture(room,retained?.Basis);
@@ -94,6 +97,9 @@ internal sealed class PackedGameplaySearch
             }
         }
 
+        if (retainedOnly && (!rebound || retainedRootWork.Length==0))
+            return null;
+
         Hot.CapturedHotRoot? prebuilt=null;
         if (prepared!=null)
         {
@@ -104,6 +110,8 @@ internal sealed class PackedGameplaySearch
                     (team==null ? retained.Basis==null : retained.Basis is {} basis && team.SharesRuleTables(basis));
                 if (!compatible)
                 {
+                    if (retainedOnly)
+                        return null;
                     retained=new RetainedBattle(room,new Hot.HotExecutionGraph(rules,
                         SearchCapacity.MemoryLimitMb is >0 and var limit ? limit*1_000_000L : long.MaxValue),rules,team);
                     rebound=false;

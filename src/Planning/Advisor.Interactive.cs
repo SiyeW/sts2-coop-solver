@@ -681,6 +681,7 @@ internal sealed partial class Advisor
         }
         if(CurrentWorkerError!=null)return;
         if(failedWorkerRoot!=null)ClearWorkerError();
+        var resumedInput=pausedRoute is {} paused && ReferenceEquals(paused.Root,root)?paused.Packed:null;
         CancelPausedRoute();pausedInputs.Clear();pausedOrigin=null;
         if(!ReferenceEquals(boundRoot,root))
         {
@@ -690,7 +691,7 @@ internal sealed partial class Advisor
             bool atOpening=!Follow || capturedWitness!=null && capturedWitness==first.openingWitness;
             if(Follow && livePosition!=null)first.exchange?.Track(livePosition,meter);
             engine.Evaluation=first.evaluation;
-            var packedInput=PackedGameplaySearch.Capture(board,root,pendingSuffix,memory:first.Memory,battle:first.packedBattle);
+            var packedInput=resumedInput??PackedGameplaySearch.Capture(board,root,pendingSuffix,memory:first.Memory,battle:first.packedBattle);
             if (packedInput?.Battle is {} retained)first.packedBattle=retained;
             engine.Bind(generation,root,actors,Follow,meter,pendingSuffix,atOpening?first.SeedDirectory:null,first.attempt,atOpening?(first.savedResult?.Seed??first.archivedSeed):first.localRoutes?.ForPosition(capturedWitness)?.Seed,first.exchange,livePosition,first.Memory,packedInput);pendingSuffix=null;
         }
