@@ -13,6 +13,11 @@ namespace CoopSolver;
 internal sealed class OpeningChoiceProbe
 {
     internal const string Dominion="KNOWLEDGE_DEMON_DOMINION",GamblingChip="GAMBLING_CHIP";
+    private const string ChoicesParadox="CHOICES_PARADOX",Toolbox="TOOLBOX",ToastyMittens="TOASTY_MITTENS";
+    private static bool IsOpeningSource(string? id)
+        => id is Dominion or GamblingChip or ChoicesParadox or Toolbox or ToastyMittens;
+    internal static string? Source(AbstractModel? model)
+        => IsOpeningSource(model?.Id.Entry) ? model!.Id.Entry : null;
     internal sealed record Resolved(ulong Owner,string Source,NativeAutoMenu.ConfirmedAnswer Answer)
     {
         internal bool Matches(KernelChoice choice)=>choice.Owner==Owner && choice.Source==Source && Answer.Matches(choice);
@@ -78,7 +83,7 @@ internal sealed class OpeningChoiceProbe
     }
 
     private static KernelChoice[] OpeningMenus(IReadOnlyList<KernelChoice> choices)
-        => choices.Where(choice=>choice.Source is Dominion or GamblingChip).ToArray();
+        => choices.Where(choice=>IsOpeningSource(choice.Source)).ToArray();
 
     private static bool Accepts(IReadOnlyList<KernelChoice> openings,IReadOnlyList<Resolved> alreadyChosen,
         ((ulong Owner,string Source) Key,NativeAutoMenu.Offer Offer)? localOffer)
@@ -173,10 +178,8 @@ internal sealed class OpeningChoiceProbe
                     }
                     if(settled)
                     {
-                        var openings=choices.Where(choice=>choice.Source is Dominion or GamblingChip).ToArray();
-                        if(openings.Length>0 && alreadyChosen.All(answer=>openings.Any(answer.Matches)) &&
-                            (localOffer is not {} menu || openings.Any(choice=>
-                                (choice.Owner,choice.Source)==menu.Key && menu.Offer.Matches(choice))))
+                        var openings=OpeningMenus(choices);
+                        if(Accepts(openings,alreadyChosen,localOffer))
                         {
                             Meter.BeginRoot(state);
                             var search=new AnytimeSearch(state){Evaluation=evaluation,HelperMeter=Meter};

@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using CoopBots.Kernel;
 using Hot=CoopBots.Kernel.ReferenceHot;
 using HarmonyLib;
+using MegaCrit.Sts2.Core.CardSelection;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Commands;
 using MegaCrit.Sts2.Core.Entities.Multiplayer;
@@ -54,26 +55,48 @@ internal sealed partial class Advisor
         harmony.Patch(AccessTools.Method(typeof(CardSelectCmd),nameof(CardSelectCmd.FromChooseACardScreen)),
             prefix:new HarmonyMethod(typeof(Advisor),nameof(OnChooseOneStarted)),
             postfix:new HarmonyMethod(typeof(Advisor),nameof(OnChooseOneReserved)));
+        harmony.Patch(AccessTools.Method(typeof(CardSelectCmd),nameof(CardSelectCmd.FromSimpleGrid)),
+            prefix:new HarmonyMethod(typeof(Advisor),nameof(OnChooseGridStarted)),
+            postfix:new HarmonyMethod(typeof(Advisor),nameof(OnChooseOneReserved)));
         harmony.Patch(AccessTools.Method(typeof(CardSelectCmd),nameof(CardSelectCmd.FromHandForDiscard)),
-            prefix:new HarmonyMethod(typeof(Advisor),nameof(OnOpeningDiscardStarted)),
-            postfix:new HarmonyMethod(typeof(Advisor),nameof(OnOpeningDiscardReserved)));
+            prefix:new HarmonyMethod(typeof(Advisor),nameof(OnOpeningHandStarted)),
+            postfix:new HarmonyMethod(typeof(Advisor),nameof(OnOpeningHandReserved)));
+        harmony.Patch(AccessTools.Method(typeof(CardSelectCmd),nameof(CardSelectCmd.FromHand)),
+            prefix:new HarmonyMethod(typeof(Advisor),nameof(OnOpeningHandStarted)),
+            postfix:new HarmonyMethod(typeof(Advisor),nameof(OnOpeningHandReserved)));
         harmony.Patch(AccessTools.Method(typeof(PlayerChoiceSynchronizer),nameof(PlayerChoiceSynchronizer.ReserveChoiceId)),
             postfix:new HarmonyMethod(typeof(Advisor),nameof(OnChoiceReserved)));
         harmony.Patch(AccessTools.Method(typeof(PlayerChoiceSynchronizer),nameof(PlayerChoiceSynchronizer.WaitForRemoteChoice)),
             postfix:new HarmonyMethod(typeof(Advisor),nameof(OnRemoteChoiceWaiting)));
     }
-    // The choice ID is reserved synchronously by FromChooseACardScreen. Keep the
-    // call's actual offers so a first-turn relic's selector cannot claim this ID.
-    private static void OnChooseOneStarted(IReadOnlyList<CardModel> __1,Player __2,bool __3,out bool __state)
+    private static void OnChooseOneStarted(PlayerChoiceContext __0,IReadOnlyList<CardModel> __1,Player __2,bool __3,out bool __state)
     {
         var advisor=menuObserver;
         if (advisor?.observedChoiceSync!=null && __1.Count>0)
             advisor.reservingOffers[__2.NetId]=NativeAutoMenu.CaptureOffer(__1,__3?0:1,1);
-        __state=advisor?.openingMenuRoot!=null && __1.Count==2 &&
-            __1.Any(card=>card.Id.Entry=="SLOTH") && __1.Any(card=>card.Id.Entry=="AMNESIA") &&
-            advisor.reservingOpeningChoice.TryAdd(__2.NetId,OpeningChoiceProbe.Dominion);
-        if (__state)
-            advisor!.CapturePackedOpeningMenu(__2,OpeningChoiceProbe.Dominion,__1,1,1);
+        var source=OpeningChoiceProbe.Source(__0.LastInvolvedModel);
+        if(source==null && __1.Count==2 && __1.Any(card=>card.Id.Entry=="SLOTH") &&
+            __1.Any(card=>card.Id.Entry=="AMNESIA") && advisor?.openingMenuRoom is {} room && KernelSession.HasOpeningChoice(room))
+            source=OpeningChoiceProbe.Dominion;
+        __state=advisor?.ObserveOpeningOffer(__2,source,__1,__3?0:1,1)==true;
+    }
+
+    private static void OnChooseGridStarted(PlayerChoiceContext __0,IReadOnlyList<CardModel> __1,Player __2,
+        CardSelectorPrefs __3,out bool __state)
+    {
+        var source=OpeningChoiceProbe.Source(__0.LastInvolvedModel);
+        __state=menuObserver?.ObserveOpeningOffer(__2,source,__1,__3.MinSelect,__3.MaxSelect)==true;
+    }
+
+    // The native selector reserves its choice ID before returning the task.
+    private bool ObserveOpeningOffer(Player owner,string? source,IReadOnlyList<CardModel> offers,int min,int max)
+    {
+        if(source==null || openingMenuRoot==null || offers.Count==0 ||
+            !ReferenceEquals(openingMenuRoom,CombatManager.Instance.DebugOnlyGetState()) ||
+            !reservingOpeningChoice.TryAdd(owner.NetId,source))return false;
+        reservingOffers[owner.NetId]=NativeAutoMenu.CaptureOffer(offers,min,max);
+        CapturePackedOpeningMenu(owner,source,offers,min,max);
+        return true;
     }
 
     private static void OnChooseOneReserved(Player __2,bool __state)
@@ -82,20 +105,18 @@ internal sealed partial class Advisor
         if(__state)menuObserver?.reservingOpeningChoice.Remove(__2.NetId);
     }
 
-    private static void OnOpeningDiscardStarted(Player __1,AbstractModel __4,out bool __state)
+    private static void OnOpeningHandStarted(Player __1,CardSelectorPrefs __2,Func<CardModel,bool>? __3,
+        AbstractModel __4,out bool __state)
     {
         var advisor=menuObserver;
-        __state=__4 is GamblingChip && advisor?.openingMenuRoot!=null &&
-            ReferenceEquals(advisor.openingMenuRoom,CombatManager.Instance.DebugOnlyGetState()) &&
-            advisor.reservingOpeningChoice.TryAdd(__1.NetId,OpeningChoiceProbe.GamblingChip);
-        if (__state && __1.PlayerCombatState?.Hand.Cards is { } cards && cards.Count>0)
-        {
-            advisor!.reservingOffers[__1.NetId]=NativeAutoMenu.CaptureOffer(cards,0,cards.Count);
-            advisor.CapturePackedOpeningMenu(__1,OpeningChoiceProbe.GamblingChip,cards,0,cards.Count);
-        }
+        __state=false;
+        if(advisor?.openingMenuRoot==null || OpeningChoiceProbe.Source(__4) is not {} source ||
+            __1.PlayerCombatState?.Hand.Cards is not {} hand)return;
+        var cards=__3==null?hand.ToArray():hand.Where(__3).ToArray();
+        __state=advisor.ObserveOpeningOffer(__1,source,cards,__2.MinSelect,Math.Min(__2.MaxSelect,cards.Length));
     }
 
-    private static void OnOpeningDiscardReserved(Player __1,bool __state)
+    private static void OnOpeningHandReserved(Player __1,bool __state)
     {
         if (__state)
         {
@@ -109,7 +130,8 @@ internal sealed partial class Advisor
         var advisor=menuObserver;
         if(advisor==null || CombatManager.Instance.DebugOnlyGetState() is not {} room ||
             RouteTurnClock.Current(room)!=1 || ReferenceEquals(advisor.openingMenuRoom,room) ||
-            !KernelSession.HasOpeningChoice(room) && !room.Players.Any(player=>player.Relics.Any(relic=>relic is GamblingChip)))return;
+            !KernelSession.HasOpeningChoice(room) &&
+                !room.Players.Any(player=>player.Relics.Any(relic=>!relic.IsMelted && OpeningChoiceProbe.Source(relic)!=null)))return;
         advisor.ClearOpeningMenu();
         advisor.openingMenuRoom=room;
         advisor.WatchNativeInput(room);
