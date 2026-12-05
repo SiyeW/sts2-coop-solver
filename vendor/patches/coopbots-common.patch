@@ -381,7 +381,7 @@ index 428211a..1c4c4c3 100644
              ? pauses.TryGetValue(p, out var pending) ? pending.Continuation.Steps : []
              : (pauses.TryGetValue(p, out var after) ? after.Continuation.Steps : [])
 diff --git a/src/CoopBots.Kernel/KernelPlanningState.Facts.cs b/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
-index 08e6a8b..dd8a879 100644
+index 08e6a8b..f92cb1e 100644
 --- a/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
 +++ b/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
 @@ -1,9 +1,11 @@
@@ -396,15 +396,17 @@ index 08e6a8b..dd8a879 100644
  using CoopBots.Kernel.Vendor.Engine.InCombat.Mirrors.Hooks.Attack;
  using CoopBots.Kernel.Vendor.Engine.InCombat.Mirrors.Hooks.Card;
  using CoopBots.Kernel.Vendor.Engine.InCombat.Mirrors.Hooks.Damage;
-@@ -13,6 +15,7 @@ using MegaCrit.Sts2.Core.Entities.Players;
+@@ -12,7 +14,9 @@ using MegaCrit.Sts2.Core.Entities.Creatures;
+ using MegaCrit.Sts2.Core.Entities.Players;
  using MegaCrit.Sts2.Core.Models;
  using MegaCrit.Sts2.Core.Models.Cards;
++using MegaCrit.Sts2.Core.Models.Monsters;
  using MegaCrit.Sts2.Core.Models.Powers;
 +using MegaCrit.Sts2.Core.Saves.Runs;
  
  namespace CoopBots.Kernel;
  
-@@ -23,9 +26,9 @@ public sealed partial class KernelSession
+@@ -23,9 +27,9 @@ public sealed partial class KernelSession
      // in that text. Multiplayer cache reuse records those captured facts too.
      // Owner's 2026-10-09 architecture plan: unavailable facts prevent reuse only;
      // they never refuse a native action or substitute a numeric hash for evidence.
@@ -416,7 +418,7 @@ index 08e6a8b..dd8a879 100644
          catch (Exception error) when (error is InvalidOperationException or MissingMemberException
              or ArgumentException or TargetInvocationException or InvalidCastException)
          {
-@@ -34,6 +37,24 @@ public sealed partial class KernelSession
+@@ -34,6 +38,24 @@ public sealed partial class KernelSession
          }
      }
  
@@ -441,7 +443,7 @@ index 08e6a8b..dd8a879 100644
      // These nine receipts count damage/recovery and resources since this
      // search root. Native CombatState owns none, and a paid settled action
      // recaptured into a new root starts them empty. Preserve their exact values
-@@ -60,16 +81,18 @@ public sealed partial class KernelSession
+@@ -60,16 +82,18 @@ public sealed partial class KernelSession
              BindingFlags.Instance | BindingFlags.NonPublic) ?? throw new MissingMethodException(name))
              .Invoke(Combat, [simulator, player]);
  
@@ -462,7 +464,7 @@ index 08e6a8b..dd8a879 100644
              [typeof(HellraiserPower)] = typeof(HellraiserPredictionState),
              [typeof(CacophonyPower)] = typeof(CacophonyPredictionState),
              [typeof(AutomationPower)] = typeof(AutomationPredictionState),
-@@ -79,23 +102,37 @@ public sealed partial class KernelSession
+@@ -79,23 +103,37 @@ public sealed partial class KernelSession
              [typeof(VoidFormPower)] = typeof(VoidFormPredictionState),
              [typeof(HardenedShellPower)] = typeof(HardenedShellPredictionState),
              [typeof(FeralPower)] = typeof(FeralPredictionState),
@@ -508,7 +510,7 @@ index 08e6a8b..dd8a879 100644
              }
              foreach (var (player, current, previous) in session.PlanningHistoryCourseAttacks())
              {
-@@ -106,11 +143,17 @@ public sealed partial class KernelSession
+@@ -106,11 +144,17 @@ public sealed partial class KernelSession
                  AddHistoryCard(pending, player, "pending");
              foreach (var (card, address) in cards)
              {
@@ -530,7 +532,7 @@ index 08e6a8b..dd8a879 100644
              }
              var powers = session.Combat.EffectivePowers();
              for (var i = 0; i < powers.Count; i++)
-@@ -118,7 +161,7 @@ public sealed partial class KernelSession
+@@ -118,7 +162,7 @@ public sealed partial class KernelSession
                  var power = powers[i];
                  var address = "power/" + i + "/" + CreatureAddress(power.Owner) + "/" + power.GetType().FullName;
                  models[power] = address;
@@ -539,7 +541,7 @@ index 08e6a8b..dd8a879 100644
              }
              foreach (var player in session.Combat.Players)
              {
-@@ -128,7 +171,7 @@ public sealed partial class KernelSession
+@@ -128,7 +172,7 @@ public sealed partial class KernelSession
                  {
                      var address = "relic/" + player.NetId + "/" + index++ + "/" + relic.GetType().FullName;
                      models[relic] = address;
@@ -548,7 +550,7 @@ index 08e6a8b..dd8a879 100644
                      if (relic.GetType().Assembly != typeof(RelicModel).Assembly)
                      { Unavailable("third-party-relic"); continue; }
                      foreach (var variable in relic.DynamicVars.OrderBy(v => v.Key, StringComparer.Ordinal))
-@@ -141,33 +184,76 @@ public sealed partial class KernelSession
+@@ -141,33 +185,81 @@ public sealed partial class KernelSession
                          AppendDerivedFields(relic, typeof(RelicModel));
                  }
              }
@@ -573,6 +575,11 @@ index 08e6a8b..dd8a879 100644
 +                        Unavailable("missing-imitation-target");
 +                    else
 +                        EvidenceText?.Append(";imitation-target=").Append(target.NetId);
++                }
++                else if (power is AdaptablePower && power.Owner.Monster is TestSubject)
++                {
++                    // The native latch is exclusively the owner's revive phase.
++                    // AppendCapturedLifecycle compares that effective value.
 +                }
 +                else if (RequiredPowerStates.TryGetValue(power.GetType(), out var required))
                  {
@@ -633,7 +640,7 @@ index 08e6a8b..dd8a879 100644
                  else
                  {
                      var init = power.GetType().GetMethod("InitInternalData", Fields);
-@@ -176,12 +262,33 @@ public sealed partial class KernelSession
+@@ -176,12 +268,33 @@ public sealed partial class KernelSession
                      else AppendDerivedFields(power, typeof(PowerModel));
                  }
              }
@@ -669,7 +676,7 @@ index 08e6a8b..dd8a879 100644
                  // Upstream lazily mirrors Withering's integer CardsLeft in a
                  // CounterPredictionState; native roots retain only DynamicVars.
                  // Our full canonical facts keep P=/PT= and skip only an exact
-@@ -219,9 +326,10 @@ public sealed partial class KernelSession
+@@ -219,9 +332,10 @@ public sealed partial class KernelSession
                  if (entry.Model is PowerModel retired && retired.Amount == 0
                      && RequiredPowerStates.TryGetValue(retired.GetType(), out var retiredState)
                      && entry.StateType == retiredState) continue;
@@ -683,7 +690,7 @@ index 08e6a8b..dd8a879 100644
                  if (entry.StateType.Assembly != typeof(KernelSession).Assembly
                      || !typeof(IPredictionStateForkable).IsAssignableFrom(entry.StateType))
                      Unavailable("unqualified-captured-state");
-@@ -231,9 +339,12 @@ public sealed partial class KernelSession
+@@ -231,9 +345,12 @@ public sealed partial class KernelSession
                          Unavailable("pending-music-box-card");
                      AppendObjectFields(entry.Value, entry.StateType, 0);
                  }
@@ -698,7 +705,7 @@ index 08e6a8b..dd8a879 100644
              AppendCapturedLifecycle();
              return available;
          }
-@@ -241,35 +352,47 @@ public sealed partial class KernelSession
+@@ -241,35 +358,47 @@ public sealed partial class KernelSession
          // Root COW power slots encode their acquisition origin. Their future
          // meaning is the effective ordered power list with captured payloads
          // above; Vendor retirement/Fork/search-key data is never mutated here.
@@ -766,7 +773,7 @@ index 08e6a8b..dd8a879 100644
              var cost = card.EnergyCost;
              text.Append("/energy-base="); AppendValue(ReadField(cost, "_base"), 0);
              text.Append("/captured-x="); AppendValue(ReadField(cost, "_capturedXValue"), 0);
-@@ -284,10 +407,6 @@ public sealed partial class KernelSession
+@@ -284,10 +413,6 @@ public sealed partial class KernelSession
              text.Append("/single-retain="); AppendValue(ReadField(card, "_hasSingleTurnRetain"), 0);
              text.Append("/single-sly="); AppendValue(ReadField(card, "_hasSingleTurnSly"), 0);
              text.Append("/dupe="); AppendValue(ReadField(card, "_isDupe"), 0);
@@ -777,7 +784,7 @@ index 08e6a8b..dd8a879 100644
          }
          private void AppendAttachedModel(AbstractModel? model, Type baseType, string kind)
          {
-@@ -296,27 +415,37 @@ public sealed partial class KernelSession
+@@ -296,27 +421,37 @@ public sealed partial class KernelSession
              var cardAddress = FindCardAddress(card);
              if (cardAddress is null) { Unavailable("detached-attached-model"); return; }
              models[model] = cardAddress + "/" + kind;
@@ -818,7 +825,7 @@ index 08e6a8b..dd8a879 100644
                          .Append(session.Combat.GetPoweredAttackHitsThisTurn(creature, receiver));
              }
              foreach (var player in session.Combat.Players)
-@@ -324,29 +453,27 @@ public sealed partial class KernelSession
+@@ -324,29 +459,27 @@ public sealed partial class KernelSession
                      .Append(session.Combat.GetStarsGainedThisTurn(player)).Append('/')
                      .Append(session.Combat.GetNonHandDrawsThisTurn(player));
          }
@@ -863,7 +870,7 @@ index 08e6a8b..dd8a879 100644
                  AppendValue(ReadField(session.Combat, name), 0);
              }
          }
-@@ -367,24 +494,25 @@ public sealed partial class KernelSession
+@@ -367,24 +500,25 @@ public sealed partial class KernelSession
                  "_swordSageReplayBonuses",
                  "_dampenCasters", "_dampenOriginalUpgrades", "_deathPhases",
                  "_stolenStrength", "_stolenDexterity", "_statefulRelicStates",
@@ -896,7 +903,7 @@ index 08e6a8b..dd8a879 100644
                  }
                  else if (name == "_monsterIntStates"
                      && ReadField(session.Combat, name) is IReadOnlyDictionary<(Creature Creature, string Name), int> monsterInts)
-@@ -399,20 +527,26 @@ public sealed partial class KernelSession
+@@ -399,20 +533,26 @@ public sealed partial class KernelSession
                  }
                  else AppendValue(ReadField(session.Combat, name), 0);
              }
@@ -927,7 +934,7 @@ index 08e6a8b..dd8a879 100644
                  var window = typeof(SimulatedCombatState).GetMethod("GetPendingTurnAttackWindow", BindingFlags.Instance | BindingFlags.NonPublic)!
                      .Invoke(session.Combat, [player]);
                  AppendValue(window, 0);
-@@ -422,37 +556,35 @@ public sealed partial class KernelSession
+@@ -422,37 +562,35 @@ public sealed partial class KernelSession
              foreach (var creature in session.Combat.Creatures)
                  text.Append(";played-skill-this-turn=").Append(CreatureAddress(creature)).Append('/')
                      .Append(session.Combat.HasPlayedSkillThisTurn(creature));
@@ -988,7 +995,7 @@ index 08e6a8b..dd8a879 100644
                  }
          }
          private BranchMonsterStaticSnapshot EffectiveAiStatic(BranchMonsterAiState ai)
-@@ -469,14 +601,12 @@ public sealed partial class KernelSession
+@@ -469,14 +607,12 @@ public sealed partial class KernelSession
                  ? EffectiveRatStatic(ai) : ai.Static;
              if (effective.ConditionalSelections.Count == 0) return effective;
              var conditionals = effective.ConditionalSelections.ToDictionary(row => row.Key, row => row.Value);
@@ -1004,7 +1011,7 @@ index 08e6a8b..dd8a879 100644
              }
              return effective with { ConditionalSelections = conditionals };
          }
-@@ -487,8 +617,6 @@ public sealed partial class KernelSession
+@@ -487,8 +623,6 @@ public sealed partial class KernelSession
              // from captured state. Compare that same effective future input,
              // retaining every other static field/weight and the original root.
              var weights = ai.Static.RandomBaseWeights.ToDictionary(row => row.Key, row => row.Value);
@@ -1013,7 +1020,7 @@ index 08e6a8b..dd8a879 100644
              foreach (var row in ai.Static.RandomBaseWeights)
              {
                  if (row.Key.BranchId != "RAND" || row.Key.StateId is not
-@@ -497,17 +625,10 @@ public sealed partial class KernelSession
+@@ -497,17 +631,10 @@ public sealed partial class KernelSession
                      MegaCrit.Sts2.Core.MonsterMoves.MonsterMoveStateMachine.RandomBranchState
                      ?? throw new InvalidOperationException("Captured Rat RAND branch is unavailable.");
                  var state = random.States.Single(weight => weight.stateId == row.Key.StateId);
@@ -1032,7 +1039,7 @@ index 08e6a8b..dd8a879 100644
          private string? ModelAddress(AbstractModel model)
              => models.GetValueOrDefault(model) ?? (model is CardModel card ? FindCardAddress(card) : null);
          private string? FindCardAddress(CardModel card)
-@@ -515,7 +636,7 @@ public sealed partial class KernelSession
+@@ -515,7 +642,7 @@ public sealed partial class KernelSession
          private void AddHistoryCard(PredictedCard? card, Player player, string slot)
          {
              if (card is null || cards.Any(row => ReferenceEquals(row.Card.Original, card.Original))) return;
@@ -1041,7 +1048,7 @@ index 08e6a8b..dd8a879 100644
          }
          private void AppendDetachedHistoryState(CardModel card)
          {
-@@ -530,10 +651,14 @@ public sealed partial class KernelSession
+@@ -530,10 +657,14 @@ public sealed partial class KernelSession
          }
          private void AppendCardAddress(CardModel? card)
          {
@@ -1058,7 +1065,7 @@ index 08e6a8b..dd8a879 100644
          }
          private static string CreatureAddress(Creature? creature)
              => creature is null ? "null" : creature.Side + "/" + creature.CombatId;
-@@ -545,37 +670,89 @@ public sealed partial class KernelSession
+@@ -545,37 +676,89 @@ public sealed partial class KernelSession
          private void AppendObjectFields(object value, Type type, int depth)
          {
              if (depth > 32) { Unavailable("cyclic-captured-state"); return; }
@@ -1154,7 +1161,7 @@ index 08e6a8b..dd8a879 100644
                  // Dictionaries are semantic maps. Canonicalize only their entry
                  // text; ordered lists (especially cost modifiers) remain ordered.
                  var rows = new List<string>();
-@@ -584,11 +761,16 @@ public sealed partial class KernelSession
+@@ -584,11 +767,16 @@ public sealed partial class KernelSession
                      var mark = text.Length; AppendValue(row.Key, depth + 1); text.Append('='); AppendValue(row.Value, depth + 1);
                      rows.Add(text.ToString(mark, text.Length - mark)); text.Length = mark;
                  }
@@ -1172,7 +1179,7 @@ index 08e6a8b..dd8a879 100644
                  var unordered = type.GetInterfaces().Any(i => i.IsGenericType
                      && (i.GetGenericTypeDefinition() == typeof(IReadOnlyDictionary<,>)
                          || i.GetGenericTypeDefinition() == typeof(IReadOnlySet<>)));
-@@ -600,29 +782,28 @@ public sealed partial class KernelSession
+@@ -600,29 +788,28 @@ public sealed partial class KernelSession
                          var mark = text.Length; AppendValue(item, depth + 1);
                          rows.Add(text.ToString(mark, text.Length - mark)); text.Length = mark;
                      }
@@ -4754,6 +4761,90 @@ index 8a1396b..46e6440 100644
  
  namespace CoopBots.Kernel.Vendor.Engine.InCombat.Mirrors.Cards;
  
+diff --git a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardDrawCardMirrors.cs b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardDrawCardMirrors.cs
+index 0025edc..405c422 100644
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardDrawCardMirrors.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardDrawCardMirrors.cs
+@@ -68,17 +68,11 @@ internal static class CardDrawCardMirrors
+         context.Simulator.DiscardAndDraw(cards, cards.Length);
+     }
+ 
++    private static readonly CardEffectRecipe ConstellationEffects = new(
++        [CardEffectKind.RecipientDrawCards, CardEffectKind.RecipientEnergy, CardEffectKind.RecipientBlock]);
++
+     public static void ConstellationOnPlay(Constellation card, CardOnPlayMirrorContext context)
+-    {
+-        var player = context.TargetPlayer;
+-        context.Simulator.Draw(player, card.DynamicVars.Cards.BaseValue);
+-        if (context.Simulator.HasPendingChoice)
+-            return;
+-        context.Simulator.GainEnergy(player, card.DynamicVars.Energy.IntValue);
+-        if (context.Simulator.HasPendingChoice)
+-            return;
+-        context.GainBlock(player.Creature);
+-    }
++        => ConstellationEffects.Execute(card, context);
+ 
+     public static void EscapePlanOnPlay(EscapePlan card, CardOnPlayMirrorContext context)
+     {
+diff --git a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardEffectRecipe.cs b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardEffectRecipe.cs
+index 9ae7e4b..655fed5 100644
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardEffectRecipe.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardEffectRecipe.cs
+@@ -2,6 +2,7 @@ using CoopBots.Kernel.Vendor.Engine.Common;
+ using CoopBots.Kernel.Vendor.Engine.InCombat.Simulation;
+ using MegaCrit.Sts2.Core.Entities.Cards;
+ using MegaCrit.Sts2.Core.Models;
++using MegaCrit.Sts2.Core.ValueProps;
+ 
+ namespace CoopBots.Kernel.Vendor.Engine.InCombat.Mirrors.Cards.OnPlay;
+ 
+@@ -11,6 +12,11 @@ internal enum CardEffectKind
+     Block,
+     OwnerDrawOne,
+     OwnerDrawCards,
++    RecipientDrawCards,
++    RecipientEnergy,
++    RecipientBlock,
++    OwnerHpLoss,
++    RecipientBlockFromSource,
+ }
+ 
+ /// <summary>
+@@ -33,7 +39,7 @@ internal sealed class CardEffectRecipe(IReadOnlyList<CardEffectKind> effects)
+         {
+             CardEffectKind effect = Effects[index];
+             using var dispatch = context.Simulator.BeginExecutionDispatch();
+-            if (effect is CardEffectKind.OwnerDrawOne or CardEffectKind.OwnerDrawCards)
++            if (effect is CardEffectKind.OwnerDrawOne or CardEffectKind.OwnerDrawCards or CardEffectKind.RecipientDrawCards)
+                 context.Simulator.AcknowledgeExecutionDispatch();
+             switch (effect)
+             {
+@@ -49,6 +55,24 @@ internal sealed class CardEffectRecipe(IReadOnlyList<CardEffectKind> effects)
+                 case CardEffectKind.OwnerDrawCards:
+                     GeneralCardMirrors.GeneralOwnerDrawOnPlay(card, context);
+                     break;
++                case CardEffectKind.RecipientDrawCards:
++                    context.Simulator.Draw(context.TargetPlayer, card.DynamicVars.Cards.BaseValue);
++                    break;
++                case CardEffectKind.RecipientEnergy:
++                    context.Simulator.GainEnergy(context.TargetPlayer, card.DynamicVars.Energy.IntValue);
++                    break;
++                case CardEffectKind.RecipientBlock:
++                    context.GainBlock(context.Target);
++                    break;
++                case CardEffectKind.OwnerHpLoss:
++                    var owner = card.Owner.Creature;
++                    context.Simulator.Damage([owner], card.DynamicVars.HpLoss.BaseValue,
++                        ValueProp.Unblockable | ValueProp.Unpowered | ValueProp.Move, owner, context.Card, context.CardPlay);
++                    break;
++                case CardEffectKind.RecipientBlockFromSource:
++                    context.GainBlock(context.Target, context.State.GetCreature(card.Owner.Creature).Block,
++                        card.DynamicVars.CalculatedBlock.Props);
++                    break;
+                 default:
+                     throw new ArgumentOutOfRangeException(nameof(effect), effect, null);
+             }
 diff --git a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardOnPlayMirrors.cs b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardOnPlayMirrors.cs
 index 042e3b0..76ea65b 100644
 --- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardOnPlayMirrors.cs
@@ -86928,6 +87019,20 @@ index 306d6fe..de1caf8 100644
      public IReadOnlyList<ForecastMove> CurrentMonsterMoves()
      {
          List<ForecastMove> moves = new(Enemies.Count);
+diff --git a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.MonsterState.cs b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.MonsterState.cs
+index 2cae52b..b718c29 100644
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.MonsterState.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.MonsterState.cs
+@@ -149,6 +149,9 @@ internal sealed partial class SimulatedCombatState
+     {
+         if (creature.CurrentHp > 0)
+             return (int)PredictedDeathPhase.None;
++        if (creature.GetPower<AdaptablePower>() is {} adaptable)
++            return adaptable.ShouldAllowHitting(creature)
++                ? (int)PredictedDeathPhase.PermanentlyDead : (int)PredictedDeathPhase.Reviving;
+         string move = creature.Monster?.NextMove.Id ?? string.Empty;
+         // Reattach's final-death hook leaves the old DEAD/REATTACH move (and
+         // private animation flag) on segments already waiting to revive. Its
 diff --git a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.Possess.cs b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.Possess.cs
 index ac7ad13..f78c969 100644
 --- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.Possess.cs
@@ -87284,7 +87389,7 @@ index b7ee698..00bc0dc 100644
                      break;
                  case ThieveryPower thievery:
 diff --git a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
-index 2b93efa..40879d7 100644
+index 2b93efa..bd3ef06 100644
 --- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
 +++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
 @@ -51,6 +51,7 @@ internal sealed partial class SimulatedCombatState
@@ -87459,7 +87564,7 @@ index 2b93efa..40879d7 100644
              (_skipNextDurationTick ??= []).Add((target, powerType));
      }
  
-@@ -824,10 +898,14 @@ internal sealed partial class SimulatedCombatState
+@@ -824,14 +898,22 @@ internal sealed partial class SimulatedCombatState
      {
          bool alreadyPresent = GetAmount<T>(target) > 0;
          Apply<T>(target, amount, applier);
@@ -87475,7 +87580,15 @@ index 2b93efa..40879d7 100644
      public void TickDuration<T>(Creature target) where T : PowerModel
      {
          if (_skipNextDurationTick?.Remove((target, typeof(T))) == true)
-@@ -858,6 +936,7 @@ internal sealed partial class SimulatedCombatState
++        {
++            if (_skipNextDurationTick.Count == 0)
++                _skipNextDurationTick = null;
+             return;
++        }
+         T? power = GetPower<T>(target);
+         if (power?.SkipNextDurationTick == true)
+         {
+@@ -858,6 +940,7 @@ internal sealed partial class SimulatedCombatState
          simulated._amount = Math.Clamp(amount, -999_999_999, 999_999_999);
          UpdatePowerListenerOrder(simulated, previousAmount, simulated._amount);
          InvalidateHookListenersForAmountTransition(previousAmount, simulated._amount);
@@ -87483,7 +87596,7 @@ index 2b93efa..40879d7 100644
      }
  
      public void SetPowerAmount(PowerModel power, int amount)
-@@ -867,6 +946,46 @@ internal sealed partial class SimulatedCombatState
+@@ -867,6 +950,46 @@ internal sealed partial class SimulatedCombatState
          mutable._amount = Math.Clamp(amount, -999_999_999, 999_999_999);
          UpdatePowerListenerOrder(mutable, previousAmount, mutable._amount);
          InvalidateHookListenersForAmountTransition(previousAmount, mutable._amount);
@@ -87530,7 +87643,7 @@ index 2b93efa..40879d7 100644
      }
  
      public void SetPowerDynamicVar(
-@@ -936,6 +1055,7 @@ internal sealed partial class SimulatedCombatState
+@@ -936,6 +1059,7 @@ internal sealed partial class SimulatedCombatState
          if (incoming.InstanceType == MegaCrit.Sts2.Core.Entities.Powers.PowerInstanceType.Instanced)
          {
              simulated = incoming;
@@ -87538,7 +87651,7 @@ index 2b93efa..40879d7 100644
              (_addedPowerInstances ??= []).Add(simulated);
              InvalidateHookListeners();
          }
-@@ -1025,7 +1145,10 @@ internal sealed partial class SimulatedCombatState
+@@ -1025,7 +1149,10 @@ internal sealed partial class SimulatedCombatState
          simulated._target = existingPower != null ? existingPower.Target : prototype.Target;
          simulated._amount = existingPower?.Amount ?? 0;
          if (existingPower == null)
@@ -87549,7 +87662,7 @@ index 2b93efa..40879d7 100644
          (_powers ??= [])[key] = simulated;
          InvalidateHookListeners();
          return simulated;
-@@ -1517,22 +1640,31 @@ internal sealed partial class SimulatedCombatState
+@@ -1517,22 +1644,31 @@ internal sealed partial class SimulatedCombatState
              int hex = GetAmount<HexPower>(player.Creature);
              int tangled = GetAmount<TangledPower>(player.Creature);
              int ringing = GetAmount<RingingPower>(player.Creature);
@@ -87595,7 +87708,7 @@ index 2b93efa..40879d7 100644
                  }
              }
          }
-@@ -1888,7 +2020,7 @@ internal sealed partial class SimulatedCombatState
+@@ -1888,7 +2024,7 @@ internal sealed partial class SimulatedCombatState
                  capacity += predictionState.GetPlayerCombatState(players[index]).OrbQueue.Orbs.Count;
              for (int index = 0; index < cards.Count; index++)
              {
@@ -87604,7 +87717,7 @@ index 2b93efa..40879d7 100644
                  if (preview.HasBeenRemovedFromState)
                      continue;
                  capacity++;
-@@ -1910,10 +2042,9 @@ internal sealed partial class SimulatedCombatState
+@@ -1910,10 +2046,9 @@ internal sealed partial class SimulatedCombatState
                      ? new(_registeredCombatCards.Count) : null;
              for (int cardIndex = 0; cardIndex < _registeredCombatCards.Count; cardIndex++)
              {
@@ -87617,7 +87730,7 @@ index 2b93efa..40879d7 100644
                  listeners.Add(preview);
                  if (preview.Affliction != null)
                      listeners.Add(preview.Affliction);
-@@ -2047,13 +2178,16 @@ internal sealed partial class SimulatedCombatState
+@@ -2047,13 +2182,16 @@ internal sealed partial class SimulatedCombatState
          if (!NGame.IsMainThread())
              throw new InvalidOperationException("Combat prediction root can only be materialized on the main thread.");
          simulator.State.MaterializeRoot();
@@ -87636,7 +87749,7 @@ index 2b93efa..40879d7 100644
              if (_modHookSubscribers.HasBaseLibCardModifiers)
                  card.EnableAttachedModelForkIsolation();
              ObserveCardMutations(card);
-@@ -2197,8 +2331,8 @@ internal sealed partial class SimulatedCombatState
+@@ -2197,8 +2335,8 @@ internal sealed partial class SimulatedCombatState
  
      public void RegisterGeneratedCombatCard(PredictedCard card)
      {
@@ -87647,7 +87760,7 @@ index 2b93efa..40879d7 100644
          if (_modHookSubscribers.HasBaseLibCardModifiers)
              card.EnableAttachedModelForkIsolation();
          ObserveCardMutations(card);
-@@ -2320,6 +2454,7 @@ internal sealed partial class SimulatedCombatState
+@@ -2320,6 +2458,7 @@ internal sealed partial class SimulatedCombatState
          fingerprint.Add('g');
          fingerprint.Add(_longTermResourceValue);
          _growthRewards.AppendFingerprint(ref fingerprint);
@@ -87655,7 +87768,7 @@ index 2b93efa..40879d7 100644
          fingerprint.Add(_brightestFlameMaxHpSpent);
          fingerprint.Add('A');
          fingerprint.Add(_angerCopiesGenerated);
-@@ -2356,6 +2491,8 @@ internal sealed partial class SimulatedCombatState
+@@ -2356,6 +2495,8 @@ internal sealed partial class SimulatedCombatState
          item.Add(power.Owner.CombatId ?? uint.MaxValue);
          item.Add(power.Applier?.CombatId ?? uint.MaxValue);
          item.Add(power.Target?.CombatId ?? uint.MaxValue);
@@ -87664,7 +87777,7 @@ index 2b93efa..40879d7 100644
          item.Add(power.Id.Entry);
          item.Add(power.Amount);
          item.Add(PowerLifecycleSupport.SemanticallyRelevantAmountOnTurnStart(power));
-@@ -2364,6 +2501,8 @@ internal sealed partial class SimulatedCombatState
+@@ -2364,6 +2505,8 @@ internal sealed partial class SimulatedCombatState
              item.Add(ritual._wasJustAppliedByEnemy);
          if (power is SurroundedPower surrounded)
              item.Add((int)PowerPredictionStateSupport.SurroundedFacing(simulator, surrounded));
@@ -87673,7 +87786,7 @@ index 2b93efa..40879d7 100644
          ulong dynamicFirst = 0;
          ulong dynamicSecond = 0;
          int dynamicCount = 0;
-@@ -2768,7 +2907,7 @@ internal sealed partial class SimulatedCombatState
+@@ -2768,7 +2911,7 @@ internal sealed partial class SimulatedCombatState
      public void RemoveCard(CardModel card) => throw new NotSupportedException();
      public bool ContainsCard(CardModel card)
          => _rootFloatingCards.Contains(card)
@@ -87682,7 +87795,7 @@ index 2b93efa..40879d7 100644
      public void AddPlayer(Player player) => throw new NotSupportedException();
      public Creature CreateCreature(MonsterModel monster, CombatSide side, string? slot)
      {
-@@ -2948,6 +3087,10 @@ internal sealed partial class SimulatedCombatState
+@@ -2948,6 +3091,10 @@ internal sealed partial class SimulatedCombatState
              .ToArray();
          for (int index = 0; index < ordered.Length; index++)
              _enemies[index] = ordered[index];
@@ -87706,87 +87819,3 @@ index d5e4392..94d396f 100644
          PanachePredictionState ordinarySentinelState = simulator.StateStore.Get(
              ordinarySentinel,
              () => new PanachePredictionState(ordinarySentinel));
-diff --git a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardEffectRecipe.cs b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardEffectRecipe.cs
-index 9ae7e4b..655fed5 100644
---- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardEffectRecipe.cs
-+++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardEffectRecipe.cs
-@@ -2,6 +2,7 @@ using CoopBots.Kernel.Vendor.Engine.Common;
- using CoopBots.Kernel.Vendor.Engine.InCombat.Simulation;
- using MegaCrit.Sts2.Core.Entities.Cards;
- using MegaCrit.Sts2.Core.Models;
-+using MegaCrit.Sts2.Core.ValueProps;
- 
- namespace CoopBots.Kernel.Vendor.Engine.InCombat.Mirrors.Cards.OnPlay;
- 
-@@ -11,6 +12,11 @@ internal enum CardEffectKind
-     Block,
-     OwnerDrawOne,
-     OwnerDrawCards,
-+    RecipientDrawCards,
-+    RecipientEnergy,
-+    RecipientBlock,
-+    OwnerHpLoss,
-+    RecipientBlockFromSource,
- }
- 
- /// <summary>
-@@ -33,7 +39,7 @@ internal sealed class CardEffectRecipe(IReadOnlyList<CardEffectKind> effects)
-         {
-             CardEffectKind effect = Effects[index];
-             using var dispatch = context.Simulator.BeginExecutionDispatch();
--            if (effect is CardEffectKind.OwnerDrawOne or CardEffectKind.OwnerDrawCards)
-+            if (effect is CardEffectKind.OwnerDrawOne or CardEffectKind.OwnerDrawCards or CardEffectKind.RecipientDrawCards)
-                 context.Simulator.AcknowledgeExecutionDispatch();
-             switch (effect)
-             {
-@@ -49,6 +55,24 @@ internal sealed class CardEffectRecipe(IReadOnlyList<CardEffectKind> effects)
-                 case CardEffectKind.OwnerDrawCards:
-                     GeneralCardMirrors.GeneralOwnerDrawOnPlay(card, context);
-                     break;
-+                case CardEffectKind.RecipientDrawCards:
-+                    context.Simulator.Draw(context.TargetPlayer, card.DynamicVars.Cards.BaseValue);
-+                    break;
-+                case CardEffectKind.RecipientEnergy:
-+                    context.Simulator.GainEnergy(context.TargetPlayer, card.DynamicVars.Energy.IntValue);
-+                    break;
-+                case CardEffectKind.RecipientBlock:
-+                    context.GainBlock(context.Target);
-+                    break;
-+                case CardEffectKind.OwnerHpLoss:
-+                    var owner = card.Owner.Creature;
-+                    context.Simulator.Damage([owner], card.DynamicVars.HpLoss.BaseValue,
-+                        ValueProp.Unblockable | ValueProp.Unpowered | ValueProp.Move, owner, context.Card, context.CardPlay);
-+                    break;
-+                case CardEffectKind.RecipientBlockFromSource:
-+                    context.GainBlock(context.Target, context.State.GetCreature(card.Owner.Creature).Block,
-+                        card.DynamicVars.CalculatedBlock.Props);
-+                    break;
-                 default:
-                     throw new ArgumentOutOfRangeException(nameof(effect), effect, null);
-             }
-diff --git a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardDrawCardMirrors.cs b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardDrawCardMirrors.cs
-index 0025edc..405c422 100644
---- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardDrawCardMirrors.cs
-+++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardDrawCardMirrors.cs
-@@ -68,17 +68,11 @@ internal static class CardDrawCardMirrors
-         context.Simulator.DiscardAndDraw(cards, cards.Length);
-     }
- 
-+    private static readonly CardEffectRecipe ConstellationEffects = new(
-+        [CardEffectKind.RecipientDrawCards, CardEffectKind.RecipientEnergy, CardEffectKind.RecipientBlock]);
-+
-     public static void ConstellationOnPlay(Constellation card, CardOnPlayMirrorContext context)
--    {
--        var player = context.TargetPlayer;
--        context.Simulator.Draw(player, card.DynamicVars.Cards.BaseValue);
--        if (context.Simulator.HasPendingChoice)
--            return;
--        context.Simulator.GainEnergy(player, card.DynamicVars.Energy.IntValue);
--        if (context.Simulator.HasPendingChoice)
--            return;
--        context.GainBlock(player.Creature);
--    }
-+        => ConstellationEffects.Execute(card, context);
- 
-     public static void EscapePlanOnPlay(EscapePlan card, CardOnPlayMirrorContext context)
-     {
