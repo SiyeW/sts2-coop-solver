@@ -114,7 +114,7 @@ internal sealed class InteractiveSearch
     private SharedTreeWalk? proof;
     private IEnumerator<bool>? packedProof;
     private bool packedProofAttempted,lastPackedCandidateVerified;
-    private Line? packedPreview;
+    private Line? previewLine;
     private bool chosenByCurrentPackedSearch;
     private Line? lastOfferedPackedLine;
     private readonly PotionFront<Line> packedOptions=new();
@@ -181,7 +181,7 @@ internal sealed class InteractiveSearch
         Volatile.Write(ref exhausted,null);Volatile.Write(ref memoryParked,null);
         Volatile.Write(ref packedRejected,null);
         owned=null;stoppedTree=null;line=null;lastResult=lastSeed=null;
-        chosenByCurrentPackedSearch=false;lastOfferedPackedLine=null;packedPreview=null;packedOptions.Clear();
+        chosenByCurrentPackedSearch=false;lastOfferedPackedLine=null;previewLine=null;packedOptions.Clear();
     }
     private void ReleaseWorkers()
     {
@@ -235,6 +235,7 @@ internal sealed class InteractiveSearch
             {
                 bool sameRoot=owned!=null && ReferenceEquals(request.Root,owned.Root);
                 var verifiedPackedLine=useNative && sameRoot ? line : null;
+                var verifiedPreview=useNative && sameRoot ? previewLine : null;
                 var previous=planner;planner=null;
                 TearDown();
                 if(useNative)Volatile.Write(ref packedRejected,request);
@@ -255,6 +256,7 @@ internal sealed class InteractiveSearch
                 finally {previous?.Dispose();}
                 if(verifiedPackedLine is {Ending.Verified:true})
                     Consider(verifiedPackedLine with {PackedResult=null});
+                if(verifiedPreview!=null)Consider(verifiedPreview);
                 if(request.Suffix!=null || request.Follow && (planner.MemoryRoot.BestTerminal!=null || request.Position?.Anchor?.BestTerminal!=null))
                     checkSuffix=CheckCached(request).GetEnumerator();
                 warmup=planner.DefensiveOpening().GetEnumerator();
@@ -361,7 +363,8 @@ internal sealed class InteractiveSearch
                 if(optimal && !request.Follow)request.Exchange?.CertifyOpening(line!.Ending!);
                 var confirmed=line?.Ending is {Verified:true} ending?ending:null;
                 double? coverage=optimal?1d:confirmed!=null?p.Coverage(p.InEvidenceScope(confirmed)):null;
-                Volatile.Write(ref output,new Output(request.Generation,line,new(p.Nodes,p.SettledPlans,p.ReusedNodes,p.ReusedRoundRows,p.Recovering,0,passHp,defendedHp,p.LoadedSeeds,p.LoadedHumanSteps,p.JoinedContinuations,p.LiveInputs,p.LivePlans,p.LiveBranches,p.OpeningContinuations,p.SharedDepth,p.SharedBackups,request.Meter.Inherited){ProvenTurnLoss=p.HeadComplete?p.MinimumHeadLoss:null,VerifiedJoins=p.JoinStats},null,suffixFailed,Exhausted:finished){Options=p.PotionRoutes.Rows,MinimumLossProven=optimal,ProofCoverage=coverage,ProofBlocked=!optimal && proof?.Blocked==true,OrderConfirmed=orderConfirmed,RequestedSuffixVerified=requestedSuffixVerified});
+                Volatile.Write(ref output,new Output(request.Generation,line,new(p.Nodes,p.SettledPlans,p.ReusedNodes,p.ReusedRoundRows,p.Recovering,0,passHp,defendedHp,p.LoadedSeeds,p.LoadedHumanSteps,p.JoinedContinuations,p.LiveInputs,p.LivePlans,p.LiveBranches,p.OpeningContinuations,p.SharedDepth,p.SharedBackups,request.Meter.Inherited){ProvenTurnLoss=p.HeadComplete?p.MinimumHeadLoss:null,VerifiedJoins=p.JoinStats},null,suffixFailed,Exhausted:finished)
+                {Preview=line==null?previewLine:null,Options=p.PotionRoutes.Rows,MinimumLossProven=optimal,ProofCoverage=coverage,ProofBlocked=!optimal && proof?.Blocked==true,OrderConfirmed=orderConfirmed,RequestedSuffixVerified=requestedSuffixVerified});
                 if(finished)
                 {
                     Volatile.Write(ref exhausted,request);
@@ -423,8 +426,8 @@ internal sealed class InteractiveSearch
         {
             lastResult=result;
             bool unfinished = result.CombatOutcome == CoopBots.Kernel.ReferenceHot.HotCombatOutcome.Ongoing;
-            if (unfinished && line == null && packedPreview == null)
-                packedPreview = PackedRouteReplay.VerifyPrefix(request.Root, result);
+            if (unfinished && line == null && previewLine == null)
+                previewLine = PackedRouteReplay.VerifyPrefix(request.Root, result);
 
             var candidate = unfinished ? null : PackedRouteReplay.Convert(request.Root, result, out _);
             lastPackedCandidateVerified = candidate != null;
@@ -528,7 +531,7 @@ internal sealed class InteractiveSearch
         int nodes=(int)Math.Min(int.MaxValue,Math.Max(result?.TotalExpandedNodes??0,work.Expanded));
         var metrics=new Stats(nodes,0,0,0,false,0,InheritedWork:request.Meter.Inherited);
         Volatile.Write(ref output,new Output(request.Generation,line,metrics,null,suffixFailed,completed)
-        {Preview=line==null?packedPreview:null,OrderConfirmed=orderConfirmed,
+        {Preview=line==null?previewLine:null,OrderConfirmed=orderConfirmed,
             RequestedSuffixVerified=requestedSuffixVerified,Options=options,
             MinimumLossProven=optimal,ProofCoverage=coverage,PackedProofReused=reusedProof,InheritedProofCoverage=inheritedProofCoverage});
         if(completed)
@@ -559,6 +562,11 @@ internal sealed class InteractiveSearch
 
     private void Consider(Line candidate)
     {
+        if(candidate.VerifiedPrefix)
+        {
+            previewLine??=candidate;
+            return;
+        }
         if(candidate.Ending is not {Verified:true})return;
         if(line!=null)
         {
@@ -664,7 +672,7 @@ internal sealed class InteractiveSearch
     internal static IEnumerable<bool> ReplayKnown(KernelSession root,Line? suffix,SeedRoute? seed,Action<Line,KernelSession> accept,IReadOnlyList<AnytimeSearch.Edge>? edges=null,Action? checkedOrder=null)
     {
         int length=suffix?.Steps.Length??edges?.Count??seed!.Steps.Length;
-        return ReplayRoute(root,length,ReplaySaved,accept,suffix,checkedOrder);
+        return ReplayRoute(root,length,ReplaySaved,accept,suffix,checkedOrder,allowUnfinished:suffix?.VerifiedPrefix==true);
 
         bool ReplaySaved(KernelSession state, ref KernelSession child, int index,
             out KernelTeamSearch.Action? action, out TreeStep? recipe)
@@ -755,6 +763,8 @@ internal sealed class InteractiveSearch
         int bottles=state.Party.Sum(state.HeldPotionCount);
         if (actual.Count == 0 || !state.HasTerminal && !allowUnfinished ||
             suffix?.RequireJoin == true && !joined) yield break;
+        bool checkingPrefix=suffix?.VerifiedPrefix==true;
+        if(checkingPrefix && (actual.Count!=length || risks.Count!=0))yield break;
         var record=state.HasTerminal?DeathSaves.WithInventory(TerminalRecord.Capture(state,state.Party,true,""),root,state):null;
         if((orderMatches || suffix?.RequireSameEnding==true) && suffix?.Ending is {} expected)
         {
@@ -777,6 +787,7 @@ internal sealed class InteractiveSearch
         accept(new(steps,states.ToArray(),record,state.TurnNumber,hp,enemies.Count,enemies.Hp,bottles,ReplayCoverage.RouteDetails(risks.ToArray(),actual),
             suffix?.Score??0,suffix?.FoundAt??-1,suffix?.FoundNodes??0,firstHp,recipes,
             Kills:deaths.Freeze(),Rounds:deaths.Rounds(),Formations:deaths.Formations())
-        {RoundReplay=roundReplay?.Complete(steps,recipes,state,includeFinal:risks.Count==0)},state);
+        {VerifiedPrefix=checkingPrefix && record==null,
+            RoundReplay=roundReplay?.Complete(steps,recipes,state,includeFinal:risks.Count==0)},state);
     }
 }

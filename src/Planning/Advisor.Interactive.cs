@@ -766,6 +766,16 @@ internal sealed partial class Advisor
             return;
         }
         RememberRecommendation(value);RememberOpeningGuide(value);
+        ReuseConfirmedRound(model,value);
+        bool reconciled=pendingCheckVisible && lastTrim.Length>0;
+        orderedMove=null;transitionPlan=null;routeDiverged=pendingCheckVisible=pendingInputMatched=false;
+        shownLine=value;(owner??this).nextHud=0;
+        liveMessage=Follow?(reconciled?lastTrim.Split('·')[0]+"· 已复算可继续执行的步骤":"当前盘面已复算"):"";
+        Publish(record);
+    }
+
+    private void ReuseConfirmedRound(HudPlan model,InteractiveSearch.Line value)
+    {
         if(ConfirmedOrder is {} confirmed && root!=null && value.Steps.Length==confirmed.Tail.Steps.Length &&
             value.Steps.Zip(confirmed.Tail.Steps,AnytimeSearch.Edge.SameAction).All(same=>same))
         {
@@ -773,11 +783,6 @@ internal sealed partial class Advisor
             var retained=Enumerable.Range(0,confirmed.Original.Steps.Length).Where(i=>!removed.Contains(i)).ToArray();
             (owner??this).dependencyGraphs.ReuseRound(model,root,value,confirmed.Turn,retained);
         }
-        bool reconciled=pendingCheckVisible && lastTrim.Length>0;
-        orderedMove=null;transitionPlan=null;routeDiverged=pendingCheckVisible=pendingInputMatched=false;
-        shownLine=value;(owner??this).nextHud=0;
-        liveMessage=Follow?(reconciled?lastTrim.Split('·')[0]+"· 已复算可继续执行的步骤":"当前盘面已复算"):"";
-        Publish(record);
     }
 
     private OpeningResult RouteRecord(InteractiveSearch.Line value)

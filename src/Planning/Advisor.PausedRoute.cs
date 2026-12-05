@@ -96,8 +96,13 @@ internal sealed partial class Advisor
         {
             void Keep(InteractiveSearch.Line value,KernelSession state)
             {
+                if(value.VerifiedPrefix)
+                {
+                    Result??=value;
+                    return;
+                }
                 if(value.Ending is not {Verified:true})return;
-                if(Result==null || AnytimeSearch.CompareLines(value,Result)>0)Result=value;
+                if(Result?.Ending==null || AnytimeSearch.CompareLines(value,Result)>0)Result=value;
             }
             if(line!=null)
             {
