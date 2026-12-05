@@ -30455,7 +30455,7 @@ index 0000000..b06306e
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotParallelExpander.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotParallelExpander.cs
 new file mode 100644
-index 0000000..cfaea3f
+index 0000000..6de2480
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotParallelExpander.cs
 @@ -0,0 +1,3895 @@
@@ -31650,7 +31650,7 @@ index 0000000..cfaea3f
 +            else
 +                actionCount = team == null
 +                    ? HotCombatEngine.EnumerateLegalActions(in ws.ParentState, parentCold, rules, ws.ActionBuf, allowPotions)
-+                    : team.EnumerateLegalActions(ws.ActionBuf, allowPotions, ws.ParentState.PlayerSeat);
++                    : team.EnumerateProjectedActions(in ws.ParentState, parentCold, rules, ws.ActionBuf, allowPotions);
 +        }
 +        catch (HotCapacityExceededException)
 +        {
@@ -37438,7 +37438,7 @@ index 0000000..93b213e
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotRolloutEvaluator.Team.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotRolloutEvaluator.Team.cs
 new file mode 100644
-index 0000000..d948341
+index 0000000..10b8419
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotRolloutEvaluator.Team.cs
 @@ -0,0 +1,130 @@
@@ -37519,7 +37519,7 @@ index 0000000..d948341
 +                continue;
 +            var rules = team.Read(seat,ref view,out var cold);
 +            var actor = policies.ForSeat(seat);
-+            int count = team.EnumerateLegalActions(actionBuf,includePotions:false,onlySeat:seat);
++            int count = team.EnumerateProjectedActions(in view,cold,rules,actionBuf,includePotions:false);
 +            if (count == 0)
 +                continue;
 +
@@ -79191,10 +79191,10 @@ index 0000000..a8d2cf3
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.cs
 new file mode 100644
-index 0000000..002019d
+index 0000000..09954ad
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.cs
-@@ -0,0 +1,947 @@
+@@ -0,0 +1,953 @@
 +using System.Runtime.CompilerServices;
 +using MegaCrit.Sts2.Core.Entities.Cards;
 +
@@ -79424,8 +79424,14 @@ index 0000000..002019d
 +        Span<HotAction> dst,
 +        bool includePotions = false)
 +    {
-+        if (cold?.Team is {} team)
-+            return team.EnumerateLegalActions(dst,includePotions);
++        return cold?.Team is { } team
++            ? team.EnumerateLegalActions(dst, includePotions)
++            : EnumerateActorActions(in s, cold, rules, dst, includePotions);
++    }
++
++    internal static int EnumerateActorActions(in CombatHotState s, HotColdSidecar? cold, HotRules rules,
++        Span<HotAction> dst, bool includePotions)
++    {
 +        if (!IsInProgress(in s) || s.TerminalOutcome != HotCombatOutcome.Ongoing || dst.IsEmpty)
 +            return 0;
 +        if (s.CurrentSide != HotCombatSide.Player || (s.Player.Flags & HotCreatureFlags.Alive) == 0)
@@ -84561,10 +84567,10 @@ index 0000000..f439734
 +
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.Search.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.Search.cs
 new file mode 100644
-index 0000000..df29a59
+index 0000000..eb75214
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.Search.cs
-@@ -0,0 +1,376 @@
+@@ -0,0 +1,411 @@
 +using System;
 +using System.Buffers;
 +using System.Linq;
@@ -84666,17 +84672,8 @@ index 0000000..df29a59
 +
 +    internal int EnumerateLegalActions(Span<HotAction> dst, bool includePotions, int onlySeat = -1)
 +    {
-+        if (dst.IsEmpty) return 0;
-+        int setupSeat = OpeningSetupSeat;
-+        if (setupSeat >= 0)
-+        {
-+            if (onlySeat >= 0 && onlySeat != setupSeat) return 0;
-+            dst[0] = HotAction.TurnSetup((byte)setupSeat);
-+            return 1;
-+        }
-+
-+        if (HasPendingSetup)
-+            return 0;
++        if (SetupActions(dst, onlySeat) is int setupCount)
++            return setupCount;
 +
 +        CombatHotState view = default;
 +
@@ -84689,22 +84686,7 @@ index 0000000..df29a59
 +                if ((onlySeat >= 0 && seat != onlySeat) || !CanAct(seat))
 +                    continue;
 +                var rules = Read(seat, ref view, out var cold);
-+                int count = HotCombatEngine.EnumerateLegalActions(in view, cold, rules,
-+                    local.AsSpan(0,dst.Length-written), includePotions);
-+                for (int i = 0; i < count && written < dst.Length; i++)
-+                {
-+                    var action = local[i];
-+                    TargetType kind = ActionTarget(in view,rules,action);
-+                    if (kind is TargetType.AnyPlayer or TargetType.AnyAlly)
-+                    {
-+                        bool allowSelf = kind == TargetType.AnyPlayer;
-+                        for (int target = 0; target < PlayerCount && written < dst.Length; target++)
-+                            if (seats[target].Alive && (allowSelf || target != seat))
-+                                dst[written++] = action.WithPlayerTarget(checked((byte)target));
-+                    }
-+                    else
-+                        dst[written++] = action;
-+                }
++                written += WriteSeatActions(in view, cold, rules, dst[written..], local, includePotions);
 +            }
 +            return written;
 +        }
@@ -84712,6 +84694,65 @@ index 0000000..df29a59
 +        {
 +            ArrayPool<HotAction>.Shared.Return(local);
 +        }
++
++    }
++
++    internal int EnumerateProjectedActions(in CombatHotState view, HotColdSidecar? cold,
++        HotRules rules, Span<HotAction> dst, bool includePotions)
++    {
++        if (SetupActions(dst, view.PlayerSeat) is int setupCount)
++            return setupCount;
++        if (!CanAct(view.PlayerSeat))
++            return 0;
++
++        HotAction[] local = ArrayPool<HotAction>.Shared.Rent(dst.Length);
++        try
++        {
++            return WriteSeatActions(in view, cold, rules, dst, local, includePotions);
++        }
++        finally
++        {
++            ArrayPool<HotAction>.Shared.Return(local);
++        }
++    }
++
++    // A setup action takes precedence over every actor's ordinary actions.
++    private int? SetupActions(Span<HotAction> dst, int onlySeat)
++    {
++        if (dst.IsEmpty)
++            return 0;
++        int setupSeat = OpeningSetupSeat;
++        if (setupSeat >= 0)
++        {
++            if (onlySeat >= 0 && onlySeat != setupSeat)
++                return 0;
++            dst[0] = HotAction.TurnSetup((byte)setupSeat);
++            return 1;
++        }
++        return HasPendingSetup ? 0 : null;
++    }
++
++    private int WriteSeatActions(in CombatHotState view, HotColdSidecar? cold, HotRules rules,
++        Span<HotAction> dst, Span<HotAction> local, bool includePotions)
++    {
++        int count = HotCombatEngine.EnumerateActorActions(in view, cold, rules,
++            local[..dst.Length], includePotions);
++        int written = 0;
++        for (int i = 0; i < count && written < dst.Length; i++)
++        {
++            var action = local[i];
++            TargetType kind = ActionTarget(in view, rules, action);
++            if (kind is TargetType.AnyPlayer or TargetType.AnyAlly)
++            {
++                bool allowSelf = kind == TargetType.AnyPlayer;
++                for (int target = 0; target < PlayerCount && written < dst.Length; target++)
++                    if (seats[target].Alive && (allowSelf || target != view.PlayerSeat))
++                        dst[written++] = action.WithPlayerTarget(checked((byte)target));
++            }
++            else
++                dst[written++] = action;
++        }
++        return written;
 +
 +        static TargetType ActionTarget(in CombatHotState view, HotRules rules, HotAction action)
 +        {
@@ -84943,10 +84984,10 @@ index 0000000..df29a59
 +
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
 new file mode 100644
-index 0000000..8938978
+index 0000000..1fa8ae2
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
-@@ -0,0 +1,876 @@
+@@ -0,0 +1,879 @@
 +using System;
 +using System.Linq;
 +using MegaCrit.Sts2.Core.Combat;
@@ -84961,7 +85002,7 @@ index 0000000..8938978
 +{
 +    private sealed record Seat(HotRules Rules, byte[] Bytes, HotColdSidecar? Cold,
 +        (uint CombatId, short Count)[] PoweredHits, bool Alive, bool PendingSetup, bool Participates, bool Ready, bool CanUndo, int FilledPotions, ushort RootPotionsUsed = 0, int ExplicitPotionsUsed = 0,
-+        int OptionalPotionCost = 0, int OptionalPotionsUsed = 0, int WorkspaceRow = -1, bool HasTank = false, bool HasIntercept = false, ulong CoveredBy = 0, bool HasSurrounded = false, int SoulSource = -1, ulong WatchedSeats = 0);
++        int OptionalPotionCost = 0, int OptionalPotionsUsed = 0, int WorkspaceRow = -1, bool HasTank = false, bool HasIntercept = false, ulong CoveredBy = 0, bool HasSurrounded = false, int SoulSource = -1, ulong WatchedSeats = 0, ulong HookMask = 0);
 +
 +    private const HotCombatFlags SharedFlags = HotCombatFlags.IsInProgress |
 +        HotCombatFlags.BattlewornDummyTimedOut | HotCombatFlags.EncounterGoldForfeited |
@@ -85006,7 +85047,7 @@ index 0000000..8938978
 +    {
 +        long bytes=576+enemies.Length*64L+seats.Length*8L;
 +        foreach(var seat in seats)
-+            bytes+=144+seat.Bytes.Length+seat.PoweredHits.Length*8L+HotExecutionGraph.EstimateColdBytes(seat.Cold);
++            bytes+=152+seat.Bytes.Length+seat.PoweredHits.Length*8L+HotExecutionGraph.EstimateColdBytes(seat.Cold);
 +        if(monsterLogs is {} logs)
 +        {
 +            bytes+=24+logs.Length*8L;
@@ -85179,7 +85220,7 @@ index 0000000..8938978
 +            break;
 +        }
 +        cold = WithMonsterLogs(seat.Cold, monsterLogs);
-+        state.ActiveHookMask = HotCombatEngine.RecomputeActiveHookMask(in state, seat.Rules);
++        state.ActiveHookMask = seat.HookMask;
 +        return seat.Rules;
 +    }
 +
@@ -85758,6 +85799,9 @@ index 0000000..8938978
 +                state.Rng[i] = default;
 +        var localCold = WithMonsterLogs(cold, null);
 +        HotPowerLink.CanonicalizeDeparted(ref state,ref localCold);
++        // Read only restores shared state. The card, relic, and power inputs
++        // to the hook mask are fixed by this stored projection.
++        ulong hookMask = HotCombatEngine.RecomputeActiveHookMask(in state, rules);
 +        // Card UIDs and power order stay exactly as Step left them.
 +        int workspaceRow = workspace?.Save(in state, previousSeat?.WorkspaceRow ?? -1) ?? -1;
 +        byte[] bytes = [];
@@ -85777,7 +85821,7 @@ index 0000000..8938978
 +            ExplicitPotionsUsed: previousSeat?.ExplicitPotionsUsed ?? 0,
 +            OptionalPotionCost: previousSeat?.OptionalPotionCost ?? 0,
 +            OptionalPotionsUsed: previousSeat?.OptionalPotionsUsed ?? 0,
-+            WorkspaceRow: workspaceRow, HasTank: hasTank, HasIntercept: hasIntercept, CoveredBy: coveredBy, HasSurrounded: hasSurrounded, SoulSource: soulSource, WatchedSeats: watchedSeats);
++            WorkspaceRow: workspaceRow, HasTank: hasTank, HasIntercept: hasIntercept, CoveredBy: coveredBy, HasSurrounded: hasSurrounded, SoulSource: soulSource, WatchedSeats: watchedSeats, HookMask: hookMask);
 +    }
 +
 +    internal ulong SoulboundRecipients(int creator)
