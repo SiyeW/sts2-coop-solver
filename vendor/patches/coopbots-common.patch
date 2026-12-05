@@ -9687,10 +9687,10 @@ index 0000000..aec98d0
 +
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/PlanReplayState.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/PlanReplayState.cs
 new file mode 100644
-index 0000000..9aa4326
+index 0000000..9834404
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/PlanReplayState.cs
-@@ -0,0 +1,233 @@
+@@ -0,0 +1,236 @@
 +using CoopBots.Kernel.Vendor;
 +using CoopBots.Kernel.Vendor.Engine.Common;
 +using CoopBots.Kernel.Vendor.Engine.InCombat.Simulation;
@@ -9704,7 +9704,7 @@ index 0000000..9aa4326
 +    private readonly record struct Vitals(int Hp, int MaxHp, int Block);
 +    private readonly record struct Enemy(uint Id, Vitals Health, string Move);
 +    private readonly record struct Orb(string Id, decimal Passive, decimal Evoke);
-+    private sealed record Seat(int Turn, Vitals Health, int Energy, int Stars, int Gold, int OrbCapacity, Orb[] Orbs,
++    private sealed record Seat(int Turn, Vitals Health, int Energy, int Stars, int Gold, int OrbCapacity, Orb[] Orbs, int CardsCreated,
 +        Card[][] Piles, string?[] Potions, PredictionRngState NonCombatGeneration);
 +
 +    private readonly Seat[] seats;
@@ -9791,7 +9791,7 @@ index 0000000..9aa4326
 +                HotCombatEngine.GetOrbEvokeValue(in state, rules, in orb));
 +        }
 +        return new Seat(state.PlayerTurnNumber, Vital(state.Player), state.Energy, state.Stars, state.Gold,
-+            state.OrbCapacity, orbs,
++            state.OrbCapacity, orbs, state.HistoryCardsGenerated,
 +            piles, potions, ReadRandom(in state.Rng[(int)HotRngStream.NonCombatGeneration]));
 +    }
 +
@@ -9832,6 +9832,9 @@ index 0000000..9aa4326
 +            if (difference != null)
 +                return difference;
 +
++            int cardsCreated = combat.CombatHistoryFor(simulator, player).CardsGenerated;
++            if (seat.CardsCreated != cardsCreated)
++                return $"player {i + 1} created cards ({seat.CardsCreated}/{cardsCreated})";
 +            var orbQueue = pcs.OrbQueue;
 +            if (seat.OrbCapacity != orbQueue.Capacity || seat.Orbs.Length != orbQueue.Orbs.Count)
 +                return $"player {i + 1} orb queue ({seat.Orbs.Length}/{seat.OrbCapacity}, {orbQueue.Orbs.Count}/{orbQueue.Capacity})";
@@ -46273,10 +46276,10 @@ index 0000000..779c810
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotFoolTarot.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotFoolTarot.cs
 new file mode 100644
-index 0000000..b6247a2
+index 0000000..cba99b3
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotFoolTarot.cs
-@@ -0,0 +1,3295 @@
+@@ -0,0 +1,3264 @@
 +using System.Runtime.CompilerServices;
 +using MegaCrit.Sts2.Core.Entities.Cards;
 +
@@ -48228,8 +48231,8 @@ index 0000000..b6247a2
 +                if (hook == HotHookMask.AfterCardGenerated
 +                    && ownerSlot == 0
 +                    && args.ActorSlot == 0
-+                    && args.CardDefId < rules.Cards.Length
-+                    && rules.Cards[args.CardDefId].CardId == HotCustomCardId.Sadness
++                    && (args.GeneratedCard == HotCustomCardId.Sadness ||
++                        (args.CardDefId < rules.Cards.Length && rules.Cards[args.CardDefId].CardId == HotCustomCardId.Sadness))
 +                    && amount > 0)
 +                {
 +                    HotCombatEngine.GainBlock(ref s, ref cold, rules, scratch, 0, amount, isCardBlock: false);
@@ -49441,22 +49444,7 @@ index 0000000..b6247a2
 +            HotCombatEngine.ClearStaleHexedOnCardEnteredCombat(ref s, rules, cardIdx);
 +        HotCombatEngine.ApplyCardLevelAfterCardEnteredCombat(ref s, ref cold, rules, repUid);
 +
-+        if (!scratch.NeedsChoice && (s.ActiveHookMask & (ulong)HotHookMask.AfterCardGenerated) != 0)
-+        {
-+            if ((uint)cardIdx >= (uint)s.TotalCardCount || s.Cards[cardIdx].CardUid != repUid)
-+                cardIdx = HotCombatEngine.FindCardIndexByUidAnyPile(in s, repUid);
-+            HotHookArgs genArgs = new()
-+            {
-+                ActorSlot = 0,
-+                CardIdx = cardIdx,
-+                CardUid = repUid,
-+                CardDefId = replacement.CardDefId,
-+            };
-+            HotCombatEngine.DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.AfterCardGenerated, ref genArgs);
-+        }
-+
-+        if (!scratch.NeedsChoice && !HotCombatEngine.IsOverOrEnding(in s))
-+            HotCombatEngine.TriggerCardLevelAfterCardGenerated(ref s, ref cold, rules, replacement.CardDefId, createdByPlayer: true);
++        HotCombatEngine.ResolveCardCreation(ref s, ref cold, rules, scratch, replacement.CardDefId, repUid, s.PlayerSeat);
 +    }
 +
 +    private static int CountMelodyCardsInCombat(in CombatHotState s, HotRules rules)
@@ -49553,23 +49541,7 @@ index 0000000..b6247a2
 +            HotCombatEngine.DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.AfterCardEnteredCombat, ref enterArgs);
 +            livePlayIdx = enterArgs.CardIdx;
 +        }
-+        // STS2 0.113.1 CardCmd.Transform (CardCmd.cs:534): fire AfterCardGeneratedForCombat for player-created Sadness
-+        // so Fertilizer (+1 Strength), PillarOfCreationPower, AllIsWellPower, ArsenalPower, and Regalite trigger.
-+        if ((s.ActiveHookMask & (ulong)HotHookMask.AfterCardGenerated) != 0)
-+        {
-+            if ((uint)livePlayIdx >= (uint)s.TotalCardCount || s.Cards[livePlayIdx].CardUid != cardUid)
-+                livePlayIdx = HotCombatEngine.FindCardIndexByUidAnyPile(in s, cardUid);
-+            HotHookArgs genArgs = new()
-+            {
-+                ActorSlot = 0,
-+                CardIdx = livePlayIdx,
-+                CardUid = cardUid,
-+                CardDefId = sadnessDefId,
-+            };
-+            HotCombatEngine.DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.AfterCardGenerated, ref genArgs);
-+        }
-+
-+        HotCombatEngine.TriggerCardLevelAfterCardGenerated(ref s, ref cold, rules, sadnessDefId, createdByPlayer: true);
++        HotCombatEngine.ResolveCardCreation(ref s, ref cold, rules, scratch, sadnessDefId, cardUid, s.PlayerSeat);
 +    }
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs
@@ -55142,10 +55114,10 @@ index 0000000..4f182ac
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRegentNecro.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRegentNecro.cs
 new file mode 100644
-index 0000000..29e48af
+index 0000000..c5a61b4
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRegentNecro.cs
-@@ -0,0 +1,3284 @@
+@@ -0,0 +1,3297 @@
 +using System.Runtime.CompilerServices;
 +using MegaCrit.Sts2.Core.Entities.Cards;
 +using MegaCrit.Sts2.Core.Entities.Powers;
@@ -55701,16 +55673,17 @@ index 0000000..29e48af
 +
 +            case HotCustomCardId.Largesse:
 +            {
-+                GenerateDistinctCardsFromPool(
-+                    ref s,
-+                    ref cold,
-+                    rules,
-+                    scratch,
-+                    GetColorlessPool(rules),
-+                    1,
-+                    HotPileKind.Hand,
-+                    upgraded: card.UpgradeLevel > 0,
-+                    excludeCardId: HotCustomCardId.None);
++                HotTeamState.ApplyToCardRecipient(ref s, ref cold, rules, scratch, HotAction.GetPlayerTarget(targetEnemySlot),
++                    (Creator: (int)s.PlayerSeat, Upgraded: card.UpgradeLevel > 0),
++                    static (ref CombatHotState target, ref HotColdSidecar? targetCold, HotRules targetRules,
++                        HotExecScratch run, (int Creator, bool Upgraded) generation) =>
++                    {
++                        Span<ushort> picked = stackalloc ushort[1];
++                        if (RollDistinctPoolCards(ref target, targetRules.CombatColorlessPool, picked,
++                                HotCustomCardId.None, targetRules) == 1)
++                            HotCombatEngine.AddGeneratedFixedCard(ref target, ref targetCold, targetRules, run,
++                                picked[0], HotPileKind.Hand, upgraded: generation.Upgraded, creatorSeat: generation.Creator);
++                    });
 +                return Complete(in s, scratch, out result);
 +            }
 +
@@ -56288,7 +56261,17 @@ index 0000000..29e48af
 +            case HotCustomCardId.GlimpseBeyond:
 +            {
 +                int souls = GetVarInt(in card, def, "Cards", 3);
-+                AddSoulsToPile(ref s, ref cold, rules, scratch, souls, HotPileKind.Draw, dstOffset: -2, upgraded: false);
++                int creator = s.PlayerSeat;
++                var team = HotTeamState.ActionWorld(scratch);
++                if (team == null)
++                    AddSoulsToPile(ref s, ref cold, rules, scratch, souls, HotPileKind.Draw, dstOffset: -2, upgraded: false);
++                else
++                    for (int seat = 0; seat < team.PlayerCount && !scratch.NeedsChoice && !scratch.UnresolvedPowerOrigin; seat++)
++                        HotTeamState.ApplyToCardRecipient(ref s, ref cold, rules, scratch, seat, (Count: souls, Creator: creator),
++                            static (ref CombatHotState target, ref HotColdSidecar? targetCold, HotRules targetRules,
++                                HotExecScratch run, (int Count, int Creator) generation) =>
++                                AddSoulsToPile(ref target, ref targetCold, targetRules, run, generation.Count,
++                                    HotPileKind.Draw, dstOffset: -2, upgraded: false, creatorSeat: generation.Creator));
 +                return Complete(in s, scratch, out result);
 +            }
 +
@@ -57369,8 +57352,9 @@ index 0000000..29e48af
 +                if (hook == HotHookMask.AfterCardGenerated
 +                    && ownerSlot == 0
 +                    && args.ActorSlot == power.ApplierSlot
-+                    && args.CardDefId < rules.Cards.Length
-+                    && rules.Cards[args.CardDefId].CardId == HotCustomCardId.Soul
++                    && args.ActorSlot != byte.MaxValue
++                    && (args.GeneratedCard == HotCustomCardId.Soul || args.CardDefId < rules.Cards.Length &&
++                        rules.Cards[args.CardDefId].CardId == HotCustomCardId.Soul)
 +                    && (power.Flags & HotPowerFlags.BoolAux) == 0
 +                    && amount > 0)
 +                {
@@ -58183,7 +58167,8 @@ index 0000000..29e48af
 +        int count,
 +        HotPileKind dstPile,
 +        int dstOffset,
-+        bool upgraded)
++        bool upgraded,
++        int creatorSeat = -1)
 +    {
 +        if (count <= 0)
 +            return;
@@ -58191,7 +58176,7 @@ index 0000000..29e48af
 +        if (soulId == 0)
 +            return;
 +        for (int i = 0; i < count && !scratch.NeedsChoice && !HotCombatEngine.IsOverOrEnding(in s); i++)
-+            HotCombatEngine.AddGeneratedFixedCard(ref s, ref cold, rules, scratch, soulId, dstPile, dstOffset, upgraded, createdByPlayer: true);
++            HotCombatEngine.AddGeneratedFixedCard(ref s, ref cold, rules, scratch, soulId, dstPile, dstOffset, upgraded, createdByPlayer: true, creatorSeat);
 +    }
 +
 +    private static void TransformCardAt(
@@ -58432,10 +58417,10 @@ index 0000000..29e48af
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRelics.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRelics.cs
 new file mode 100644
-index 0000000..74daf6c
+index 0000000..a3f2267
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRelics.cs
-@@ -0,0 +1,2930 @@
+@@ -0,0 +1,2931 @@
 +using System.Runtime.CompilerServices;
 +using MegaCrit.Sts2.Core.Combat;
 +using MegaCrit.Sts2.Core.Entities.Cards;
@@ -60109,8 +60094,9 @@ index 0000000..74daf6c
 +        switch (relicId)
 +        {
 +            case HotRelicId.Fertilizer:
-+                if (args.CardDefId != 0 && args.CardDefId < rules.Cards.Length
-+                    && rules.Cards[args.CardDefId].CardId == HotCustomCardId.Sadness)
++                if (args.GeneratedCard == HotCustomCardId.Sadness ||
++                    (args.CardDefId != 0 && args.CardDefId < rules.Cards.Length
++                        && rules.Cards[args.CardDefId].CardId == HotCustomCardId.Sadness))
 +                {
 +                    HotCombatEngine.ApplyPowerById(ref s, ref cold, rules, scratch, 0, 0, HotPowerId.StrengthPower, 1);
 +                }
@@ -62183,10 +62169,10 @@ index 0000000..be63078
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.CardPlay.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.CardPlay.cs
 new file mode 100644
-index 0000000..e0d28dd
+index 0000000..a680371
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.CardPlay.cs
-@@ -0,0 +1,1892 @@
+@@ -0,0 +1,1936 @@
 +using System.Runtime.CompilerServices;
 +using MegaCrit.Sts2.Core.Combat;
 +using MegaCrit.Sts2.Core.Entities.Cards;
@@ -62572,7 +62558,8 @@ index 0000000..e0d28dd
 +        => card is HotCustomCardId.Mimic or HotCustomCardId.Intercept or HotCustomCardId.Blaze
 +            or HotCustomCardId.Concoct or HotCustomCardId.Coordinate or HotCustomCardId.Enrapture or HotCustomCardId.Fade
 +            or HotCustomCardId.BelieveInYou or HotCustomCardId.Ignition or HotCustomCardId.Tutor
-+            or HotCustomCardId.Lift or HotCustomCardId.DemonicShield or HotCustomCardId.Constellation;
++            or HotCustomCardId.Lift or HotCustomCardId.DemonicShield or HotCustomCardId.Constellation
++            or HotCustomCardId.Largesse or HotCustomCardId.Soulbound;
 +
 +    private static void MoveCardToResultPileWithoutPlaying(
 +        ref CombatHotState s,
@@ -63760,21 +63747,7 @@ index 0000000..e0d28dd
 +            ClearStaleHexedOnCardEnteredCombat(ref s, rules, addedIdx);
 +        ApplyCardLevelAfterCardEnteredCombat(ref s, ref cold, rules, cloneUid);
 +
-+        if ((s.ActiveHookMask & (ulong)HotHookMask.AfterCardGenerated) != 0)
-+        {
-+            if ((uint)addedIdx >= (uint)s.TotalCardCount || s.Cards[addedIdx].CardUid != cloneUid)
-+                addedIdx = FindCardIndexByUidAnyPile(in s, cloneUid);
-+            HotHookArgs genArgs = new()
-+            {
-+                ActorSlot = 0,
-+                CardIdx = addedIdx,
-+                CardUid = cloneUid,
-+                CardDefId = clone.CardDefId,
-+            };
-+            DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.AfterCardGenerated, ref genArgs);
-+        }
-+
-+        TriggerCardLevelAfterCardGenerated(ref s, ref cold, rules, clone.CardDefId, createdByPlayer: true);
++        ResolveCardCreation(ref s, ref cold, rules, scratch, clone.CardDefId, cloneUid, s.PlayerSeat);
 +    }
 +
 +    /// <summary>
@@ -63817,14 +63790,14 @@ index 0000000..e0d28dd
 +        HotPileKind dstPile,
 +        int dstOffset = -1,
 +        bool upgraded = false,
-+        bool createdByPlayer = true)
++        bool createdByPlayer = true, int creatorSeat = -1)
 +    {
 +        if (IsOverOrEnding(in s) || cardDefId == 0 || cardDefId >= rules.Cards.Length)
 +            return -1;
 +
 +        HotCardDef def = rules.Cards[cardDefId];
 +        HotCard created = CreateFreshCard(ref s, def, upgraded);
-+        return AddGeneratedCardInstance(ref s, ref cold, rules, scratch, in created, dstPile, dstOffset, createdByPlayer);
++        return AddGeneratedCardInstance(ref s, ref cold, rules, scratch, in created, dstPile, dstOffset, createdByPlayer, creatorSeat);
 +    }
 +
 +    internal static int AddGeneratedCardInstance(
@@ -63835,12 +63808,26 @@ index 0000000..e0d28dd
 +        in HotCard card,
 +        HotPileKind dstPile,
 +        int dstOffset = -1,
-+        bool createdByPlayer = true)
++        bool createdByPlayer = true, int creatorSeat = -1)
 +    {
 +        if (IsOverOrEnding(in s) || card.CardDefId == 0 || card.CardDefId >= rules.Cards.Length)
 +            return -1;
 +
 +        HotCardDef def = rules.Cards[card.CardDefId];
++        if (createdByPlayer)
++        {
++            if (creatorSeat < 0)
++                creatorSeat = s.PlayerSeat;
++            if (creatorSeat == s.PlayerSeat)
++                CountCreatedCard(ref s, def.CardId);
++            else
++                HotTeamState.ApplyToCardRecipient(ref s, ref cold, rules, scratch, creatorSeat, def.CardId,
++                    static (ref CombatHotState creator, ref HotColdSidecar? _, HotRules _, HotExecScratch _, HotCustomCardId kind)
++                        => CountCreatedCard(ref creator, kind));
++            if (scratch.NeedsChoice || scratch.UnresolvedPowerOrigin)
++                return -1;
++        }
++
 +        HotPileKind actualPile = dstPile == HotPileKind.Hand && s.MaxHandSize > 0 && s.HandCount >= s.MaxHandSize
 +            ? HotPileKind.Discard
 +            : dstPile;
@@ -63856,12 +63843,6 @@ index 0000000..e0d28dd
 +
 +        int addedIdx = HotPiles.AddCard(ref s, in card, actualPile, actualOffset);
 +        ushort addedUid = s.Cards[addedIdx].CardUid;
-+        if (createdByPlayer)
-+        {
-+            s.HistoryCardsGenerated++;
-+            if (def.CardId == HotCustomCardId.Sadness)
-+                s.Counters[(int)HotCounterSlot.SadnessGeneratedBefore]++;
-+        }
 +        // STS2 0.113.1 Aeonglass.AfterCardGeneratedForCombat (Aeonglass.cs:168-184):
 +        // newly generated Wither cards (e.g. from WitheringPresencePower) immediately match WitherUpgradeCount (AiRegs[1]).
 +        if (def.CardId == HotCustomCardId.Wither)
@@ -63905,27 +63886,76 @@ index 0000000..e0d28dd
 +            ClearStaleHexedOnCardEnteredCombat(ref s, rules, addedIdx);
 +        ApplyCardLevelAfterCardEnteredCombat(ref s, ref cold, rules, addedUid);
 +
++        ResolveCardCreation(ref s, ref cold, rules, scratch, card.CardDefId, addedUid,
++            createdByPlayer ? creatorSeat : -1);
++        return FindCardIndexByUidAnyPile(in s, addedUid);
++    }
++
++    private static void CountCreatedCard(ref CombatHotState creator, HotCustomCardId kind)
++    {
++        creator.HistoryCardsGenerated++;
++        if (kind == HotCustomCardId.Sadness)
++            creator.Counters[(int)HotCounterSlot.SadnessGeneratedBefore]++;
++    }
++
++    private readonly record struct CardCreation(int Owner, int Creator, ushort CardDefId, ushort CardUid,
++        HotCustomCardId Kind, CardType Type);
++
++    internal static void ResolveCardCreation(ref CombatHotState s, ref HotColdSidecar? cold,
++        HotRules rules, HotExecScratch scratch, ushort cardDefId, ushort cardUid, int creator)
++    {
++        if (scratch.NeedsChoice)
++            return;
++        var def = rules.Cards[cardDefId];
++        int owner = s.PlayerSeat;
++        var creation = new CardCreation(owner, creator, cardDefId, cardUid, def.CardId, def.Type);
++        var party = s.TeamSize > 1 ? HotTeamState.ActionWorld(scratch) : null;
++        ulong linked = 0;
++        if (party != null && creator >= 0 && def.CardId == HotCustomCardId.Soul)
++        {
++            // An earlier card in an autoplay sequence may have just granted a binding.
++            if (scratch.AlliedPowerGrants?.Exists(static change => change.Power == HotPowerId.SoulboundPower) == true)
++            {
++                if (!HotTeamState.SynchronizeCardActor(ref s, ref cold, rules, scratch))
++                {
++                    scratch.UnresolvedPowerOrigin = true;
++                    return;
++                }
++                party = HotTeamState.ActionWorld(scratch)!;
++            }
++            linked = party.SoulboundRecipients(creator);
++        }
++        if (party != null && creator >= 0 && (creator != owner || (linked & ~(1UL << owner)) != 0))
++        {
++            ulong listeners = linked | (1UL << owner) | (1UL << creator);
++            for (int seat = 0; seat < party.PlayerCount && !scratch.NeedsChoice && !scratch.UnresolvedPowerOrigin; seat++)
++                if ((listeners & (1UL << seat)) != 0)
++                    HotTeamState.ApplyToCardRecipient(ref s, ref cold, rules, scratch, seat, creation, ApplyGeneratedCardListeners);
++            return;
++        }
++        ApplyGeneratedCardListeners(ref s, ref cold, rules, scratch, creation);
++    }
++
++    private static void ApplyGeneratedCardListeners(ref CombatHotState s, ref HotColdSidecar? cold,
++        HotRules rules, HotExecScratch scratch, CardCreation creation)
++    {
++        bool owner = s.PlayerSeat == creation.Owner;
++        bool creator = s.PlayerSeat == creation.Creator;
 +        if ((s.ActiveHookMask & (ulong)HotHookMask.AfterCardGenerated) != 0)
 +        {
-+            if ((uint)addedIdx >= (uint)s.TotalCardCount || s.Cards[addedIdx].CardUid != addedUid)
-+                addedIdx = FindCardIndexByUidAnyPile(in s, addedUid);
-+            HotHookArgs genArgs = new()
++            HotHookArgs args = new()
 +            {
-+                ActorSlot = createdByPlayer ? (byte)0 : (byte)0xFF,
-+                CardIdx = addedIdx,
-+                CardUid = addedUid,
-+                CardDefId = card.CardDefId,
++                ActorSlot = creator ? (byte)0 : creation.Creator >= 0 ? HotPowerLink.Remote(creation.Creator) : byte.MaxValue,
++                CardIdx = owner ? FindCardIndexByUidAnyPile(in s, creation.CardUid) : -1,
++                CardUid = owner ? creation.CardUid : (ushort)0,
++                CardDefId = owner ? creation.CardDefId : (ushort)0,
++                GeneratedCard = creation.Kind,
++                GeneratedCardType = creation.Type,
 +            };
-+            DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.AfterCardGenerated, ref genArgs);
-+            addedIdx = genArgs.CardIdx;
++            DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.AfterCardGenerated, ref args);
 +        }
-+
-+        if ((uint)addedIdx >= (uint)s.TotalCardCount || s.Cards[addedIdx].CardUid != addedUid)
-+            addedIdx = FindCardIndexByUidAnyPile(in s, addedUid);
-+
-+        TriggerCardLevelAfterCardGenerated(ref s, ref cold, rules, card.CardDefId, createdByPlayer);
-+
-+        return addedIdx;
++        if (owner && creator && !scratch.NeedsChoice)
++            TriggerCardLevelAfterCardGenerated(ref s, ref cold, rules, creation.CardDefId, createdByPlayer: true);
 +    }
 +
 +    /// <summary>
@@ -64081,10 +64111,10 @@ index 0000000..e0d28dd
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs
 new file mode 100644
-index 0000000..c0bb2ab
+index 0000000..59a116d
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs
-@@ -0,0 +1,3896 @@
+@@ -0,0 +1,3883 @@
 +using System.Runtime.CompilerServices;
 +using MegaCrit.Sts2.Core.Entities.Cards;
 +using MegaCrit.Sts2.Core.Entities.Powers;
@@ -67285,22 +67315,9 @@ index 0000000..c0bb2ab
 +            ClearStaleHexedOnCardEnteredCombat(ref s, rules, cardIdx);
 +        ApplyCardLevelAfterCardEnteredCombat(ref s, ref cold, rules, transformedUid);
 +
-+        // STS2 0.113.1 CardCmd.Transform (CardCmd.cs:452,534): combat-pile transforms also fire AfterCardGeneratedForCombat.
-+        if (scratch != null && !scratch.NeedsChoice && (s.ActiveHookMask & (ulong)HotHookMask.AfterCardGenerated) != 0)
-+        {
-+            if ((uint)cardIdx >= (uint)s.TotalCardCount || s.Cards[cardIdx].CardUid != transformedUid)
-+                cardIdx = FindCardIndexByUidAnyPile(in s, transformedUid);
-+            HotHookArgs genArgs = new()
-+            {
-+                ActorSlot = 0,
-+                CardIdx = cardIdx,
-+                CardUid = transformedUid,
-+                CardDefId = newCardDefId,
-+            };
-+            DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.AfterCardGenerated, ref genArgs);
-+        }
-+
-+        if ((scratch == null || !scratch.NeedsChoice) && !IsOverOrEnding(in s))
++        if (scratch != null)
++            ResolveCardCreation(ref s, ref cold, rules, scratch, newCardDefId, transformedUid, s.PlayerSeat);
++        else if (!IsOverOrEnding(in s))
 +            TriggerCardLevelAfterCardGenerated(ref s, ref cold, rules, newCardDefId, createdByPlayer: true);
 +    }
 +
@@ -68751,7 +68768,7 @@ index 0000000..1d8518f
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
 new file mode 100644
-index 0000000..22692ec
+index 0000000..8fe3e62
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
 @@ -0,0 +1,2592 @@
@@ -70284,11 +70301,11 @@ index 0000000..22692ec
 +        HotPowerDef def = rules.Powers[powerDefId];
 +        HotPowerId pid = def.PowerId;
 +        const HotHookMask originHooks = HotHookMask.BeforePowerAmountChanged | HotHookMask.AfterPowerAmountChanged;
-+        // Existing origin hooks affect debuffs or specific counters/stats. None can
-+        // modify a positive player protection grant, including Artifact's debuff veto.
-+        bool linkedProtection = ownerSlot == 0 && amount > 0 &&
-+            pid is HotPowerId.GuardedPower or HotPowerId.CoveredPower or HotPowerId.InterceptPower;
-+        if (!linkedProtection && s.TeamSize > 1 && HotPowerLink.IsRemote(applierSlot) && scratch != null &&
++        // Origin-dependent hooks affect debuffs and specific resources. These
++        // positive player powers do not depend on the applier's modifier hooks.
++        bool fixedPlayerGrant = ownerSlot == 0 && amount > 0 &&
++            pid is HotPowerId.GuardedPower or HotPowerId.CoveredPower or HotPowerId.InterceptPower or HotPowerId.SoulboundPower;
++        if (!fixedPlayerGrant && s.TeamSize > 1 && HotPowerLink.IsRemote(applierSlot) && scratch != null &&
 +            ((s.ActiveHookMask | scratch.ForeignSenderPowerHooks | (ulong)def.HookMask) & (ulong)originHooks) != 0)
 +        {
 +            scratch.UnresolvedPowerOrigin = true;
@@ -72520,10 +72537,10 @@ index 0000000..0550a9f
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs
 new file mode 100644
-index 0000000..2b084d5
+index 0000000..9149d90
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs
-@@ -0,0 +1,4321 @@
+@@ -0,0 +1,4322 @@
 +using System.Numerics;
 +using System.Runtime.CompilerServices;
 +using MegaCrit.Sts2.Core.Entities.Cards;
@@ -75154,7 +75171,8 @@ index 0000000..2b084d5
 +        if (ownerSlot != 0 || args.ActorSlot != 0 || amount <= 0)
 +            return;
 +
-+        CardType genType = args.CardDefId < rules.Cards.Length ? rules.Cards[args.CardDefId].Type : CardType.None;
++        CardType genType = args.GeneratedCardType != CardType.None ? args.GeneratedCardType :
++            args.CardDefId < rules.Cards.Length ? rules.Cards[args.CardDefId].Type : CardType.None;
 +        switch (powerId)
 +        {
 +            case HotPowerId.ArsenalPower:
@@ -80508,10 +80526,10 @@ index 0000000..05b602d
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotHookArgs.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotHookArgs.cs
 new file mode 100644
-index 0000000..66cd475
+index 0000000..1b881fe
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotHookArgs.cs
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,51 @@
 +namespace CoopBots.Kernel.ReferenceHot;
 +
 +internal enum HotBlockView : byte { Local, Source, Recipient }
@@ -80531,6 +80549,8 @@ index 0000000..66cd475
 +    public int CardIdx;
 +    public ushort CardUid;
 +    public ushort CardDefId;
++    public HotCustomCardId GeneratedCard;
++    public MegaCrit.Sts2.Core.Entities.Cards.CardType GeneratedCardType;
 +    public ushort PowerDefId;
 +    public int Amount;
 +    public bool IsPoweredAttack;
@@ -84521,10 +84541,10 @@ index 0000000..ac44339
 +
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
 new file mode 100644
-index 0000000..18db4ea
+index 0000000..37a2ff7
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
-@@ -0,0 +1,816 @@
+@@ -0,0 +1,838 @@
 +using System;
 +using System.Linq;
 +using MegaCrit.Sts2.Core.Combat;
@@ -84539,7 +84559,7 @@ index 0000000..18db4ea
 +{
 +    private sealed record Seat(HotRules Rules, byte[] Bytes, HotColdSidecar? Cold,
 +        (uint CombatId, short Count)[] PoweredHits, bool Alive, bool PendingSetup, bool Participates, bool Ready, bool CanUndo, int FilledPotions, ushort RootPotionsUsed = 0, int ExplicitPotionsUsed = 0,
-+        int OptionalPotionCost = 0, int OptionalPotionsUsed = 0, int WorkspaceRow = -1, bool HasTank = false, bool HasIntercept = false, ulong CoveredBy = 0, bool HasSurrounded = false);
++        int OptionalPotionCost = 0, int OptionalPotionsUsed = 0, int WorkspaceRow = -1, bool HasTank = false, bool HasIntercept = false, ulong CoveredBy = 0, bool HasSurrounded = false, int SoulSource = -1);
 +
 +    private const HotCombatFlags SharedFlags = HotCombatFlags.IsInProgress |
 +        HotCombatFlags.BattlewornDummyTimedOut | HotCombatFlags.EncounterGoldForfeited |
@@ -85279,6 +85299,19 @@ index 0000000..18db4ea
 +            HotCombatEngine.GetPowerAmountById(in state, rules, 0, HotPowerId.InterceptPower) > 0;
 +        ulong coveredBy = CoverSources(in state, rules);
 +        bool hasSurrounded = HotCombatEngine.GetPowerAmountById(in state, rules, 0, HotPowerId.SurroundedPower) > 0;
++        int soulSource = -1;
++        if ((state.ActiveHookMask & (ulong)HotHookMask.AfterCardGenerated) != 0)
++        {
++            int binding = HotCombatEngine.FindPowerIndex(in state, 0, rules.GetPowerDefId(HotPowerId.SoulboundPower));
++            if (binding >= 0 && state.Powers[binding].Amount > 0)
++            {
++                byte source = state.Powers[binding].ApplierSlot;
++                if (source == 0)
++                    soulSource = state.PlayerSeat;
++                else if (HotPowerLink.IsRemote(source))
++                    soulSource = source & ~HotPowerLink.RemoteBit;
++            }
++        }
 +        state.ActiveHookMask = 0;
 +        for (int i = 0; i < HotLimits.MaxRngStreams; i++)
 +            if (i != PlayerRng)
@@ -85304,7 +85337,16 @@ index 0000000..18db4ea
 +            ExplicitPotionsUsed: previousSeat?.ExplicitPotionsUsed ?? 0,
 +            OptionalPotionCost: previousSeat?.OptionalPotionCost ?? 0,
 +            OptionalPotionsUsed: previousSeat?.OptionalPotionsUsed ?? 0,
-+            WorkspaceRow: workspaceRow, HasTank: hasTank, HasIntercept: hasIntercept, CoveredBy: coveredBy, HasSurrounded: hasSurrounded);
++            WorkspaceRow: workspaceRow, HasTank: hasTank, HasIntercept: hasIntercept, CoveredBy: coveredBy, HasSurrounded: hasSurrounded, SoulSource: soulSource);
++    }
++
++    internal ulong SoulboundRecipients(int creator)
++    {
++        ulong seatsWithBinding = 0;
++        for (int seat = 0; seat < seats.Length; seat++)
++            if (seats[seat].Alive && seats[seat].SoulSource == creator)
++                seatsWithBinding |= 1UL << seat;
++        return seatsWithBinding;
 +    }
 +
 +    internal bool HasSurroundedPlayer => Array.Exists(seats, static seat => seat.HasSurrounded);
