@@ -46206,7 +46206,7 @@ index 0000000..779c810
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotFoolTarot.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotFoolTarot.cs
 new file mode 100644
-index 0000000..e9ebfe9
+index 0000000..7edd4aa
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotFoolTarot.cs
 @@ -0,0 +1,3295 @@
@@ -46860,10 +46860,10 @@ index 0000000..e9ebfe9
 +            {
 +                int vigor = HotRegentNecro.GetVarInt(in card, def, "VigorPower", card.UpgradeLevel > 0 ? 9 : 6);
 +                int stretch = HotRegentNecro.GetVarInt(in card, def, "StretchPower", card.UpgradeLevel > 0 ? 9 : 6);
-+                if (vigor > 0)
-+                    HotCombatEngine.ApplyPowerById(ref s, ref cold, rules, scratch, 0, 0, HotPowerId.VigorPower, vigor, isCardSource: true);
-+                if (!scratch.NeedsChoice && stretch > 0)
-+                    HotCombatEngine.ApplyPowerById(ref s, ref cold, rules, scratch, 0, 0, HotPowerId.StretchPower, stretch, isCardSource: true);
++                int recipient = HotAction.GetPlayerTarget(targetEnemySlot);
++                HotCombatEngine.ApplyCardPowerToPlayer(ref s, ref cold, rules, scratch, recipient, HotPowerId.VigorPower, vigor);
++                if (!scratch.NeedsChoice)
++                    HotCombatEngine.ApplyCardPowerToPlayer(ref s, ref cold, rules, scratch, recipient, HotPowerId.StretchPower, stretch);
 +                return Complete(in s, scratch, out result);
 +            }
 +
@@ -61287,10 +61287,10 @@ index 0000000..5d28e88
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Bytecode.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Bytecode.cs
 new file mode 100644
-index 0000000..7081cce
+index 0000000..0b9cfc0
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Bytecode.cs
-@@ -0,0 +1,780 @@
+@@ -0,0 +1,799 @@
 +using System.Runtime.CompilerServices;
 +using MegaCrit.Sts2.Core.Entities.Cards;
 +
@@ -61541,21 +61541,13 @@ index 0000000..7081cce
 +                    ushort powerDefId = (ushort)op.Arg0;
 +                    int amt = ResolvePowerOpAmount(op, in playedCard, cardDef, potionPrimaryValue);
 +                    int targetPlayer = HotAction.GetPlayerTarget(targetEnemySlot);
-+                    if (targetPlayer >= 0 && rules.Powers[powerDefId].PowerId == HotPowerId.CoveredPower)
++                    if (targetPlayer >= 0)
 +                    {
-+                        ushort intercept = rules.GetPowerDefId(HotPowerId.InterceptPower);
-+                        int index = FindPowerIndex(in s, 0, intercept);
-+                        if (index < 0)
-+                        {
-+                            ApplyPower(ref s, ref cold, rules, scratch, 0, HotPowerLink.Remote(targetPlayer), intercept, 1);
-+                            index = FindPowerIndex(in s, 0, intercept);
-+                        }
-+                        if (index >= 0)
-+                        {
-+                            ref var power = ref s.Powers[index];
-+                            WriteCoverMask(ref power, ReadCoverMask(in power) | CoopBots.Kernel.TeamCoverState.SeatBit(targetPlayer));
-+                            (scratch.AlliedPowerGrants ??= []).Add((HotPowerId.CoveredPower, targetPlayer, amt, isCardSource));
-+                        }
++                        var power = rules.Powers[powerDefId].PowerId;
++                        if (power == HotPowerId.CoveredPower &&
++                            !BindInterceptRecipient(ref s, ref cold, rules, scratch, targetPlayer))
++                            break;
++                        ApplyCardPowerToPlayer(ref s, ref cold, rules, scratch, targetPlayer, power, amt, isCardSource);
 +                        break;
 +                    }
 +                    if (!IsValidEnemyTarget(in s, targetEnemySlot))
@@ -62041,6 +62033,33 @@ index 0000000..7081cce
 +    }
 +
 +    [MethodImpl(MethodImplOptions.AggressiveInlining)]
++    internal static void ApplyCardPowerToPlayer(ref CombatHotState s, ref HotColdSidecar? cold,
++        HotRules rules, HotExecScratch scratch, int recipient, HotPowerId power, int amount, bool isCardSource = true)
++    {
++        if (recipient < 0 || recipient == s.PlayerSeat)
++            ApplyPowerById(ref s, ref cold, rules, scratch, 0, 0, power, amount, isCardSource);
++        else if (amount != 0)
++            (scratch.AlliedPowerGrants ??= []).Add((power, recipient, amount, isCardSource));
++    }
++
++    private static bool BindInterceptRecipient(ref CombatHotState s, ref HotColdSidecar? cold,
++        HotRules rules, HotExecScratch scratch, int recipient)
++    {
++        ushort intercept = rules.GetPowerDefId(HotPowerId.InterceptPower);
++        int index = FindPowerIndex(in s, 0, intercept);
++        if (index < 0)
++        {
++            ApplyPower(ref s, ref cold, rules, scratch, 0, HotPowerLink.Remote(recipient), intercept, 1);
++            index = FindPowerIndex(in s, 0, intercept);
++        }
++        if (index < 0)
++            return false;
++        ref var power = ref s.Powers[index];
++        WriteCoverMask(ref power, ReadCoverMask(in power) | CoopBots.Kernel.TeamCoverState.SeatBit(recipient));
++        return true;
++    }
++
++    [MethodImpl(MethodImplOptions.AggressiveInlining)]
 +    private static int ResolvePowerOpAmount(HotCardEffectOp op, in HotCard card, HotCardDef? def, int potionPrimaryValue)
 +    {
 +        HotCardOpFlags flags = (HotCardOpFlags)op.Flags;
@@ -62073,10 +62092,10 @@ index 0000000..7081cce
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.CardPlay.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.CardPlay.cs
 new file mode 100644
-index 0000000..2717863
+index 0000000..1a61dff
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.CardPlay.cs
-@@ -0,0 +1,1889 @@
+@@ -0,0 +1,1890 @@
 +using System.Runtime.CompilerServices;
 +using MegaCrit.Sts2.Core.Combat;
 +using MegaCrit.Sts2.Core.Entities.Cards;
@@ -62459,7 +62478,8 @@ index 0000000..2717863
 +    }
 +
 +    internal static bool ModelsAllyTarget(HotCustomCardId card)
-+        => card is HotCustomCardId.Mimic or HotCustomCardId.Intercept;
++        => card is HotCustomCardId.Mimic or HotCustomCardId.Intercept or HotCustomCardId.Blaze
++            or HotCustomCardId.Concoct or HotCustomCardId.Coordinate or HotCustomCardId.Enrapture or HotCustomCardId.Fade;
 +
 +    private static void MoveCardToResultPileWithoutPlaying(
 +        ref CombatHotState s,
@@ -63968,10 +63988,10 @@ index 0000000..2717863
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs
 new file mode 100644
-index 0000000..54fc295
+index 0000000..11d2b88
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs
-@@ -0,0 +1,3882 @@
+@@ -0,0 +1,3883 @@
 +using System.Runtime.CompilerServices;
 +using MegaCrit.Sts2.Core.Entities.Cards;
 +using MegaCrit.Sts2.Core.Entities.Powers;
@@ -66194,7 +66214,8 @@ index 0000000..54fc295
 +                break;
 +
 +            case HotCustomCardId.Coordinate:
-+                ApplyPowerById(ref s, ref cold, rules, scratch, 0, 0, HotPowerId.CoordinatePower, magic > 0 ? magic : 5, isCardSource: true);
++                ApplyCardPowerToPlayer(ref s, ref cold, rules, scratch, HotAction.GetPlayerTarget(targetEnemySlot),
++                    HotPowerId.CoordinatePower, GetNamedVarInt(in playedCard, def, "StrengthPower", magic));
 +                break;
 +
 +            case HotCustomCardId.Discovery:
