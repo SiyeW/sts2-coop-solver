@@ -920,8 +920,9 @@ internal sealed class CombatHud
         var shownMenu=menu?.Round==graphRound?menu:null;
         route.SetPotionMenu(shownMenu,me);
         lastDetailGraph=certified;
-        ulong[] ended=f.Live?f.ReadyEnds??Array.Empty<ulong>():Array.Empty<ulong>();
-        route.SetReadyEnds(f.Live?f.ReadyRound:0,ended,executed);
+        var routeFrame=displayedCarry??f;
+        ulong[] ended=f.Live?routeFrame.ReadyEnds??Array.Empty<ulong>():Array.Empty<ulong>();
+        route.SetReadyEnds(f.Live?routeFrame.ReadyRound:0,ended,executed);
         route.SetWaits(certified);
         if(choosing)route.CloseOverview();
         bool overview=route.Overview.Panel.Visible;

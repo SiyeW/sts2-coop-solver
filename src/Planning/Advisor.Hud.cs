@@ -114,7 +114,8 @@ internal sealed partial class Advisor
         bool sameBoard=old.LiveBoard!=null && old.LiveBoard==board;
         if(!sameBoard && (progress?.Round!=round || startingSharedProgress==null && now-sharedCarryAt>=6000))return frame;
         return frame.CarryPendingRounds(plan,graph,progress??old.Executed,board,RequestedGraphRounds(),
-            old.Graphs?.Select(report=>report.Graph).OfType<HudGraph>()??Enumerable.Empty<HudGraph>());
+            old.Graphs?.Select(report=>report.Graph).OfType<HudGraph>()??Enumerable.Empty<HudGraph>(),
+            old.ReadyRound==round?old.ReadyEnds:null);
     }
     private string? guestPauseReason;
     private void SetBroadcast(bool enabled)
@@ -443,11 +444,18 @@ internal sealed partial class Advisor
     private HudFrame WithReadyEnds(HudFrame frame)
     {
         if(hudRoom is not {} room)return frame;
-        // The native queue can reopen a turn without a separate Undo action.
-        // An older shared frame must not overwrite the locally resolved flag.
+        int round=RouteTurnClock.Current(room);
         var players=room.Players.Where(CombatManager.Instance.IsPlayerReadyToEndTurn)
             .Select(player=>player.NetId).OrderBy(id=>id).ToArray();
-        return frame with {ReadyRound=RouteTurnClock.Current(room),ReadyEnds=players.Length>0?players:null};
+        HudFrame Apply(HudFrame view)
+        {
+            // A carried graph can omit the End Turn already consumed at its root.
+            // Keep those seats ready until a graph from the reopened board replaces it.
+            var ends=view.LiveHold==LiveRouteHold.Settling && view.ReadyRound==round && view.ReadyEnds is {Length:>0} prior
+                ?players.Union(prior).OrderBy(id=>id).ToArray():players;
+            return view with {ReadyRound=round,ReadyEnds=ends.Length>0?ends:null};
+        }
+        return Apply(frame) with {CarriedRoutes=frame.CarriedRoutes is {} carried?Apply(carried):null};
     }
 
     private bool TickHud()
@@ -642,7 +650,8 @@ internal sealed partial class Advisor
                             frame=frame.CarryRoute(progress.Plan,progress.Progress);
                         else if(progress.Proof is {} carried)
                             frame=frame.CarryPendingRounds(progress.Plan,carried.View,progress.Progress,shareBoard,rounds,
-                                dependencyGraphs.Snapshot(progress.Plan));
+                                dependencyGraphs.Snapshot(progress.Plan),progress.Origin.Party.Where(progress.Origin.IsReady)
+                                    .Select(player=>player.NetId).ToArray());
                     }
                     return WithReadyEnds(frame);
                 }
