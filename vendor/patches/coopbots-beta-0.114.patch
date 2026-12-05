@@ -347,7 +347,7 @@ index 0000000..48d91fd
 +public sealed partial class KernelSession
 +{
 +    private bool HasSettledCandidateLifecycle()
-+        => PlanningMechanismWriter.ReadField(Combat, "_cardExecutionScopeDepth") is 0
++        => !Combat.PlayerTurnEndRequested && PlanningMechanismWriter.ReadField(Combat, "_cardExecutionScopeDepth") is 0
 +            && PlanningMechanismWriter.ReadField(Combat, "_powerCardSources") is not ICollection { Count: > 0 }
 +            && PlanningMechanismWriter.ReadField(Combat, "_pendingPowerAmountChanges") is not ICollection { Count: > 0 };
 +
@@ -1862,8 +1862,8 @@ index 4fdd24b..7d2188c 100644
                  "_escapedCreatures", "_knownEnemies", "_allies", "_enemies",
                  "_outstandingStolenGold", "_outstandingStolenCards",
                  "_brightestFlameMaxHpSpent", "_swordSageCardsInitialized",
--                "_lastNormalizedVitalSparkAmount", "_playerTurnEndRequested" })
-+                "_lastNormalizedVitalSparkAmount", "_playerTurnEndRequested" };
+-                "_lastNormalizedVitalSparkAmount" })
++                "_lastNormalizedVitalSparkAmount" };
 +
 +        private void AppendCapturedLifecycle()
 +        {
