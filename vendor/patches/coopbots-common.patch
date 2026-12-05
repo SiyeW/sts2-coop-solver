@@ -381,7 +381,7 @@ index 428211a..1c4c4c3 100644
              ? pauses.TryGetValue(p, out var pending) ? pending.Continuation.Steps : []
              : (pauses.TryGetValue(p, out var after) ? after.Continuation.Steps : [])
 diff --git a/src/CoopBots.Kernel/KernelPlanningState.Facts.cs b/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
-index 08e6a8b..f92cb1e 100644
+index 08e6a8b..5626275 100644
 --- a/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
 +++ b/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
 @@ -1,9 +1,11 @@
@@ -550,7 +550,7 @@ index 08e6a8b..f92cb1e 100644
                      if (relic.GetType().Assembly != typeof(RelicModel).Assembly)
                      { Unavailable("third-party-relic"); continue; }
                      foreach (var variable in relic.DynamicVars.OrderBy(v => v.Key, StringComparer.Ordinal))
-@@ -141,33 +185,81 @@ public sealed partial class KernelSession
+@@ -141,33 +185,97 @@ public sealed partial class KernelSession
                          AppendDerivedFields(relic, typeof(RelicModel));
                  }
              }
@@ -576,10 +576,26 @@ index 08e6a8b..f92cb1e 100644
 +                    else
 +                        EvidenceText?.Append(";imitation-target=").Append(target.NetId);
 +                }
-+                else if (power is AdaptablePower && power.Owner.Monster is TestSubject)
++                else if (power is IllusionPower illusion && illusion.Owner.Monster != null)
 +                {
-+                    // The native latch is exclusively the owner's revive phase.
-+                    // AppendCapturedLifecycle compares that effective value.
++                    EvidenceText?.Append(";illusion-follow-up=");
++                    AppendValue(illusion.FollowUpStateId, 0);
++                    if (session.Combat.ReadDeathPhase(illusion.Owner) == PredictedDeathPhase.Reviving)
++                    {
++                        if (session.Combat.CapturedMonsterAi?.TryGetValue(illusion.Owner, out var ai) == true)
++                        {
++                            var move = ai.Current;
++                            EvidenceText?.Append(";illusion-revive-move=");
++                            AppendValue(move.FollowUpState?.Id ?? move.FollowUpStateId, 0);
++                        }
++                        else Unavailable("missing-illusion-revive-move");
++                    }
++                }
++                else if (power is AdaptablePower && power.Owner.Monster is TestSubject
++                    || power is ReattachPower && power.Owner.Monster is DecimillipedeSegment)
++                {
++                    // Compare the effective phase, including a final defeat
++                    // that leaves the native reattach latch set on old corpses.
 +                }
 +                else if (RequiredPowerStates.TryGetValue(power.GetType(), out var required))
                  {
@@ -640,7 +656,7 @@ index 08e6a8b..f92cb1e 100644
                  else
                  {
                      var init = power.GetType().GetMethod("InitInternalData", Fields);
-@@ -176,12 +268,33 @@ public sealed partial class KernelSession
+@@ -176,12 +284,33 @@ public sealed partial class KernelSession
                      else AppendDerivedFields(power, typeof(PowerModel));
                  }
              }
@@ -676,7 +692,7 @@ index 08e6a8b..f92cb1e 100644
                  // Upstream lazily mirrors Withering's integer CardsLeft in a
                  // CounterPredictionState; native roots retain only DynamicVars.
                  // Our full canonical facts keep P=/PT= and skip only an exact
-@@ -219,9 +332,10 @@ public sealed partial class KernelSession
+@@ -219,9 +348,10 @@ public sealed partial class KernelSession
                  if (entry.Model is PowerModel retired && retired.Amount == 0
                      && RequiredPowerStates.TryGetValue(retired.GetType(), out var retiredState)
                      && entry.StateType == retiredState) continue;
@@ -690,7 +706,7 @@ index 08e6a8b..f92cb1e 100644
                  if (entry.StateType.Assembly != typeof(KernelSession).Assembly
                      || !typeof(IPredictionStateForkable).IsAssignableFrom(entry.StateType))
                      Unavailable("unqualified-captured-state");
-@@ -231,9 +345,12 @@ public sealed partial class KernelSession
+@@ -231,9 +361,12 @@ public sealed partial class KernelSession
                          Unavailable("pending-music-box-card");
                      AppendObjectFields(entry.Value, entry.StateType, 0);
                  }
@@ -705,7 +721,7 @@ index 08e6a8b..f92cb1e 100644
              AppendCapturedLifecycle();
              return available;
          }
-@@ -241,35 +358,47 @@ public sealed partial class KernelSession
+@@ -241,35 +374,47 @@ public sealed partial class KernelSession
          // Root COW power slots encode their acquisition origin. Their future
          // meaning is the effective ordered power list with captured payloads
          // above; Vendor retirement/Fork/search-key data is never mutated here.
@@ -773,7 +789,7 @@ index 08e6a8b..f92cb1e 100644
              var cost = card.EnergyCost;
              text.Append("/energy-base="); AppendValue(ReadField(cost, "_base"), 0);
              text.Append("/captured-x="); AppendValue(ReadField(cost, "_capturedXValue"), 0);
-@@ -284,10 +413,6 @@ public sealed partial class KernelSession
+@@ -284,10 +429,6 @@ public sealed partial class KernelSession
              text.Append("/single-retain="); AppendValue(ReadField(card, "_hasSingleTurnRetain"), 0);
              text.Append("/single-sly="); AppendValue(ReadField(card, "_hasSingleTurnSly"), 0);
              text.Append("/dupe="); AppendValue(ReadField(card, "_isDupe"), 0);
@@ -784,7 +800,7 @@ index 08e6a8b..f92cb1e 100644
          }
          private void AppendAttachedModel(AbstractModel? model, Type baseType, string kind)
          {
-@@ -296,27 +421,37 @@ public sealed partial class KernelSession
+@@ -296,27 +437,37 @@ public sealed partial class KernelSession
              var cardAddress = FindCardAddress(card);
              if (cardAddress is null) { Unavailable("detached-attached-model"); return; }
              models[model] = cardAddress + "/" + kind;
@@ -825,7 +841,7 @@ index 08e6a8b..f92cb1e 100644
                          .Append(session.Combat.GetPoweredAttackHitsThisTurn(creature, receiver));
              }
              foreach (var player in session.Combat.Players)
-@@ -324,29 +459,27 @@ public sealed partial class KernelSession
+@@ -324,29 +475,27 @@ public sealed partial class KernelSession
                      .Append(session.Combat.GetStarsGainedThisTurn(player)).Append('/')
                      .Append(session.Combat.GetNonHandDrawsThisTurn(player));
          }
@@ -870,7 +886,7 @@ index 08e6a8b..f92cb1e 100644
                  AppendValue(ReadField(session.Combat, name), 0);
              }
          }
-@@ -367,24 +500,25 @@ public sealed partial class KernelSession
+@@ -367,24 +516,25 @@ public sealed partial class KernelSession
                  "_swordSageReplayBonuses",
                  "_dampenCasters", "_dampenOriginalUpgrades", "_deathPhases",
                  "_stolenStrength", "_stolenDexterity", "_statefulRelicStates",
@@ -903,7 +919,7 @@ index 08e6a8b..f92cb1e 100644
                  }
                  else if (name == "_monsterIntStates"
                      && ReadField(session.Combat, name) is IReadOnlyDictionary<(Creature Creature, string Name), int> monsterInts)
-@@ -399,20 +533,26 @@ public sealed partial class KernelSession
+@@ -399,20 +549,26 @@ public sealed partial class KernelSession
                  }
                  else AppendValue(ReadField(session.Combat, name), 0);
              }
@@ -934,7 +950,7 @@ index 08e6a8b..f92cb1e 100644
                  var window = typeof(SimulatedCombatState).GetMethod("GetPendingTurnAttackWindow", BindingFlags.Instance | BindingFlags.NonPublic)!
                      .Invoke(session.Combat, [player]);
                  AppendValue(window, 0);
-@@ -422,37 +562,35 @@ public sealed partial class KernelSession
+@@ -422,37 +578,35 @@ public sealed partial class KernelSession
              foreach (var creature in session.Combat.Creatures)
                  text.Append(";played-skill-this-turn=").Append(CreatureAddress(creature)).Append('/')
                      .Append(session.Combat.HasPlayedSkillThisTurn(creature));
@@ -995,7 +1011,7 @@ index 08e6a8b..f92cb1e 100644
                  }
          }
          private BranchMonsterStaticSnapshot EffectiveAiStatic(BranchMonsterAiState ai)
-@@ -469,14 +607,12 @@ public sealed partial class KernelSession
+@@ -469,14 +623,12 @@ public sealed partial class KernelSession
                  ? EffectiveRatStatic(ai) : ai.Static;
              if (effective.ConditionalSelections.Count == 0) return effective;
              var conditionals = effective.ConditionalSelections.ToDictionary(row => row.Key, row => row.Value);
@@ -1011,7 +1027,7 @@ index 08e6a8b..f92cb1e 100644
              }
              return effective with { ConditionalSelections = conditionals };
          }
-@@ -487,8 +623,6 @@ public sealed partial class KernelSession
+@@ -487,8 +639,6 @@ public sealed partial class KernelSession
              // from captured state. Compare that same effective future input,
              // retaining every other static field/weight and the original root.
              var weights = ai.Static.RandomBaseWeights.ToDictionary(row => row.Key, row => row.Value);
@@ -1020,7 +1036,7 @@ index 08e6a8b..f92cb1e 100644
              foreach (var row in ai.Static.RandomBaseWeights)
              {
                  if (row.Key.BranchId != "RAND" || row.Key.StateId is not
-@@ -497,17 +631,10 @@ public sealed partial class KernelSession
+@@ -497,17 +647,10 @@ public sealed partial class KernelSession
                      MegaCrit.Sts2.Core.MonsterMoves.MonsterMoveStateMachine.RandomBranchState
                      ?? throw new InvalidOperationException("Captured Rat RAND branch is unavailable.");
                  var state = random.States.Single(weight => weight.stateId == row.Key.StateId);
@@ -1039,7 +1055,7 @@ index 08e6a8b..f92cb1e 100644
          private string? ModelAddress(AbstractModel model)
              => models.GetValueOrDefault(model) ?? (model is CardModel card ? FindCardAddress(card) : null);
          private string? FindCardAddress(CardModel card)
-@@ -515,7 +642,7 @@ public sealed partial class KernelSession
+@@ -515,7 +658,7 @@ public sealed partial class KernelSession
          private void AddHistoryCard(PredictedCard? card, Player player, string slot)
          {
              if (card is null || cards.Any(row => ReferenceEquals(row.Card.Original, card.Original))) return;
@@ -1048,7 +1064,7 @@ index 08e6a8b..f92cb1e 100644
          }
          private void AppendDetachedHistoryState(CardModel card)
          {
-@@ -530,10 +657,14 @@ public sealed partial class KernelSession
+@@ -530,10 +673,14 @@ public sealed partial class KernelSession
          }
          private void AppendCardAddress(CardModel? card)
          {
@@ -1065,7 +1081,7 @@ index 08e6a8b..f92cb1e 100644
          }
          private static string CreatureAddress(Creature? creature)
              => creature is null ? "null" : creature.Side + "/" + creature.CombatId;
-@@ -545,37 +676,89 @@ public sealed partial class KernelSession
+@@ -545,37 +692,89 @@ public sealed partial class KernelSession
          private void AppendObjectFields(object value, Type type, int depth)
          {
              if (depth > 32) { Unavailable("cyclic-captured-state"); return; }
@@ -1161,7 +1177,7 @@ index 08e6a8b..f92cb1e 100644
                  // Dictionaries are semantic maps. Canonicalize only their entry
                  // text; ordered lists (especially cost modifiers) remain ordered.
                  var rows = new List<string>();
-@@ -584,11 +767,16 @@ public sealed partial class KernelSession
+@@ -584,11 +783,16 @@ public sealed partial class KernelSession
                      var mark = text.Length; AppendValue(row.Key, depth + 1); text.Append('='); AppendValue(row.Value, depth + 1);
                      rows.Add(text.ToString(mark, text.Length - mark)); text.Length = mark;
                  }
@@ -1179,7 +1195,7 @@ index 08e6a8b..f92cb1e 100644
                  var unordered = type.GetInterfaces().Any(i => i.IsGenericType
                      && (i.GetGenericTypeDefinition() == typeof(IReadOnlyDictionary<,>)
                          || i.GetGenericTypeDefinition() == typeof(IReadOnlySet<>)));
-@@ -600,29 +788,28 @@ public sealed partial class KernelSession
+@@ -600,29 +804,28 @@ public sealed partial class KernelSession
                          var mark = text.Length; AppendValue(item, depth + 1);
                          rows.Add(text.ToString(mark, text.Length - mark)); text.Length = mark;
                      }
@@ -2900,7 +2916,7 @@ index 1b98b85..3eeffe4 100644
          PlanCardChoice? selected;
          if (turnStartReplay is { } contract)
 diff --git a/src/CoopBots.Kernel/KernelTurns.cs b/src/CoopBots.Kernel/KernelTurns.cs
-index 4f89f9f..28c5c41 100644
+index 4f89f9f..ac42fd5 100644
 --- a/src/CoopBots.Kernel/KernelTurns.cs
 +++ b/src/CoopBots.Kernel/KernelTurns.cs
 @@ -44,9 +44,10 @@ public sealed partial class KernelSession
@@ -3223,8 +3239,21 @@ index 4f89f9f..28c5c41 100644
                  if (Combat.TryConsumeForcedMonsterMove(enemy, out var forced, out var damage))
                  {
                      // THE TWO-PHASE BOSS, and the reason this branch exists at all.
-@@ -570,7 +640,9 @@ public sealed partial class KernelSession
+@@ -557,7 +627,8 @@ public sealed partial class KernelSession
+                 }
+                 else
+                 {
+-                    if (!MonsterMoveEffects.Supports(enemy.Monster!, move.Move.Id) && !IsInert(move.Move))
++                    if (!MonsterMoveEffects.Supports(enemy.Monster!, move.Move.Id) && !IsInert(move.Move)
++                        && !ReviewedMonsterAttacks.Supports(enemy.Monster!, move.Move))
+                     {
+                         if (move.Move.Intents.Any(i => i is not AttackIntent))
+                         {
+@@ -568,9 +639,12 @@ public sealed partial class KernelSession
+                             return EnemyPhaseFail("unmodeled-move-boundary");
+                         }
                          LastActionHadEnvironmentalRisk = true;
++                        LastActionRiskDetail = $"enemy-move-unmodeled:{enemy.Monster!.Id.Entry}/{move.Move.Id}";
                      }
                      if (!MonsterMoveSemantics.ApplyPartyMove(simulator, Combat, move, targets, processedDeaths,
 -                            AutoResolveEnemyChoices)) return EnemyPhaseFail("party-move");
@@ -3234,7 +3263,7 @@ index 4f89f9f..28c5c41 100644
                  }
                  if (enemy.CombatId is uint id && Hp(enemy) > 0) processedDeaths.Remove(id);
              }
-@@ -580,7 +652,7 @@ public sealed partial class KernelSession
+@@ -580,7 +654,7 @@ public sealed partial class KernelSession
          if (!CorePowerSupport.TriggerEnemySideTurnEndEffects(simulator, Combat, Combat.Enemies.ToArray()) || !SettleDeaths()) return EnemyPhaseFail("enemy-side-turn-end");
          if (Combat.BattlewornDummyTimedOut) return EnemyPhaseFail("dazed-timed-out");
          poisonStart = simulator.History.Entries.Count;
@@ -3243,7 +3272,7 @@ index 4f89f9f..28c5c41 100644
          TriggeredPowerSupport.CompensateHistorySince(simulator, Combat, poisonStart);
          foreach (var p in players) { Combat.ClearNoDraw(p.Creature); Combat.RecordRelicRoundDamage(simulator, p, historyStart); }
          if (!SettleDeaths()) return EnemyPhaseFail("settle-deaths-end");
-@@ -589,6 +661,28 @@ public sealed partial class KernelSession
+@@ -589,6 +663,28 @@ public sealed partial class KernelSession
          return !Combat.HasPendingChoice;
      }
  
@@ -6896,6 +6925,126 @@ index 14a0ac2..f3cb4cc 100644
      }
  
      private static (string SourceId, string Method, string Reason, bool Compensated) DescribeGap(CombatPredictionRiskEntry entry)
+diff --git a/src/CoopBots.Kernel/Vendor/Prediction/ReviewedMonsterAttacks.cs b/src/CoopBots.Kernel/Vendor/Prediction/ReviewedMonsterAttacks.cs
+new file mode 100644
+index 0000000..cd5058d
+--- /dev/null
++++ b/src/CoopBots.Kernel/Vendor/Prediction/ReviewedMonsterAttacks.cs
+@@ -0,0 +1,114 @@
++using MegaCrit.Sts2.Core.Models;
++using MegaCrit.Sts2.Core.MonsterMoves.Intents;
++using MegaCrit.Sts2.Core.MonsterMoves.MonsterMoveStateMachine;
++
++namespace CoopBots.Kernel.Vendor;
++
++// The original implementations of these moves only execute a normal monster attack.
++// Entries outside the shared list were reviewed against v0.114.
++internal static class ReviewedMonsterAttacks
++{
++    internal static bool Supports(MonsterModel monster, MoveState move) =>
++        move.Intents.Any() && move.Intents.All(intent => intent is AttackIntent) &&
++        (monster.GetType().Name, move.Id) is
++            ("DecimillipedeSegmentBack", "WRITHE_MOVE") or
++            ("DecimillipedeSegmentFront", "WRITHE_MOVE") or
++            ("DecimillipedeSegmentMiddle", "WRITHE_MOVE") or
++            ("Fogmog", "HEADBUTT_MOVE") or
++            ("Inklet", "JAB_MOVE" or "PIERCING_GAZE_MOVE" or "WHIRLWIND_MOVE") or
++            ("Parafright", "SLAM_MOVE") or
++            ("TheObscura", "PIERCING_GAZE_MOVE")
++#if !COOPSOLVER_GAME_STABLE
++            or
++            ("Aeonglass", "EYE_LASERS_MOVE") or
++            ("AssassinRubyRaider", "KILLSHOT_MOVE") or
++            ("AxeRubyRaider", "BIG_SWING") or
++            ("Axebot", "ONE_TWO_MOVE") or
++            ("BowlbugNectar", "THRASH2_MOVE" or "THRASH_MOVE") or
++            ("BowlbugSilk", "THRASH_MOVE") or
++            ("BruteRubyRaider", "BEAT_MOVE") or
++            ("BygoneEffigy", "SLASHES_MOVE") or
++            ("Byrdonis", "PECK_MOVE" or "SWOOP_MOVE") or
++            ("CalcifiedCultist", "DARK_STRIKE_MOVE") or
++            ("CeremonialBeast", "STOMP_MOVE") or
++            ("Chomper", "CLAMP_MOVE") or
++            ("CorpseSlug", "GLOMP_MOVE" or "WHIP_SLAP_MOVE") or
++            ("CrossbowRubyRaider", "FIRE_MOVE") or
++            ("Crusher", "ENLARGING_STRIKE_MOVE" or "THRASH_MOVE") or
++            ("CubexConstruct", "EXPEL_MOVE") or
++            ("DampCultist", "DARK_STRIKE_MOVE") or
++            ("DevotedSculptor", "SAVAGE_MOVE") or
++            ("Entomancer", "BEES_MOVE" or "SPEAR_MOVE") or
++            ("Exoskeleton", "MANDIBLES_MOVE" or "SKITTER_MOVE") or
++            ("Fabricator", "DISINTEGRATE_MOVE") or
++            ("FakeMerchantMonster", "SPEW_COINS_MOVE" or "SWIPE_MOVE") or
++            ("FlailKnight", "FLAIL_MOVE" or "RAM_MOVE") or
++            ("Flyconid", "SMASH_MOVE") or
++            ("FossilStalker", "LASH_MOVE" or "LATCH_MOVE") or
++            ("FrogKnight", "STRIKE_DOWN_EVIL") or
++            ("FuzzyWurmCrawler", "ACID_GOOP" or "FIRST_ACID_GOOP") or
++            ("GlobeHead", "THUNDER_STRIKE") or
++            ("HauntedShip", "STOMP_MOVE" or "SWIPE_MOVE") or
++            ("HunterKiller", "BITE_MOVE" or "PUNCTURE_MOVE") or
++            ("InfestedPrism", "JAB_MOVE" or "JAB_MOVE_2" or "WHIRLWIND_MOVE") or
++            ("KinFollower", "BOOMERANG_MOVE" or "QUICK_SLASH_MOVE") or
++            ("KinPriest", "BEAM_MOVE") or
++            ("KnowledgeDemon", "KNOWLEDGE_OVERWHELMING_MOVE" or "SLAP_MOVE") or
++            ("LagavulinMatriarch", "DISEMBOWEL_MOVE" or "SLASH_MOVE") or
++            ("LeafSlimeM", "CLUMP_SHOT") or
++            ("LeafSlimeS", "TACKLE_MOVE") or
++            ("LivingFog", "SUPER_GAS_BLAST_MOVE") or
++            ("LivingShield", "SHIELD_SLAM_MOVE") or
++            ("LouseProgenitor", "POUNCE_MOVE") or
++            ("MagiKnight", "MAGIC_BOMB" or "RAM_MOVE") or
++            ("Mawler", "CLAW_MOVE" or "RIP_AND_TEAR_MOVE") or
++            ("MechaKnight", "CHARGE_MOVE" or "HEAVY_CLEAVE_MOVE") or
++            ("MultiAttackMoveMonster", "POKE") or
++            ("MysteriousKnight", "FLAIL_MOVE" or "RAM_MOVE") or
++            ("Myte", "BITE_MOVE") or
++            ("Nibbit", "BUTT_MOVE") or
++            ("Ovicopter", "SMASH_MOVE") or
++            ("OwlMagistrate", "MAGISTRATE_SCRUTINY" or "PECK_ASSAULT") or
++            ("PhantasmalGardener", "BITE_MOVE" or "FLAIL_MOVE" or "LASH_MOVE") or
++            ("PhrogParasite", "LASH_MOVE") or
++            ("PunchConstruct", "STRONG_PUNCH_MOVE") or
++            ("Queen", "EXECUTION_MOVE" or "OFF_WITH_YOUR_HEAD_MOVE") or
++            ("Rocket", "CALCULATING_MOVE" or "PRECISE_SMASH_MOVE" or "ROCKET_CLAW_MOVE") or
++            ("ScrollOfBiting", "CHEW" or "CHOMP") or
++            ("Seapunk", "SEA_KICK_MOVE" or "SPINNING_KICK_MOVE") or
++            ("SewerClam", "JET_MOVE") or
++            ("ShrinkerBeetle", "CHOMP_MOVE" or "STOMP_MOVE") or
++            ("SingleAttackMoveMonster", "POKE") or
++            ("SkulkingColony", "PIERCING_STABS_MOVE" or "ZOOM_MOVE" or "ZOOM_MOVE_2") or
++            ("SlimedBerserker", "FURIOUS_PUMMELING_MOVE" or "SMOTHER_MOVE") or
++            ("SlitheringStrangler", "LASH") or
++            ("SludgeSpinner", "SLAM_MOVE") or
++            ("SneakyGremlin", "TACKLE_MOVE") or
++            ("SoulFysh", "DE_GAS_MOVE") or
++            ("SoulNexus", "MAELSTROM_MOVE" or "SOUL_BURN_MOVE") or
++            ("SpectralKnight", "SOUL_FLAME" or "SOUL_SLASH") or
++            ("SpinyToad", "TONGUE_LASH_MOVE") or
++            ("TerrorEel", "CRASH_MOVE") or
++            ("TestSubject", "BIG_POUNCE" or "BITE_MOVE" or "PHASE3_LACERATE_MOVE") or
++            ("TheAdversaryMkOne", "BEAM_MOVE" or "SMASH_MOVE") or
++            ("TheAdversaryMkThree", "CRASH_MOVE" or "FLAME_BEAM_MOVE") or
++            ("TheAdversaryMkTwo", "BASH_MOVE" or "FLAME_BEAM_MOVE") or
++            ("TheForgotten", "DREAD") or
++            ("TheInsatiable", "LUNGING_BITE_MOVE" or "THRASH_MOVE" or "THRASH_MOVE_2") or
++            ("TheLost", "EYE_LASERS") or
++            ("ThievingHopper", "HAT_TRICK_MOVE" or "NAB_MOVE") or
++            ("Toadpole", "WHIRL_MOVE") or
++            ("TorchHeadAmalgam", "BEAM_MOVE" or "STRONG_TACKLE_MOVE" or "TACKLE_2_MOVE" or "TACKLE_3_MOVE" or "TACKLE_4_MOVE") or
++            ("ToughEgg", "NIBBLE_MOVE") or
++            ("TrackerRubyRaider", "HOUNDS_MOVE") or
++            ("Tunneler", "BITE_MOVE" or "FROM_BELOW_MOVE") or
++            ("TurretOperator", "UNLOAD_MOVE" or "UNLOAD_MOVE_2") or
++            ("TwigSlimeM", "POKEY_POUNCE_MOVE") or
++            ("TwigSlimeS", "TACKLE_MOVE") or
++            ("Vantom", "INKY_LANCE_MOVE" or "INK_BLOT_MOVE") or
++            ("VineShambler", "CHOMP_MOVE" or "SWIPE_MOVE") or
++            ("Wriggler", "NASTY_BITE_MOVE") or
++            ("Zapbot", "ZAP")
++#endif
++            ;
++}
 diff --git a/src/CoopBots.Kernel/Vendor/Prediction/TurnStartChoiceSupport.cs b/src/CoopBots.Kernel/Vendor/Prediction/TurnStartChoiceSupport.cs
 index 1929d84..0889d32 100644
 --- a/src/CoopBots.Kernel/Vendor/Prediction/TurnStartChoiceSupport.cs
@@ -13825,10 +13974,10 @@ index 0000000..d06c7ed
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotRootBuilder.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotRootBuilder.cs
 new file mode 100644
-index 0000000..c8bba8b
+index 0000000..19f48ae
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotRootBuilder.cs
-@@ -0,0 +1,4056 @@
+@@ -0,0 +1,4021 @@
 +using System.Collections.Concurrent;
 +using System.Numerics;
 +using System.Reflection;
@@ -14851,7 +15000,7 @@ index 0000000..c8bba8b
 +    {
 +        HotEnemy enemy = default;
 +        enemy.Vital = BuildCreature(creature, slotIdx: (byte)(3 + enemySlot), HotCreatureFlags.None);
-+        enemy.DeathPhase = ComputeLiveDeathPhase(creature, combat);
++        enemy.DeathPhase = (HotDeathPhase)Vendor.SimulatedCombatState.LiveDeathPhase(creature);
 +        enemy.CurrentMoveNode = -1;
 +
 +        MonsterModel? monster = creature.Monster;
@@ -15003,41 +15152,6 @@ index 0000000..c8bba8b
 +            "STABBOT"  => 4,
 +            _          => 0,
 +        };
-+
-+    private static HotDeathPhase ComputeLiveDeathPhase(Creature creature, CombatState combat)
-+    {
-+        if (creature.CurrentHp > 0)
-+            return HotDeathPhase.None;
-+
-+        if (creature.GetPower<ReattachPower>() is { } reattach)
-+        {
-+            bool allOtherReattachDead = combat.GetTeammatesOf(creature)
-+                .Where(other => !ReferenceEquals(other, creature) && other.HasPower<ReattachPower>())
-+                .All(static other => other.IsDead);
-+            if (allOtherReattachDead)
-+                return HotDeathPhase.PermanentlyDead;
-+            if (!reattach.ShouldAllowHitting(creature))
-+                return HotDeathPhase.Reviving;
-+        }
-+
-+        if (creature.GetPower<AdaptablePower>() is { } adaptable && !adaptable.ShouldAllowHitting(creature))
-+            return HotDeathPhase.Reviving;
-+
-+        if (creature.GetPower<IllusionPower>() is { } illusion
-+            && !illusion.ShouldAllowHitting(creature)
-+            && combat.Enemies.Any(e => !e.HasPower<MinionPower>()
-+                && (e.CurrentHp > 0
-+                    || (e.GetPower<AdaptablePower>() is { } ap && !ap.ShouldAllowHitting(e))
-+                    || (e.GetPower<ReattachPower>() is { } rp && !rp.ShouldAllowHitting(e)))))
-+        {
-+            return HotDeathPhase.Reviving;
-+        }
-+
-+        string move = creature.Monster?.NextMove?.Id ?? string.Empty;
-+        return move is "RESPAWN_MOVE" or "REVIVE_MOVE" or "DEAD_MOVE" or "REATTACH_MOVE"
-+            ? HotDeathPhase.Reviving
-+            : HotDeathPhase.PermanentlyDead;
-+    }
 +
 +    private static int ImportLivePile(
 +        BuilderContext ctx,
@@ -86847,7 +86961,7 @@ index 6e41aec..1fedcd0 100644
              if (!liveCards.Contains(liveCard))
                  continue;
 diff --git a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.DeathLifecycle.cs b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.DeathLifecycle.cs
-index 2efd061..af45e50 100644
+index 2efd061..ceb3d45 100644
 --- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.DeathLifecycle.cs
 +++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.DeathLifecycle.cs
 @@ -20,6 +20,9 @@ internal sealed partial class SimulatedCombatState
@@ -86860,6 +86974,15 @@ index 2efd061..af45e50 100644
      public void SpawnStockReplacement(CombatPredictionSimulator simulator, StockPower power)
          => MonsterSpawnSupport.Spawn<Axebot>(simulator, this, power.Owner, power.Owner.SlotName,
              configure: axebot =>
+@@ -36,7 +39,7 @@ internal sealed partial class SimulatedCombatState
+         {
+             if (enemy.CurrentHp > 0)
+                 continue;
+-            (phases ??= [])[enemy] = (PredictedDeathPhase)LiveDeathPhase(enemy);
++            (phases ??= [])[enemy] = LiveDeathPhase(enemy);
+         }
+         return phases;
+     }
 diff --git a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.ExecutionContinuation.cs b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.ExecutionContinuation.cs
 index aefc055..1fd23c9 100644
 --- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.ExecutionContinuation.cs
@@ -87020,19 +87143,65 @@ index 306d6fe..de1caf8 100644
      {
          List<ForecastMove> moves = new(Enemies.Count);
 diff --git a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.MonsterState.cs b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.MonsterState.cs
-index 2cae52b..b718c29 100644
+index 2cae52b..e217cd6 100644
 --- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.MonsterState.cs
 +++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.MonsterState.cs
-@@ -149,6 +149,9 @@ internal sealed partial class SimulatedCombatState
+@@ -103,7 +103,7 @@ internal sealed partial class SimulatedCombatState
+             Creature creature = enemies[index];
+             text.Append(";MS").Append(index).Append('=')
+                 .Append(DescribeLiveMonsterState(creature)).Append('/')
+-                .Append(LiveDeathPhase(creature));
++                .Append((int)LiveDeathPhase(creature));
+         }
+     }
+ 
+@@ -145,30 +145,33 @@ internal sealed partial class SimulatedCombatState
+         string Bool(string name) => MonsterValueReader.ReadBool(monster, name) ? "1" : "0";
+     }
+ 
+-    private static int LiveDeathPhase(Creature creature)
++    internal static PredictedDeathPhase LiveDeathPhase(Creature creature)
      {
          if (creature.CurrentHp > 0)
-             return (int)PredictedDeathPhase.None;
+-            return (int)PredictedDeathPhase.None;
+-        string move = creature.Monster?.NextMove.Id ?? string.Empty;
++            return PredictedDeathPhase.None;
 +        if (creature.GetPower<AdaptablePower>() is {} adaptable)
 +            return adaptable.ShouldAllowHitting(creature)
-+                ? (int)PredictedDeathPhase.PermanentlyDead : (int)PredictedDeathPhase.Reviving;
-         string move = creature.Monster?.NextMove.Id ?? string.Empty;
++                ? PredictedDeathPhase.PermanentlyDead : PredictedDeathPhase.Reviving;
++        if (creature.GetPower<IllusionPower>() is {} illusion)
++            return illusion.IsReviving ? PredictedDeathPhase.Reviving : PredictedDeathPhase.PermanentlyDead;
          // Reattach's final-death hook leaves the old DEAD/REATTACH move (and
          // private animation flag) on segments already waiting to revive. Its
+         // actual revival contract requires another living Reattach owner.
+         // Project that contract for both root capture and continuation checks;
+         // a stale move label is not evidence of a remaining revival.
+-        if (move is "DEAD_MOVE" or "REATTACH_MOVE"
+-            && creature.HasPower<ReattachPower>()
+-            && (creature.CombatState
++        if (creature.GetPower<ReattachPower>() is {} reattach)
++        {
++            bool canRevive = (creature.CombatState
+                     ?? throw new InvalidOperationException("重新接合的死亡阶段缺少所属战斗。"))
+                 .GetTeammatesOf(creature)
+-                .Where(other => other != creature
+-                    && other.HasPower<ReattachPower>())
+-                .All(static other => other.IsDead))
+-        {
+-            return (int)PredictedDeathPhase.PermanentlyDead;
++                .Any(other => other != creature && other.IsAlive && other.HasPower<ReattachPower>());
++            return canRevive && !reattach.ShouldAllowHitting(creature)
++                ? PredictedDeathPhase.Reviving : PredictedDeathPhase.PermanentlyDead;
+         }
++        string move = creature.Monster?.NextMove.Id ?? string.Empty;
+         return move is "RESPAWN_MOVE" or "REVIVE_MOVE" or "DEAD_MOVE" or "REATTACH_MOVE"
+-            ? (int)PredictedDeathPhase.Reviving
+-            : (int)PredictedDeathPhase.PermanentlyDead;
++            ? PredictedDeathPhase.Reviving
++            : PredictedDeathPhase.PermanentlyDead;
+     }
+ 
+     private static string FabricatorSpawnId(int value)
 diff --git a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.Possess.cs b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.Possess.cs
 index ac7ad13..f78c969 100644
 --- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.Possess.cs
@@ -87389,7 +87558,7 @@ index b7ee698..00bc0dc 100644
                      break;
                  case ThieveryPower thievery:
 diff --git a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
-index 2b93efa..bd3ef06 100644
+index 2b93efa..5f451fd 100644
 --- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
 +++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
 @@ -51,6 +51,7 @@ internal sealed partial class SimulatedCombatState
@@ -87708,7 +87877,52 @@ index 2b93efa..bd3ef06 100644
                  }
              }
          }
-@@ -1888,7 +2024,7 @@ internal sealed partial class SimulatedCombatState
+@@ -1822,6 +1958,7 @@ internal sealed partial class SimulatedCombatState
+     private int FindPowerInsertionIndex(IReadOnlyList<AbstractModel> listeners, PowerModel power)
+     {
+         int insertionIndex = -1;
++        int anchor = -1;
+         for (int index = 0; index < listeners.Count; index++)
+         {
+             AbstractModel listener = listeners[index];
+@@ -1832,11 +1969,34 @@ internal sealed partial class SimulatedCombatState
+             }
+             if (insertionIndex < 0 && IsOwnerHookAnchor(listener, power.Owner))
+             {
+-                insertionIndex = index;
++                anchor = index;
+                 break;
+             }
+         }
+-        return insertionIndex;
++        if (insertionIndex >= 0) return insertionIndex;
++
++        // A player can have no powers, relics or potions in the listener prefix.
++        // Their first power still precedes the next creature's listener group.
++        var roster = Creatures;
++        int ownerIndex = 0;
++        while (ownerIndex < roster.Count && !ReferenceEquals(roster[ownerIndex], power.Owner))
++            ownerIndex++;
++        int limit = anchor < 0 ? listeners.Count : anchor;
++        for (int creatureIndex = ownerIndex + 1; creatureIndex < roster.Count; creatureIndex++)
++        {
++            var later = roster[creatureIndex];
++            for (int index = 0; index < limit; index++)
++            {
++                var listener = listeners[index];
++                if (listener is PowerModel existing && ReferenceEquals(existing.Owner, later)
++                    || listener is not CardModel && IsOwnerHookAnchor(listener, later))
++                {
++                    limit = index;
++                    break;
++                }
++            }
++        }
++        return limit < listeners.Count ? limit : -1;
+     }
+ 
+     private bool IsOwnerHookAnchor(AbstractModel listener, Creature owner)
+@@ -1888,7 +2048,7 @@ internal sealed partial class SimulatedCombatState
                  capacity += predictionState.GetPlayerCombatState(players[index]).OrbQueue.Orbs.Count;
              for (int index = 0; index < cards.Count; index++)
              {
@@ -87717,7 +87931,7 @@ index 2b93efa..bd3ef06 100644
                  if (preview.HasBeenRemovedFromState)
                      continue;
                  capacity++;
-@@ -1910,10 +2046,9 @@ internal sealed partial class SimulatedCombatState
+@@ -1910,10 +2070,9 @@ internal sealed partial class SimulatedCombatState
                      ? new(_registeredCombatCards.Count) : null;
              for (int cardIndex = 0; cardIndex < _registeredCombatCards.Count; cardIndex++)
              {
@@ -87730,7 +87944,7 @@ index 2b93efa..bd3ef06 100644
                  listeners.Add(preview);
                  if (preview.Affliction != null)
                      listeners.Add(preview.Affliction);
-@@ -2047,13 +2182,16 @@ internal sealed partial class SimulatedCombatState
+@@ -2047,13 +2206,16 @@ internal sealed partial class SimulatedCombatState
          if (!NGame.IsMainThread())
              throw new InvalidOperationException("Combat prediction root can only be materialized on the main thread.");
          simulator.State.MaterializeRoot();
@@ -87749,7 +87963,7 @@ index 2b93efa..bd3ef06 100644
              if (_modHookSubscribers.HasBaseLibCardModifiers)
                  card.EnableAttachedModelForkIsolation();
              ObserveCardMutations(card);
-@@ -2197,8 +2335,8 @@ internal sealed partial class SimulatedCombatState
+@@ -2197,8 +2359,8 @@ internal sealed partial class SimulatedCombatState
  
      public void RegisterGeneratedCombatCard(PredictedCard card)
      {
@@ -87760,7 +87974,7 @@ index 2b93efa..bd3ef06 100644
          if (_modHookSubscribers.HasBaseLibCardModifiers)
              card.EnableAttachedModelForkIsolation();
          ObserveCardMutations(card);
-@@ -2320,6 +2458,7 @@ internal sealed partial class SimulatedCombatState
+@@ -2320,6 +2482,7 @@ internal sealed partial class SimulatedCombatState
          fingerprint.Add('g');
          fingerprint.Add(_longTermResourceValue);
          _growthRewards.AppendFingerprint(ref fingerprint);
@@ -87768,7 +87982,7 @@ index 2b93efa..bd3ef06 100644
          fingerprint.Add(_brightestFlameMaxHpSpent);
          fingerprint.Add('A');
          fingerprint.Add(_angerCopiesGenerated);
-@@ -2356,6 +2495,8 @@ internal sealed partial class SimulatedCombatState
+@@ -2356,6 +2519,8 @@ internal sealed partial class SimulatedCombatState
          item.Add(power.Owner.CombatId ?? uint.MaxValue);
          item.Add(power.Applier?.CombatId ?? uint.MaxValue);
          item.Add(power.Target?.CombatId ?? uint.MaxValue);
@@ -87777,7 +87991,7 @@ index 2b93efa..bd3ef06 100644
          item.Add(power.Id.Entry);
          item.Add(power.Amount);
          item.Add(PowerLifecycleSupport.SemanticallyRelevantAmountOnTurnStart(power));
-@@ -2364,6 +2505,8 @@ internal sealed partial class SimulatedCombatState
+@@ -2364,6 +2529,8 @@ internal sealed partial class SimulatedCombatState
              item.Add(ritual._wasJustAppliedByEnemy);
          if (power is SurroundedPower surrounded)
              item.Add((int)PowerPredictionStateSupport.SurroundedFacing(simulator, surrounded));
@@ -87786,7 +88000,7 @@ index 2b93efa..bd3ef06 100644
          ulong dynamicFirst = 0;
          ulong dynamicSecond = 0;
          int dynamicCount = 0;
-@@ -2768,7 +2911,7 @@ internal sealed partial class SimulatedCombatState
+@@ -2768,7 +2935,7 @@ internal sealed partial class SimulatedCombatState
      public void RemoveCard(CardModel card) => throw new NotSupportedException();
      public bool ContainsCard(CardModel card)
          => _rootFloatingCards.Contains(card)
@@ -87795,7 +88009,7 @@ index 2b93efa..bd3ef06 100644
      public void AddPlayer(Player player) => throw new NotSupportedException();
      public Creature CreateCreature(MonsterModel monster, CombatSide side, string? slot)
      {
-@@ -2948,6 +3091,10 @@ internal sealed partial class SimulatedCombatState
+@@ -2948,6 +3115,10 @@ internal sealed partial class SimulatedCombatState
              .ToArray();
          for (int index = 0; index < ordered.Length; index++)
              _enemies[index] = ordered[index];
