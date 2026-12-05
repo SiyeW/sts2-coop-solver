@@ -4729,7 +4729,7 @@ index 8a1396b..46e6440 100644
  namespace CoopBots.Kernel.Vendor.Engine.InCombat.Mirrors.Cards;
  
 diff --git a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardOnPlayMirrors.cs b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardOnPlayMirrors.cs
-index 042e3b0..2f584fc 100644
+index 042e3b0..76ea65b 100644
 --- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardOnPlayMirrors.cs
 +++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardOnPlayMirrors.cs
 @@ -3,6 +3,7 @@ using MegaCrit.Sts2.Core.Entities.Cards;
@@ -4740,7 +4740,17 @@ index 042e3b0..2f584fc 100644
  using CoopBots.Kernel.Vendor.Engine.Common;
  using CoopBots.Kernel.Vendor.Engine.Common.Mirrors;
  using CoopBots.Kernel.Vendor.Engine.InCombat.Simulation;
-@@ -73,6 +74,20 @@ internal static partial class CardOnPlayMirrors
+@@ -20,6 +21,9 @@ internal static partial class CardOnPlayMirrors
+         BindingFlags.Instance | BindingFlags.NonPublic,
+         [typeof(PlayerChoiceContext), typeof(CardPlay)]);
+ 
++    private static readonly CardEffectRecipe DemonicShieldEffects = new(
++        [CardEffectKind.OwnerHpLoss, CardEffectKind.RecipientBlockFromSource]);
++
+     private static readonly Registry Registry = CreateRegistry();
+ 
+     public static bool AllowInference
+@@ -73,6 +77,22 @@ internal static partial class CardOnPlayMirrors
          var registry = new Registry(OnPlay);
  
          registry.Register<HowlFromBeyond>(GeneralCardMirrors.GeneralAttackOnPlay);
@@ -4758,10 +4768,12 @@ index 042e3b0..2f584fc 100644
 +        registry.Register<Tutor>((_, context) =>
 +            ((SimulatedCombatState)context.CombatState).ResolveTutor(
 +                context.Simulator, context.Card, context.TargetPlayer));
++        registry.Register<Lift>((card, context) => context.GainBlock(context.Target));
++        registry.Register<DemonicShield>(DemonicShieldEffects.Execute);
          registry.Register<Mangle>(GeneralCardMirrors.GeneralAttackOnPlay);
          registry.Register<IAmInvincible>(GeneralCardMirrors.GeneralBlockOnPlay);
          registry.Register<AstralPulse>(BespokeCardMirrors.AstralPulseOnPlay);
-@@ -134,6 +149,9 @@ internal static partial class CardOnPlayMirrors
+@@ -134,6 +154,9 @@ internal static partial class CardOnPlayMirrors
          registry.Register<Dualcast>(OrbCardMirrors.DualcastOnPlay);
          registry.Register<Fusion>(OrbCardMirrors.FusionOnPlay);
          registry.Register<Glacier>(OrbCardMirrors.GlacierOnPlay);
@@ -6143,7 +6155,7 @@ index 1826826..9b553e8 100644
 +        => CombatHistory(simulator, player).CardsDrawn;
  }
 diff --git a/src/CoopBots.Kernel/Vendor/Prediction/CardEffectSpecRegistry.cs b/src/CoopBots.Kernel/Vendor/Prediction/CardEffectSpecRegistry.cs
-index 90708c0..fc28d15 100644
+index 90708c0..5d34b63 100644
 --- a/src/CoopBots.Kernel/Vendor/Prediction/CardEffectSpecRegistry.cs
 +++ b/src/CoopBots.Kernel/Vendor/Prediction/CardEffectSpecRegistry.cs
 @@ -75,10 +75,11 @@ internal static class CardEffectSpecRegistry
@@ -6177,8 +6189,12 @@ index 90708c0..fc28d15 100644
          [typeof(Soulbound)] = [Target<SoulboundPower>(_ => 1)],
          [typeof(Underworld)] = [Owner<UnderworldPower>(_ => 1)],
      };
-@@ -126,7 +127,7 @@ internal static class CardEffectSpecRegistry
-         typeof(Plot), typeof(DemonicShield),
+@@ -123,10 +124,10 @@ internal static class CardEffectSpecRegistry
+         typeof(EnergySurge), typeof(BelieveInYou),
+         // CoopBots multiplayer port: team-wide next-turn draw and the
+         // HP-for-ally-block trade; both are handled in the switch.
+-        typeof(Plot), typeof(DemonicShield),
++        typeof(Plot),
          typeof(Glow), typeof(Hemokinesis), typeof(ShiningStrike), typeof(SolarStrike),
          typeof(AllForOne), typeof(BoneShards), typeof(Bulwark), typeof(Claw), typeof(Compact),
 -        typeof(DeathsDoor), typeof(EvilEye), typeof(GeneticAlgorithm), typeof(Glitterstream), typeof(GoForTheEyes),
@@ -6213,6 +6229,21 @@ index 90708c0..fc28d15 100644
                      if (simulator.HasPendingChoice)
                          return true;
                  }
+@@ -328,14 +339,6 @@ internal static class CardEffectSpecRegistry
+                         card.DynamicVars.Cards.IntValue, ownerCreature);
+                 applied = true;
+                 break;
+-            case DemonicShield when target is { IsPlayer: true }:
+-                simulator.Damage(card.Owner.Creature, card.DynamicVars.HpLoss.IntValue,
+-                    ValueProp.Unblockable | ValueProp.Unpowered | ValueProp.Move, card.Owner.Creature);
+-                if (simulator.HasPendingChoice)
+-                    return true;
+-                simulator.GainBlock(target, card.DynamicVars["CalculatedBlock"].IntValue, ValueProp.Unpowered);
+-                applied = true;
+-                break;
+             case BigBang:
+                 simulator.GainEnergy(card.Owner, card.DynamicVars.Energy.IntValue);
+                 if (!simulator.GainStars(card.Owner, card.DynamicVars.Stars.IntValue))
 diff --git a/src/CoopBots.Kernel/Vendor/Prediction/CardOnPlaySupport.Batch042.cs b/src/CoopBots.Kernel/Vendor/Prediction/CardOnPlaySupport.Batch042.cs
 index 389eb49..52d04a7 100644
 --- a/src/CoopBots.Kernel/Vendor/Prediction/CardOnPlaySupport.Batch042.cs
@@ -46242,7 +46273,7 @@ index 0000000..779c810
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotFoolTarot.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotFoolTarot.cs
 new file mode 100644
-index 0000000..7edd4aa
+index 0000000..b6247a2
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotFoolTarot.cs
 @@ -0,0 +1,3295 @@
@@ -48059,7 +48090,7 @@ index 0000000..7edd4aa
 +                    }
 +
 +                    case HotHookMask.ModifyBlockAdditive:
-+                        if (args.TargetSlot == 0
++                        if (args.BlockView != HotBlockView.Recipient && args.TargetSlot == 0
 +                            && args.IsCardBlock
 +                            && (power.Flags & HotPowerFlags.BoolAux) != 0)
 +                        {
@@ -55111,10 +55142,10 @@ index 0000000..4f182ac
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRegentNecro.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRegentNecro.cs
 new file mode 100644
-index 0000000..3eadf69
+index 0000000..29e48af
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRegentNecro.cs
-@@ -0,0 +1,3279 @@
+@@ -0,0 +1,3284 @@
 +using System.Runtime.CompilerServices;
 +using MegaCrit.Sts2.Core.Entities.Cards;
 +using MegaCrit.Sts2.Core.Entities.Powers;
@@ -55357,12 +55388,17 @@ index 0000000..3eadf69
 +                int cards = GetVarInt(in card, def, "Cards", 1);
 +                int energy = GetVarInt(in card, def, "Energy", 1);
 +                int block = def.GetBlock(card.UpgradeLevel, card.Var1Delta);
-+                if (cards > 0)
-+                    HotCombatEngine.DrawCards(ref s, ref cold, rules, scratch, cards, fromHandDraw: false);
-+                if (!scratch.NeedsChoice && energy > 0)
-+                    HotCombatEngine.GainEnergy(ref s, rules, energy);
-+                if (!scratch.NeedsChoice && block > 0)
-+                    GainPlayedCardBlock(ref s, ref cold, rules, scratch, card.CardUid, cardDefId, block);
++                int recipient = HotAction.GetPlayerTarget(targetEnemySlot);
++                HotTeamState.ApplyToCardRecipient(ref s, ref cold, rules, scratch, recipient, (Cards: cards, Energy: energy),
++                    static (ref CombatHotState target, ref HotColdSidecar? targetCold, HotRules targetRules,
++                        HotExecScratch run, (int Cards, int Energy) gain) =>
++                    {
++                        HotCombatEngine.DrawCards(ref target, ref targetCold, targetRules, run, gain.Cards, fromHandDraw: false);
++                        if (!run.NeedsChoice)
++                            HotCombatEngine.GainEnergy(ref target, targetRules, gain.Energy);
++                    });
++                if (!scratch.NeedsChoice && !scratch.UnresolvedPowerOrigin)
++                    HotCombatEngine.GivePlayedCardBlock(ref s, ref cold, rules, scratch, recipient, block, card.CardUid, cardDefId);
 +                return Complete(in s, scratch, out result);
 +            }
 +
@@ -58396,7 +58432,7 @@ index 0000000..3eadf69
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRelics.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRelics.cs
 new file mode 100644
-index 0000000..5d28e88
+index 0000000..74daf6c
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRelics.cs
 @@ -0,0 +1,2930 @@
@@ -59361,7 +59397,7 @@ index 0000000..5d28e88
 +        bool hasState,
 +        ref HotHookArgs args)
 +    {
-+        if (args.TargetSlot != 0)
++        if (args.TargetSlot != 0 || args.BlockView == HotBlockView.Recipient)
 +            return;
 +
 +        switch (relicId)
@@ -62147,10 +62183,10 @@ index 0000000..be63078
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.CardPlay.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.CardPlay.cs
 new file mode 100644
-index 0000000..4b65482
+index 0000000..e0d28dd
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.CardPlay.cs
-@@ -0,0 +1,1891 @@
+@@ -0,0 +1,1892 @@
 +using System.Runtime.CompilerServices;
 +using MegaCrit.Sts2.Core.Combat;
 +using MegaCrit.Sts2.Core.Entities.Cards;
@@ -62535,7 +62571,8 @@ index 0000000..4b65482
 +    internal static bool ModelsAllyTarget(HotCustomCardId card)
 +        => card is HotCustomCardId.Mimic or HotCustomCardId.Intercept or HotCustomCardId.Blaze
 +            or HotCustomCardId.Concoct or HotCustomCardId.Coordinate or HotCustomCardId.Enrapture or HotCustomCardId.Fade
-+            or HotCustomCardId.BelieveInYou or HotCustomCardId.Ignition or HotCustomCardId.Tutor;
++            or HotCustomCardId.BelieveInYou or HotCustomCardId.Ignition or HotCustomCardId.Tutor
++            or HotCustomCardId.Lift or HotCustomCardId.DemonicShield or HotCustomCardId.Constellation;
 +
 +    private static void MoveCardToResultPileWithoutPlaying(
 +        ref CombatHotState s,
@@ -64044,10 +64081,10 @@ index 0000000..4b65482
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs
 new file mode 100644
-index 0000000..daf8b70
+index 0000000..c0bb2ab
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs
-@@ -0,0 +1,3886 @@
+@@ -0,0 +1,3896 @@
 +using System.Runtime.CompilerServices;
 +using MegaCrit.Sts2.Core.Entities.Cards;
 +using MegaCrit.Sts2.Core.Entities.Powers;
@@ -64660,7 +64697,17 @@ index 0000000..daf8b70
 +                break;
 +
 +            case HotCustomCardId.DemonicShield:
-+                GainBlock(ref s, ref cold, rules, scratch, 0, s.Player.Block, isCardBlock: false);
++                DealDamageInternal(ref s, ref cold, rules, scratch, 0, 0,
++                    GetNamedVarInt(in playedCard, def, "HpLoss", 1), isPoweredAttack: false,
++                    isUnblockable: true, livePlayIdx, playedCard.CardDefId);
++                if (!scratch.NeedsChoice)
++                    GivePlayedCardBlock(ref s, ref cold, rules, scratch, HotAction.GetPlayerTarget(targetEnemySlot),
++                        s.Player.Block, playedCard.CardUid, playedCard.CardDefId);
++                break;
++
++            case HotCustomCardId.Lift:
++                GivePlayedCardBlock(ref s, ref cold, rules, scratch, HotAction.GetPlayerTarget(targetEnemySlot),
++                    baseBlk, playedCard.CardUid, playedCard.CardDefId);
 +                break;
 +
 +            case HotCustomCardId.Dismantle:
@@ -68704,10 +68751,10 @@ index 0000000..1d8518f
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
 new file mode 100644
-index 0000000..b3c68f4
+index 0000000..22692ec
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
-@@ -0,0 +1,2545 @@
+@@ -0,0 +1,2592 @@
 +using System.Runtime.CompilerServices;
 +using MegaCrit.Sts2.Core.Entities.Cards;
 +using MegaCrit.Sts2.Core.Entities.Powers;
@@ -68831,124 +68878,171 @@ index 0000000..b3c68f4
 +        if ((GetCreatureRef(ref s, targetSlot).Flags & HotCreatureFlags.Alive) == 0)
 +            return 0m;
 +
-+        decimal block = baseAmount;
-+
-+        // Card enchantment additive block (Nimble / Goopy — applies on card block including unpowered e.g. Entrench)
-+        if (isCardBlock && cardIdx >= 0 && cardIdx < s.TotalCardCount && s.Cards[cardIdx].EnchId != 0)
-+        {
-+            byte eId = s.Cards[cardIdx].EnchId;
-+            if (eId < rules.Enchantments.Length)
-+            {
-+                HotEnchantmentId kind = rules.Enchantments[eId].EnchantmentId;
-+                if (kind == HotEnchantmentId.Nimble)
-+                    block += s.Cards[cardIdx].EnchAmt;
-+                else if (kind == HotEnchantmentId.Goopy && s.Cards[cardIdx].EnchAmt > 1)
-+                    block += s.Cards[cardIdx].EnchAmt - 1;
-+            }
-+        }
-+
-+        // Additive pass (Dexterity, Fasten, Stretch, Relics — powered card/move block only)
-+        if ((s.ActiveHookMask & (ulong)HotHookMask.ModifyBlockAdditive) != 0)
-+        {
-+            HotHookArgs addArgs = new()
-+            {
-+                TargetSlot = targetSlot,
-+                CardIdx = cardIdx,
-+                CardDefId = cardDefId,
-+                IsCardBlock = isCardBlock && !isUnpowered,
-+                DecimalValue = 0m,
-+            };
-+            DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.ModifyBlockAdditive, ref addArgs);
-+            block += addArgs.DecimalValue;
-+        }
-+
-+        // Multiplicative pass (Frail, NoBlock, Shadowmeld, Unmovable, Vambrace, PaelsLegion)
-+        if ((s.ActiveHookMask & (ulong)HotHookMask.ModifyBlockMultiplicative) != 0)
-+        {
-+            HotHookArgs mulArgs = new()
-+            {
-+                TargetSlot = targetSlot,
-+                CardIdx = cardIdx,
-+                CardDefId = cardDefId,
-+                IsCardBlock = isCardBlock,
-+                BoolFlag = isUnpowered,
-+                DecimalValue = block,
-+                DecimalMultiplier = 1m,
-+            };
-+            DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.ModifyBlockMultiplicative, ref mulArgs);
-+            if (mulArgs.DecimalMultiplier >= decimal.MaxValue && block > 0m)
-+                block = SettlementCeilingDecimal;
-+            else
-+                block *= mulArgs.DecimalMultiplier;
-+        }
-+
-+        // MultiplayerScalingModel runs after the ordinary block listeners.
-+        if (isCardBlock && !isUnpowered && s.TeamSize>1 && (uint)(targetSlot-3)<s.EnemyCount)
-+            block *= s.TeamSize<=2 ? s.TeamSize : s.TeamSize*rules.EnemyPowerMultiplier;
-+
++        decimal block = AddBlockModifiers(ref s, ref cold, rules, scratch, targetSlot, baseAmount,
++            isCardBlock, cardIdx, cardDefId, isUnpowered);
++        block = MultiplyBlockModifiers(ref s, ref cold, rules, scratch, targetSlot, block,
++            isCardBlock, cardIdx, cardDefId, isUnpowered);
++        if (isCardBlock && !isUnpowered && s.TeamSize > 1 && (uint)(targetSlot - 3) < s.EnemyCount)
++            block *= s.TeamSize <= 2 ? s.TeamSize : s.TeamSize * rules.EnemyPowerMultiplier;
 +        return Math.Max(0m, block);
 +    }
 +
-+    internal static int GainBlockInternal(
-+        ref CombatHotState s,
-+        ref HotColdSidecar? cold,
-+        HotRules rules,
-+        HotExecScratch scratch,
-+        byte targetSlot,
-+        int baseAmount,
-+        bool isCardBlock,
-+        int cardIdx,
-+        ushort cardDefId,
-+        bool isUnpowered = false)
++    private static decimal AddBlockModifiers(ref CombatHotState s, ref HotColdSidecar? cold,
++        HotRules rules, HotExecScratch scratch, byte targetSlot, decimal block, bool isCardBlock,
++        int cardIdx, ushort cardDefId, bool isUnpowered, HotBlockView view = HotBlockView.Local,
++        bool foreignDefendCard = false)
 +    {
-+        t_lastGainBlockDecimal = 0m;
-+        if (IsOverOrEnding(in s) || !IsCreatureSlotValid(in s, targetSlot))
-+            return 0;
-+        if ((GetCreatureRef(ref s, targetSlot).Flags & HotCreatureFlags.Alive) == 0)
-+            return 0;
-+
-+        decimal decimalResult = ComputeModifiedBlockDecimal(
-+            ref s, ref cold, rules, scratch, targetSlot, baseAmount, isCardBlock, cardIdx, cardDefId, isUnpowered);
-+        t_lastGainBlockDecimal = decimalResult;
-+        if (decimalResult <= 0m)
-+            return 0;
-+
-+        // STS2 0.114.0 Hook.ModifyBlock -> AfterModifyingBlockAmount (PaelsLegion.cs:159-175, Vambrace.cs:82-96):
-+        // latch block-doubling relics ONLY after final modified block > 0 (not under NoBlockPower / PanicButton).
-+        if (isCardBlock && targetSlot == 0 && cardIdx >= 0 && cardIdx < s.TotalCardCount)
-+            HotRelics.NotifyAfterModifyingBlockAmount(ref s, rules, cardIdx, decimalResult);
-+
-+        decimal floored = Math.Floor(decimalResult);
-+        if (floored <= 0m)
-+            return 0;
-+
-+        int gained = (int)Math.Min(floored, SettlementCeilingDecimal);
-+        ref HotCreature target = ref GetCreatureRef(ref s, targetSlot);
-+        target.Block = (int)Math.Min((long)target.Block + gained, SettlementCeilingLong);
-+
-+        if (isCardBlock && targetSlot == 0 && gained > 0 && scratch.CardBlockGainsInCurrentPlay == 0)
++        if (isCardBlock && (uint)cardIdx < (uint)s.TotalCardCount)
 +        {
-+            // STS2 0.114.0 UnmovablePower.cs:35-37: count distinct CardPlays (not individual BlockGainedEntry events).
-+            s.Counters[(int)HotCounterSlot.CardBlockGainsThisTurn]++;
-+            scratch.CardBlockGainsInCurrentPlay = 1;
-+        }
-+
-+        if (gained > 0 && (s.ActiveHookMask & (ulong)HotHookMask.AfterBlockGained) != 0)
-+        {
-+            HotHookArgs afterArgs = new()
++            ref readonly var card = ref s.Cards[cardIdx];
++            if (card.EnchId > 0 && card.EnchId < rules.Enchantments.Length)
 +            {
-+                ActorSlot = targetSlot,
-+                TargetSlot = targetSlot,
-+                BlockGained = gained,
-+                IsCardBlock = isCardBlock,
-+                CardIdx = cardIdx,
-+                CardDefId = cardDefId,
-+            };
-+            DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.AfterBlockGained, ref afterArgs);
++                var kind = rules.Enchantments[card.EnchId].EnchantmentId;
++                if (kind == HotEnchantmentId.Nimble)
++                    block += card.EnchAmt;
++                else if (kind == HotEnchantmentId.Goopy && card.EnchAmt > 1)
++                    block += card.EnchAmt - 1;
++            }
 +        }
++        if ((s.ActiveHookMask & (ulong)HotHookMask.ModifyBlockAdditive) == 0)
++            return block;
++        HotHookArgs args = new()
++        {
++            TargetSlot = targetSlot, CardIdx = cardIdx, CardDefId = cardDefId,
++            IsCardBlock = isCardBlock && !isUnpowered, BlockView = view, ForeignDefendCard = foreignDefendCard,
++        };
++        DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.ModifyBlockAdditive, ref args);
++        return block + args.DecimalValue;
++    }
 +
-+        t_lastGainBlockDecimal = decimalResult;
++    private static decimal MultiplyBlockModifiers(ref CombatHotState s, ref HotColdSidecar? cold,
++        HotRules rules, HotExecScratch scratch, byte targetSlot, decimal block, bool isCardBlock,
++        int cardIdx, ushort cardDefId, bool isUnpowered, HotBlockView view = HotBlockView.Local)
++    {
++        if ((s.ActiveHookMask & (ulong)HotHookMask.ModifyBlockMultiplicative) == 0)
++            return block;
++        HotHookArgs args = new()
++        {
++            TargetSlot = targetSlot, CardIdx = cardIdx, CardDefId = cardDefId, IsCardBlock = isCardBlock,
++            BoolFlag = isUnpowered, DecimalValue = block, DecimalMultiplier = 1m, BlockView = view,
++        };
++        DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.ModifyBlockMultiplicative, ref args);
++        return args.DecimalMultiplier >= decimal.MaxValue && block > 0m
++            ? SettlementCeilingDecimal : block * args.DecimalMultiplier;
++    }
++
++    internal static int GainBlockInternal(ref CombatHotState s, ref HotColdSidecar? cold,
++        HotRules rules, HotExecScratch scratch, byte targetSlot, int baseAmount, bool isCardBlock,
++        int cardIdx, ushort cardDefId, bool isUnpowered = false)
++    {
++        decimal amount = ComputeModifiedBlockDecimal(ref s, ref cold, rules, scratch,
++            targetSlot, baseAmount, isCardBlock, cardIdx, cardDefId, isUnpowered);
++        if (isCardBlock && targetSlot == 0 && (uint)cardIdx < (uint)s.TotalCardCount)
++            HotRelics.NotifyAfterModifyingBlockAmount(ref s, rules, cardIdx, amount);
++        if (amount > 0m && isCardBlock && targetSlot == 0)
++            RecordCardBlock(ref s, scratch);
++        return ApplyModifiedBlock(ref s, ref cold, rules, scratch, targetSlot, amount, isCardBlock, cardIdx, cardDefId);
++    }
++
++    internal static void GivePlayedCardBlock(ref CombatHotState actor, ref HotColdSidecar? cold,
++        HotRules rules, HotExecScratch scratch, int recipient, int baseAmount, ushort cardUid, ushort cardDefId)
++    {
++        if (IsOverOrEnding(in actor))
++            return;
++        int cardIdx = FindCardIndexByUid(in actor, HotPileKind.Play, cardUid);
++        if (recipient < 0 || recipient == actor.PlayerSeat)
++        {
++            GainBlockInternal(ref actor, ref cold, rules, scratch, 0, baseAmount, true, cardIdx, cardDefId);
++            return;
++        }
++        var world = HotTeamState.ActionWorld(scratch);
++        if (world == null || (uint)recipient >= (uint)world.PlayerCount ||
++            !HotTeamState.SynchronizeCardActor(ref actor, ref cold, rules, scratch))
++        {
++            scratch.UnresolvedPowerOrigin = true;
++            return;
++        }
++        world = HotTeamState.ActionWorld(scratch)!;
++        if (!world.IsAlive(recipient))
++            return;
++        CombatHotState target = default;
++        var targetRules = world.Read(recipient, ref target, out var targetCold);
++        bool defend = cardDefId < rules.Cards.Length && rules.Cards[cardDefId].IsDefendTag;
++        decimal amount = AddBlockModifiers(ref actor, ref cold, rules, scratch, 0, baseAmount,
++            true, cardIdx, cardDefId, false, HotBlockView.Source);
++        amount = AddBlockModifiers(ref target, ref targetCold, targetRules, scratch, 0, amount,
++            true, -1, 0, false, HotBlockView.Recipient, defend);
++        amount = MultiplyBlockModifiers(ref actor, ref cold, rules, scratch, 0, amount,
++            true, cardIdx, cardDefId, false, HotBlockView.Source);
++        amount = Math.Max(0m, MultiplyBlockModifiers(ref target, ref targetCold, targetRules, scratch, 0, amount,
++            true, -1, 0, false, HotBlockView.Recipient));
++        HotRelics.NotifyAfterModifyingBlockAmount(ref actor, rules, cardIdx, amount);
++        if (amount > 0m)
++            RecordCardBlock(ref actor, scratch);
++        HotTeamState.ApplyToCardRecipient(ref actor, ref cold, rules, scratch, recipient, amount,
++            static (ref CombatHotState seat, ref HotColdSidecar? seatCold, HotRules seatRules,
++                HotExecScratch run, decimal gain) => ApplyModifiedBlock(ref seat, ref seatCold, seatRules, run, 0, gain, true, -1, 0));
++    }
++
++    private static void RecordCardBlock(ref CombatHotState s, HotExecScratch scratch)
++    {
++        if (scratch.CardBlockGainsInCurrentPlay != 0)
++            return;
++        s.Counters[(int)HotCounterSlot.CardBlockGainsThisTurn]++;
++        scratch.CardBlockGainsInCurrentPlay = 1;
++    }
++
++    private static int ApplyModifiedBlock(ref CombatHotState s, ref HotColdSidecar? cold, HotRules rules,
++        HotExecScratch scratch, byte targetSlot, decimal amount, bool isCardBlock, int cardIdx, ushort cardDefId)
++    {
++        t_lastGainBlockDecimal = amount;
++        if (amount <= 0m || IsOverOrEnding(in s) || !IsCreatureSlotValid(in s, targetSlot))
++            return 0;
++        ref HotCreature target = ref GetCreatureRef(ref s, targetSlot);
++        if ((target.Flags & HotCreatureFlags.Alive) == 0)
++            return 0;
++        int gained = (int)Math.Min(Math.Floor(amount), SettlementCeilingDecimal);
++        target.Block = (int)Math.Min((long)target.Block + gained, SettlementCeilingLong);
++        if ((s.ActiveHookMask & (ulong)HotHookMask.AfterBlockGained) != 0)
++        {
++            HotHookArgs after = new()
++            {
++                ActorSlot = targetSlot, TargetSlot = targetSlot, BlockGained = gained, DecimalValue = amount,
++                IsCardBlock = isCardBlock, CardIdx = cardIdx, CardDefId = cardDefId,
++            };
++            DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.AfterBlockGained, ref after);
++        }
++        t_lastGainBlockDecimal = amount;
 +        return gained;
++    }
++
++    private static void ShareBeaconBlock(ref CombatHotState s, ref HotColdSidecar? cold,
++        HotRules rules, HotExecScratch scratch, decimal amount)
++    {
++        decimal shared = amount * 0.5m;
++        int owner = s.PlayerSeat;
++        ulong bit = CoopBots.Kernel.TeamCoverState.SeatBit(owner);
++        if (shared < 1m || s.CurrentSide != HotCombatSide.Player || (scratch.SharingBeaconBlock & bit) != 0 ||
++            HotTeamState.ActionWorld(scratch) is not { } party)
++            return;
++        scratch.SharingBeaconBlock |= bit;
++        try
++        {
++            for (int recipient = 0; recipient < party.PlayerCount && !scratch.NeedsChoice && !scratch.UnresolvedPowerOrigin; recipient++)
++            {
++                if (recipient == owner)
++                    continue;
++                HotTeamState.ApplyToCardRecipient(ref s, ref cold, rules, scratch, recipient, shared,
++                    static (ref CombatHotState target, ref HotColdSidecar? targetCold, HotRules targetRules,
++                        HotExecScratch run, decimal block) => ApplyModifiedBlock(ref target, ref targetCold, targetRules, run, 0,
++                            Math.Max(0m, MultiplyBlockModifiers(ref target, ref targetCold, targetRules, run, 0, block, false, -1, 0, true)),
++                            false, -1, 0));
++            }
++        }
++        finally
++        {
++            scratch.SharingBeaconBlock &= ~bit;
++        }
 +    }
 +
 +    public static int DealDamage(
@@ -72426,10 +72520,10 @@ index 0000000..0550a9f
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs
 new file mode 100644
-index 0000000..8ca2d24
+index 0000000..2b084d5
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs
-@@ -0,0 +1,4319 @@
+@@ -0,0 +1,4321 @@
 +using System.Numerics;
 +using System.Runtime.CompilerServices;
 +using MegaCrit.Sts2.Core.Entities.Cards;
@@ -73121,9 +73215,11 @@ index 0000000..8ca2d24
 +                break;
 +
 +            case HotHookMask.AfterBlockGained:
++                if (powerId == HotPowerId.BeaconOfHopePower && ownerSlot == 0 && args.TargetSlot == ownerSlot)
++                    ShareBeaconBlock(ref s, ref cold, rules, scratch, args.DecimalValue);
 +                if (powerId == HotPowerId.JuggernautPower
 +                    && args.TargetSlot == ownerSlot
-+                    && args.BlockGained > 0
++                    && args.DecimalValue > 0m
 +                    && amount > 0)
 +                {
 +                    DamageRandomEnemy(ref s, ref cold, rules, scratch, dealerSlot: ownerSlot, baseDamage: amount, isPoweredAttack: false);
@@ -73591,12 +73687,12 @@ index 0000000..8ca2d24
 +
 +        switch (powerId)
 +        {
-+            case HotPowerId.DexterityPower:
++            case HotPowerId.DexterityPower when args.BlockView != HotBlockView.Recipient:
 +                args.DecimalValue += amount;
 +                break;
 +
-+            case HotPowerId.FastenPower:
-+                if (args.CardDefId > 0 && args.CardDefId < rules.Cards.Length && rules.Cards[args.CardDefId].IsDefendTag)
++            case HotPowerId.FastenPower when args.BlockView != HotBlockView.Source:
++                if (args.ForeignDefendCard || (args.CardDefId > 0 && args.CardDefId < rules.Cards.Length && rules.Cards[args.CardDefId].IsDefendTag))
 +                    args.DecimalValue += amount;
 +                break;
 +        }
@@ -73615,23 +73711,23 @@ index 0000000..8ca2d24
 +
 +        switch (powerId)
 +        {
-+            case HotPowerId.FrailPower:
++            case HotPowerId.FrailPower when args.BlockView != HotBlockView.Source:
 +                if (args.IsCardBlock && !args.BoolFlag)
 +                    args.DecimalMultiplier *= 0.75m;
 +                break;
 +
-+            case HotPowerId.NoBlockPower:
++            case HotPowerId.NoBlockPower when args.BlockView != HotBlockView.Source:
 +                if (args.IsCardBlock && !args.BoolFlag)
 +                    args.DecimalMultiplier = 0m;
 +                break;
 +
-+            case HotPowerId.ShadowmeldPower:
++            case HotPowerId.ShadowmeldPower when args.BlockView != HotBlockView.Source:
 +                args.DecimalMultiplier *= amount >= 96
 +                    ? decimal.MaxValue
 +                    : (decimal)Math.Pow(2.0, amount);
 +                break;
 +
-+            case HotPowerId.UnmovablePower:
++            case HotPowerId.UnmovablePower when args.BlockView != HotBlockView.Recipient:
 +                if (args.IsCardBlock && ownerSlot == 0
 +                    && (s.Counters[(int)HotCounterSlot.CardBlockGainsThisTurn] - scratch.CardBlockGainsInCurrentPlay) < amount)
 +                {
@@ -80412,11 +80508,13 @@ index 0000000..05b602d
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotHookArgs.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotHookArgs.cs
 new file mode 100644
-index 0000000..28b1f9b
+index 0000000..66cd475
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotHookArgs.cs
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,49 @@
 +namespace CoopBots.Kernel.ReferenceHot;
++
++internal enum HotBlockView : byte { Local, Source, Recipient }
 +
 +/// <summary>
 +/// Zero-allocation mutable hook payload passed across core engine, power, relic, dominion,
@@ -80437,6 +80535,8 @@ index 0000000..28b1f9b
 +    public int Amount;
 +    public bool IsPoweredAttack;
 +    public bool IsCardBlock;
++    public HotBlockView BlockView;
++    public bool ForeignDefendCard;
 +    public bool IsUnblockable;
 +    public bool FromHandDraw;
 +    public bool CausedByEthereal;
@@ -81527,10 +81627,10 @@ index 0000000..8d978da
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotExecScratch.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotExecScratch.cs
 new file mode 100644
-index 0000000..367fa21
+index 0000000..fe02339
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotExecScratch.cs
-@@ -0,0 +1,282 @@
+@@ -0,0 +1,283 @@
 +using System.Runtime.CompilerServices;
 +
 +namespace CoopBots.Kernel.ReferenceHot;
@@ -81722,6 +81822,7 @@ index 0000000..367fa21
 +    public HotTeamState.EnemyTurn? TeamEnemyTurn;
 +    internal HotTeamState? TeamActionState;
 +    internal bool SwitchedTeamProjection;
++    internal ulong SharingBeaconBlock;
 +
 +    internal void PreserveTeamChoice(in CombatHotState state, HotColdSidecar? cold, HotRules rules,
 +        PlanChoiceTiming? timing = null)
@@ -84420,10 +84521,10 @@ index 0000000..ac44339
 +
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
 new file mode 100644
-index 0000000..857f37a
+index 0000000..18db4ea
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
-@@ -0,0 +1,804 @@
+@@ -0,0 +1,816 @@
 +using System;
 +using System.Linq;
 +using MegaCrit.Sts2.Core.Combat;
@@ -84786,7 +84887,19 @@ index 0000000..857f37a
 +        }
 +    }
 +
-+    private static HotTeamState? ActionWorld(HotExecScratch scratch)
++    internal static bool SynchronizeCardActor(ref CombatHotState actor, ref HotColdSidecar? cold,
++        HotRules rules, HotExecScratch scratch)
++    {
++        int seat = actor.PlayerSeat;
++        var world = ActionWorld(scratch);
++        if (world == null || !world.TryCommitProjection(seat, rules, ref actor, cold, scratch, out var updated))
++            return false;
++        SetActionWorld(scratch, updated);
++        updated.Read(seat, ref actor, out cold);
++        return true;
++    }
++
++    internal static HotTeamState? ActionWorld(HotExecScratch scratch)
 +        => scratch.TeamEnemyTurn?.CurrentState ?? scratch.TeamActionState;
 +
 +    private static void SetActionWorld(HotExecScratch scratch, HotTeamState world)
@@ -86873,3 +86986,87 @@ index d5e4392..94d396f 100644
          PanachePredictionState ordinarySentinelState = simulator.StateStore.Get(
              ordinarySentinel,
              () => new PanachePredictionState(ordinarySentinel));
+diff --git a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardEffectRecipe.cs b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardEffectRecipe.cs
+index 9ae7e4b..655fed5 100644
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardEffectRecipe.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardEffectRecipe.cs
+@@ -2,6 +2,7 @@ using CoopBots.Kernel.Vendor.Engine.Common;
+ using CoopBots.Kernel.Vendor.Engine.InCombat.Simulation;
+ using MegaCrit.Sts2.Core.Entities.Cards;
+ using MegaCrit.Sts2.Core.Models;
++using MegaCrit.Sts2.Core.ValueProps;
+ 
+ namespace CoopBots.Kernel.Vendor.Engine.InCombat.Mirrors.Cards.OnPlay;
+ 
+@@ -11,6 +12,11 @@ internal enum CardEffectKind
+     Block,
+     OwnerDrawOne,
+     OwnerDrawCards,
++    RecipientDrawCards,
++    RecipientEnergy,
++    RecipientBlock,
++    OwnerHpLoss,
++    RecipientBlockFromSource,
+ }
+ 
+ /// <summary>
+@@ -33,7 +39,7 @@ internal sealed class CardEffectRecipe(IReadOnlyList<CardEffectKind> effects)
+         {
+             CardEffectKind effect = Effects[index];
+             using var dispatch = context.Simulator.BeginExecutionDispatch();
+-            if (effect is CardEffectKind.OwnerDrawOne or CardEffectKind.OwnerDrawCards)
++            if (effect is CardEffectKind.OwnerDrawOne or CardEffectKind.OwnerDrawCards or CardEffectKind.RecipientDrawCards)
+                 context.Simulator.AcknowledgeExecutionDispatch();
+             switch (effect)
+             {
+@@ -49,6 +55,24 @@ internal sealed class CardEffectRecipe(IReadOnlyList<CardEffectKind> effects)
+                 case CardEffectKind.OwnerDrawCards:
+                     GeneralCardMirrors.GeneralOwnerDrawOnPlay(card, context);
+                     break;
++                case CardEffectKind.RecipientDrawCards:
++                    context.Simulator.Draw(context.TargetPlayer, card.DynamicVars.Cards.BaseValue);
++                    break;
++                case CardEffectKind.RecipientEnergy:
++                    context.Simulator.GainEnergy(context.TargetPlayer, card.DynamicVars.Energy.IntValue);
++                    break;
++                case CardEffectKind.RecipientBlock:
++                    context.GainBlock(context.Target);
++                    break;
++                case CardEffectKind.OwnerHpLoss:
++                    var owner = card.Owner.Creature;
++                    context.Simulator.Damage([owner], card.DynamicVars.HpLoss.BaseValue,
++                        ValueProp.Unblockable | ValueProp.Unpowered | ValueProp.Move, owner, context.Card, context.CardPlay);
++                    break;
++                case CardEffectKind.RecipientBlockFromSource:
++                    context.GainBlock(context.Target, context.State.GetCreature(card.Owner.Creature).Block,
++                        card.DynamicVars.CalculatedBlock.Props);
++                    break;
+                 default:
+                     throw new ArgumentOutOfRangeException(nameof(effect), effect, null);
+             }
+diff --git a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardDrawCardMirrors.cs b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardDrawCardMirrors.cs
+index 0025edc..405c422 100644
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardDrawCardMirrors.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardDrawCardMirrors.cs
+@@ -68,17 +68,11 @@ internal static class CardDrawCardMirrors
+         context.Simulator.DiscardAndDraw(cards, cards.Length);
+     }
+ 
++    private static readonly CardEffectRecipe ConstellationEffects = new(
++        [CardEffectKind.RecipientDrawCards, CardEffectKind.RecipientEnergy, CardEffectKind.RecipientBlock]);
++
+     public static void ConstellationOnPlay(Constellation card, CardOnPlayMirrorContext context)
+-    {
+-        var player = context.TargetPlayer;
+-        context.Simulator.Draw(player, card.DynamicVars.Cards.BaseValue);
+-        if (context.Simulator.HasPendingChoice)
+-            return;
+-        context.Simulator.GainEnergy(player, card.DynamicVars.Energy.IntValue);
+-        if (context.Simulator.HasPendingChoice)
+-            return;
+-        context.GainBlock(player.Creature);
+-    }
++        => ConstellationEffects.Execute(card, context);
+ 
+     public static void EscapePlanOnPlay(EscapePlan card, CardOnPlayMirrorContext context)
+     {
