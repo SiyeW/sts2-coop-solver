@@ -169,8 +169,8 @@ internal sealed partial class Advisor
 
     private HudPlan? VerifiedPreviewPlan()
     {
-        var output=SearchPresentation;
-        if(root==null || board==null || output?.Generation!=generation || output.Preview is not {VerifiedPrefix:true} preview)
+        var preview=pausedRoute?.Result??SearchPresentation?.Preview;
+        if(root==null || board==null || preview is not {VerifiedPrefix:true})
         {
             lastPreviewLine=null;
             lastPreviewPlan=null;
@@ -180,6 +180,7 @@ internal sealed partial class Advisor
         {
             lastPreviewLine=preview;
             lastPreviewPlan=MakeHud(preview,FormatSteps(board,preview.Steps,rootRound,root,targetNames),"");
+            ReuseConfirmedRound(lastPreviewPlan,preview);
         }
         return lastPreviewPlan;
     }
