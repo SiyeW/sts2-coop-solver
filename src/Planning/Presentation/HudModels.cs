@@ -94,6 +94,8 @@ internal sealed record HudPlan(int Start,int End,HudSeat[] Party,string Steps,st
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public GoalResult? BattleGoal {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool VerifiedPrefix {get;init;}
     [System.Text.Json.Serialization.JsonIgnore]
     internal string Outcome
     {
