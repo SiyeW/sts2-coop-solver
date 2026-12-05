@@ -5147,6 +5147,19 @@ index 9ca4134..c11d5f5 100644
          if (!context.Props.IsPoweredCardOrMonsterMoveBlock()) return 1m;
          int playerCount = context.State.CombatState.Players.Count;
          if (playerCount <= 2) return playerCount;
+diff --git a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Card/AfterCardExhaustedMirrors.cs b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Card/AfterCardExhaustedMirrors.cs
+index 1ed7be7..871c47c 100644
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Card/AfterCardExhaustedMirrors.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Card/AfterCardExhaustedMirrors.cs
+@@ -58,7 +58,7 @@ internal static class AfterCardExhaustedMirrors
+             if (!state.WasUsedThisCombat)
+             {
+                 context.Simulator.AddGeneratedCardToCombat(
+-                    context.Card.CreateClone(),
++                    context.Card.CreateClone(context.State),
+                     PileType.Hand,
+                     relic.Owner,
+                     resultKind: CardGenerationResultKind.Contextual);
 diff --git a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Card/AfterCardGeneratedForCombatMirrors.cs b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Card/AfterCardGeneratedForCombatMirrors.cs
 index c449110..1581b61 100644
 --- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Card/AfterCardGeneratedForCombatMirrors.cs
@@ -5161,9 +5174,18 @@ index c449110..1581b61 100644
              power.Owner.Player is not { } player)
          {
 diff --git a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Card/AfterCardPlayedMirrors.cs b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Card/AfterCardPlayedMirrors.cs
-index f8ebc4a..efa89fd 100644
+index f8ebc4a..db92450 100644
 --- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Card/AfterCardPlayedMirrors.cs
 +++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Card/AfterCardPlayedMirrors.cs
+@@ -333,7 +333,7 @@ internal static class AfterCardPlayedMirrors
+             return;
+         }
+ 
+-        var clone = context.Card.CreateClone();
++        var clone = context.Card.CreateClone(context.State);
+         clone.MutablePreview.LocalKeywords.Add(CardKeyword.Ethereal);
+         context.Simulator.AddGeneratedCardToCombat(
+             clone,
 @@ -580,13 +580,16 @@ internal static class AfterCardPlayedMirrors
          }
      }
@@ -5198,17 +5220,20 @@ index f8ebc4a..efa89fd 100644
          var index = state.CardAndClones.FindIndex(pair => pair.Card == context.Card);
          if (index < 0)
          {
-@@ -648,7 +651,8 @@ internal static class AfterCardPlayedMirrors
+@@ -648,7 +651,11 @@ internal static class AfterCardPlayedMirrors
          var clone = state.CardAndClones[index].Clone;
          state.CardAndClones.RemoveAt(index);
  
 -        state.Amount--;
++        // Stable consumes the charge before attempting to play the clone.
++#if !COOPSOLVER_GAME_STABLE
 +        if (HookMirrors.ShouldPlay(context.Simulator, clone, out _, AutoPlayType.Default))
++#endif
 +            ((SimulatedCombatState)context.CombatState).SetPowerAmount(power, power.Amount - 1);
          context.Simulator.AutoPlay(
              clone,
              nestedChoiceSourceId: power.Id.Entry);
-@@ -998,9 +1002,11 @@ internal sealed class CurlUpPredictionState : IPredictionStateForkable, IPredict
+@@ -998,9 +1005,11 @@ internal sealed class CurlUpPredictionState : IPredictionStateForkable, IPredict
          return MemberwiseClone();
      }
  
@@ -5222,10 +5247,19 @@ index f8ebc4a..efa89fd 100644
      }
  }
 diff --git a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Card/BeforeCardPlayedMirrors.cs b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Card/BeforeCardPlayedMirrors.cs
-index 5b6c767..49bf464 100644
+index 5b6c767..c098882 100644
 --- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Card/BeforeCardPlayedMirrors.cs
 +++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Card/BeforeCardPlayedMirrors.cs
-@@ -183,9 +183,9 @@ internal static class BeforeCardPlayedMirrors
+@@ -162,7 +162,7 @@ internal static class BeforeCardPlayedMirrors
+         for (var i = 0; i < power.Amount; i++)
+         {
+             context.Simulator.AddGeneratedCardToCombat(
+-                context.Card.CreateClone(),
++                context.Card.CreateClone(context.State),
+                 PileType.Hand,
+                 power.Owner.Player,
+                 resultKind: CardGenerationResultKind.Contextual);
+@@ -183,10 +183,10 @@ internal static class BeforeCardPlayedMirrors
              return;
          }
  
@@ -5233,10 +5267,12 @@ index 5b6c767..49bf464 100644
 -        if (state.Amount > 0)
 +        if (power.Amount > 0)
          {
+-            state.CardAndClones.Add((context.Card, context.Card.CreateCloneForPlayer(owner)));
 +            var state = context.StateStore.Get(power, static _ => new ImitationLearningPredictionState());
-             state.CardAndClones.Add((context.Card, context.Card.CreateCloneForPlayer(owner)));
++            state.CardAndClones.Add((context.Card, context.Card.CreateCloneForPlayer(owner, context.State)));
          }
      }
+ 
 @@ -383,9 +383,11 @@ internal sealed class CardPlayPairPredictionState : IPredictionStateForkable, IP
          return new CardPlayPairPredictionState();
      }
@@ -5382,6 +5418,58 @@ index 8c72a38..40f61d7 100644
      private static void HandleDampen(DampenPower power, AfterDeathMirrorContext context)
      {
          if (!context.WasRemovalPrevented)
+diff --git a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictedCardExtensions.cs b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictedCardExtensions.cs
+index 3534f3e..5aec35a 100644
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictedCardExtensions.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictedCardExtensions.cs
+@@ -32,8 +32,11 @@ internal static class CombatPredictedCardExtensions
+     }
+ 
+     // Mirrors CardModel.CreateClone, but returns a PredictedCard instead of a CardModel.
+-    public static PredictedCard CreateClone(this PredictedCard card)
++    public static PredictedCard CreateClone(this PredictedCard card, CombatPredictionState state)
+     {
++#if !COOPSOLVER_GAME_STABLE
++        card = ResolveDupeSource(card, state);
++#endif
+         var clonedCard = PredictionUtils.CloneCardStateForSimulation(card.Preview);
+         // CloneCardStateForSimulation restores these fields for prediction COW. Gameplay
+         // CardModel.CreateClone instead keeps the reset values from CardModel.AfterCloned.
+@@ -47,25 +50,27 @@ internal static class CombatPredictedCardExtensions
+     /// <summary>
+     /// Mirrors <see cref="CardModel.CreateCloneForPlayer"/>.
+     /// </summary>
+-    public static PredictedCard CreateCloneForPlayer(this PredictedCard card, Player player)
++    public static PredictedCard CreateCloneForPlayer(this PredictedCard card, Player player, CombatPredictionState state)
+     {
+-        var clone = card.CreateClone();
++        var clone = card.CreateClone(state);
+         clone.MutablePreview._owner = player;
+         return clone;
+     }
+ 
+     /// <summary>Mirrors CardModel.CreateDupe for branch-local autoplay.</summary>
+-    public static PredictedCard CreateDupeForPlayer(this PredictedCard card, Player player)
++    public static PredictedCard CreateDupeForPlayer(this PredictedCard card, Player player, CombatPredictionState state)
+     {
+-        PredictedCard source = card;
+-        if (card.Preview.IsDupe && card.Preview.DupeOf is { } original)
+-            source = PredictedCard.FromGenerated(PredictionUtils.CloneCardStateForSimulation(original));
+-        PredictedCard dupe = source.CreateCloneForPlayer(player);
++        PredictedCard dupe = ResolveDupeSource(card, state).CreateCloneForPlayer(player, state);
+         dupe.MutablePreview.IsDupe = true;
+         dupe.MutablePreview.RemoveKeyword(CardKeyword.Exhaust);
+         return dupe;
+     }
+ 
++    private static PredictedCard ResolveDupeSource(PredictedCard card, CombatPredictionState state)
++        => card.Preview.DupeOf is { } original
++            ? state.FindCard(original) ?? PredictedCard.FromGenerated(original)
++            : card;
++
+     // Mirrors CardModel.AfflictInternal without firing live-model side effects. Preview cards still
+     // keep the real owner, so AfflictInternal's Amount setter and AfflictionChanged event would
+     // recalculate values through the real PlayerCombatState and notify real card listeners.
 diff --git a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionHistory.CardContinuation.cs b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionHistory.CardContinuation.cs
 index 92f822f..9067122 100644
 --- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionHistory.CardContinuation.cs
@@ -6162,7 +6250,7 @@ index 1826826..9b553e8 100644
 +        => CombatHistory(simulator, player).CardsDrawn;
  }
 diff --git a/src/CoopBots.Kernel/Vendor/Prediction/CardEffectSpecRegistry.cs b/src/CoopBots.Kernel/Vendor/Prediction/CardEffectSpecRegistry.cs
-index 90708c0..5d34b63 100644
+index 90708c0..1834af6 100644
 --- a/src/CoopBots.Kernel/Vendor/Prediction/CardEffectSpecRegistry.cs
 +++ b/src/CoopBots.Kernel/Vendor/Prediction/CardEffectSpecRegistry.cs
 @@ -75,10 +75,11 @@ internal static class CardEffectSpecRegistry
@@ -6224,6 +6312,15 @@ index 90708c0..5d34b63 100644
              case AllForOne:
              {
                  SimPlayerCombatState ownerState = simulator.State.GetPlayerCombatState(card.Owner);
+@@ -285,7 +294,7 @@ internal static class CardEffectSpecRegistry
+                     if (!simulator.State.GetCreature(recipient.Creature).IsAlive)
+                         continue;
+                     simulator.AddGeneratedCardToCombat(
+-                        playedCard.CreateCloneForPlayer(recipient), PileType.Discard,
++                        playedCard.CreateCloneForPlayer(recipient, simulator.State), PileType.Discard,
+                         card.Owner, CardPilePosition.Bottom, CardGenerationResultKind.Fixed);
+                     if (simulator.HasPendingChoice)
+                         return true;
 @@ -305,8 +314,10 @@ internal static class CardEffectSpecRegistry
              case GlimpseBeyond:
                  foreach (MegaCrit.Sts2.Core.Entities.Players.Player recipient in combat.Players)
@@ -6251,6 +6348,24 @@ index 90708c0..5d34b63 100644
              case BigBang:
                  simulator.GainEnergy(card.Owner, card.DynamicVars.Energy.IntValue);
                  if (!simulator.GainStars(card.Owner, card.DynamicVars.Stars.IntValue))
+@@ -529,7 +532,7 @@ internal static class CardEffectSpecRegistry
+         {
+             case AdaptiveStrike:
+             {
+-                PredictedCard copy = playedCard.CreateClone();
++                PredictedCard copy = playedCard.CreateClone(simulator.State);
+                 copy.MutablePreview.EnergyCost.SetThisCombat(0);
+                 simulator.AddGeneratedCardToCombat(
+                     copy,
+@@ -610,7 +613,7 @@ internal static class CardEffectSpecRegistry
+             }
+             case Undeath:
+                 simulator.AddGeneratedCardToCombat(
+-                    playedCard.CreateClone(),
++                    playedCard.CreateClone(simulator.State),
+                     PileType.Discard,
+                     card.Owner,
+                     resultKind: CardGenerationResultKind.Fixed);
 diff --git a/src/CoopBots.Kernel/Vendor/Prediction/CardOnPlaySupport.Batch042.cs b/src/CoopBots.Kernel/Vendor/Prediction/CardOnPlaySupport.Batch042.cs
 index 389eb49..52d04a7 100644
 --- a/src/CoopBots.Kernel/Vendor/Prediction/CardOnPlaySupport.Batch042.cs
@@ -6276,7 +6391,7 @@ index 389eb49..52d04a7 100644
      }
  
 diff --git a/src/CoopBots.Kernel/Vendor/Prediction/CorePowerSupport.cs b/src/CoopBots.Kernel/Vendor/Prediction/CorePowerSupport.cs
-index 68d31f5..513ff66 100644
+index 68d31f5..e7f4f20 100644
 --- a/src/CoopBots.Kernel/Vendor/Prediction/CorePowerSupport.cs
 +++ b/src/CoopBots.Kernel/Vendor/Prediction/CorePowerSupport.cs
 @@ -256,6 +256,8 @@ internal static class CorePowerSupport
@@ -6288,6 +6403,15 @@ index 68d31f5..513ff66 100644
                  break;
              case Defragment:
                  combat.Apply<FocusPower>(owner, card.DynamicVars["FocusPower"].IntValue, owner);
+@@ -283,7 +285,7 @@ internal static class CorePowerSupport
+                 break;
+             case Anger:
+                 simulator.AddGeneratedCardToCombat(
+-                    playedCard.CreateClone(),
++                    playedCard.CreateClone(simulator.State),
+                     PileType.Discard,
+                     card.Owner,
+                     CardPilePosition.Bottom,
 diff --git a/src/CoopBots.Kernel/Vendor/Prediction/EndTurnPowerSupport.cs b/src/CoopBots.Kernel/Vendor/Prediction/EndTurnPowerSupport.cs
 index 0c47c0a..e458f86 100644
 --- a/src/CoopBots.Kernel/Vendor/Prediction/EndTurnPowerSupport.cs
@@ -85629,6 +85753,45 @@ index c25ffd1..2f62a8d 100644
              if (power is SurroundedPower surrounded)
                  text.Append("Facing=").Append(simulator == null ? surrounded.Facing
                      : PowerPredictionStateSupport.SurroundedFacing(simulator, surrounded)).Append(',');
+diff --git a/src/CoopBots.Kernel/Vendor/Search/CardChoiceResolution.cs b/src/CoopBots.Kernel/Vendor/Search/CardChoiceResolution.cs
+index cc35b26..ae55b66 100644
+--- a/src/CoopBots.Kernel/Vendor/Search/CardChoiceResolution.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/CardChoiceResolution.cs
+@@ -76,7 +76,7 @@ internal static partial class CardChoiceSupport
+                 ModifySelectedCard(playedCard.Preview, selected);
+                 break;
+             case PlanChoiceEffect.Nightmare:
+-                ApplyNightmare(combat, playedCard.Preview, selected);
++                ApplyNightmare(simulator.State, combat, playedCard.Preview, selected);
+                 break;
+             case PlanChoiceEffect.ApplySly:
+                 foreach (PredictedCard card in selected)
+@@ -248,7 +248,7 @@ internal static partial class CardChoiceSupport
+         };
+         List<PredictedCard> copies = new(count);
+         for (int index = 0; index < count; index++)
+-            copies.Add(selected[0].CreateClone());
++            copies.Add(selected[0].CreateClone(simulator.State));
+         simulator.AddGeneratedCardsToCombat(
+             copies,
+             PileType.Hand,
+@@ -294,6 +294,7 @@ internal static partial class CardChoiceSupport
+     }
+ 
+     private static void ApplyNightmare(
++        CombatPredictionState state,
+         SimulatedCombatState combat,
+         CardModel source,
+         IReadOnlyList<PredictedCard> selected)
+@@ -304,7 +305,7 @@ internal static partial class CardChoiceSupport
+             source.Owner.Creature,
+             3,
+             source.Owner.Creature);
+-        combat.SetNightmareSelection(power, selected[0]);
++        combat.SetNightmareSelection(power, selected[0], state);
+     }
+ 
+     private static bool ApplyPostChoiceEffects(
 diff --git a/src/CoopBots.Kernel/Vendor/Search/CardChoiceSupport.cs b/src/CoopBots.Kernel/Vendor/Search/CardChoiceSupport.cs
 index cf5995c..1788552 100644
 --- a/src/CoopBots.Kernel/Vendor/Search/CardChoiceSupport.cs
@@ -85989,6 +86152,19 @@ index 8a78dc4..5e48db5 100644
          if (_rootMaterialized)
              return _lastAttackPreviousTurn?.GetValueOrDefault(player);
          if (_lastAttackPreviousTurn?.TryGetValue(player, out PredictedCard? predicted) == true)
+diff --git a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.AutoPlayContinuation.cs b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.AutoPlayContinuation.cs
+index da879f3..de22034 100644
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.AutoPlayContinuation.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.AutoPlayContinuation.cs
+@@ -81,7 +81,7 @@ internal sealed partial class SimulatedCombatState
+     {
+         for (int index = nextIndex; index < relics.Count; index++)
+         {
+-            PredictedCard copy = previousAttack.CreateDupeForPlayer(player);
++            PredictedCard copy = previousAttack.CreateDupeForPlayer(player, simulator.State);
+             if (AutoPlayWithChoice(simulator, copy, relics[index].Id.Entry,
+                 $"{copy.Preview.Id.Entry}+{copy.Preview.CurrentUpgradeLevel}#0", ActiveExecutionChoices, deaths)) continue;
+             simulator.AppendExecutionContinuation(new HistoryCourseFrame(player, deaths, previousAttack, relics, index + 1));
 diff --git a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.CardEventHistory.cs b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.CardEventHistory.cs
 index 49fee0a..bdb1c1d 100644
 --- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.CardEventHistory.cs
@@ -86026,7 +86202,7 @@ index 49fee0a..bdb1c1d 100644
          if (_cardsExhaustedThisTurn?.TryGetValue(actor, out int value) == true)
              return value;
 diff --git a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.CardLifecycle.cs b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.CardLifecycle.cs
-index 1d63180..8846d2c 100644
+index 1d63180..64b03f3 100644
 --- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.CardLifecycle.cs
 +++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.CardLifecycle.cs
 @@ -18,7 +18,6 @@ internal sealed partial class SimulatedCombatState
@@ -86037,7 +86213,7 @@ index 1d63180..8846d2c 100644
      private HashSet<PredictedCard>? _returnToHandNextTurn;
      private ForkableDictionary<Creature, int>? _cardsPlayedThisTurn;
      private ForkableDictionary<Creature, int>? _manualCardsPlayedThisTurn;
-@@ -54,6 +53,7 @@ internal sealed partial class SimulatedCombatState
+@@ -54,15 +53,16 @@ internal sealed partial class SimulatedCombatState
              ((MegaCrit.Sts2.Core.Localization.DynamicVars.StringVar)power.DynamicVars["Applier"]).StringValue = _playerNames[guardedApplier];
          if (power is OrbitPower orbit)
              InitializeOrbit(orbit, 0);
@@ -86045,6 +86221,17 @@ index 1d63180..8846d2c 100644
          (_addedPowerInstances ??= []).Add(power);
          UpdatePowerListenerOrder(power, 0, amount);
          InvalidateHookListeners();
+         return power;
+     }
+ 
+-    public void SetNightmareSelection(NightmarePower power, PredictedCard selected)
++    public void SetNightmareSelection(NightmarePower power, PredictedCard selected, CombatPredictionState state)
+     {
+-        PredictedCard snapshot = selected.CreateClone();
++        PredictedCard snapshot = selected.CreateClone(state);
+         snapshot.ClearAffliction();
+         (_nightmareSelections ??= [])[power] = snapshot;
+     }
 @@ -100,20 +100,16 @@ internal sealed partial class SimulatedCombatState
              osty = existingOsty!;
          }
@@ -86090,6 +86277,15 @@ index 1d63180..8846d2c 100644
      }
  
      public bool IsOstyHittable(CombatPredictionSimulator simulator, Player player)
+@@ -439,7 +433,7 @@ internal sealed partial class SimulatedCombatState
+             PredictedCard selected = GetNightmareSelection(nightmare);
+             for (int index = 0; index < power.Amount; index++)
+             {
+-                PredictedCard copy = selected.CreateClone();
++                PredictedCard copy = selected.CreateClone(simulator.State);
+                 copy.ClearAffliction();
+                 generated.Add(copy);
+             }
 @@ -552,7 +546,9 @@ internal sealed partial class SimulatedCombatState
          return value;
      }

@@ -4003,7 +4003,7 @@ index 0000000..e622e3d
 +                if (sadnessCards.Count > 0)
 +                {
 +                    var sad = sadnessCards.StableShuffle(c.Rng.CombatCardSelection).First();
-+                    CardChoiceSupport.TransformCardToGeneratedReplacement(sim, sad, c.Card.CreateClone().MutablePreview);
++                    CardChoiceSupport.TransformCardToGeneratedReplacement(sim, sad, c.Card.CreateClone(sim.State).MutablePreview);
 +                }
 +                break;
 +            case Uproot:
@@ -5005,7 +5005,7 @@ index efa89fd..4426685 100644
 +        state.CardToClone = null;
 +        for (int index = 0; index < power.Amount; index++)
 +        {
-+            context.Simulator.AddGeneratedCardToCombat(context.Card.CreateClone(), PileType.Hand,
++            context.Simulator.AddGeneratedCardToCombat(context.Card.CreateClone(context.State), PileType.Hand,
 +                power.Owner.Player, resultKind: CardGenerationResultKind.Contextual);
 +            if (context.Simulator.HasPendingChoice)
 +                return;
@@ -5078,7 +5078,7 @@ index 49bf464..32f3b57 100644
 -        for (var i = 0; i < power.Amount; i++)
 -        {
 -            context.Simulator.AddGeneratedCardToCombat(
--                context.Card.CreateClone(),
+-                context.Card.CreateClone(context.State),
 -                PileType.Hand,
 -                power.Owner.Player,
 -                resultKind: CardGenerationResultKind.Contextual);
