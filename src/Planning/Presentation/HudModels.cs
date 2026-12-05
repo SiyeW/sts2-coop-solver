@@ -132,10 +132,11 @@ internal sealed record HudFrame(long Visits,long? Pv,int Round,string State,stri
             or {Graph:null,Error:null,OriginalOrderVerified:false};
 
     internal HudFrame CarryPendingRounds(HudPlan plan,HudGraph graph,HudExecuted? progress,string? board,
-        int[] requested,IEnumerable<HudGraph> certificates)
+        int[] requested,IEnumerable<HudGraph> certificates,ulong[]? readyEnds)
     {
         if(requested.Length==0 || !requested.Any(NeedsRouteGraph))return this;
-        var carried=CarryRoute(plan,graph,progress,board,requested,certificates);
+        var carried=CarryRoute(plan,graph,progress,board,requested,certificates) with
+            {ReadyRound=graph.Round,ReadyEnds=readyEnds};
         if(carried.Graphs?.Any(report=>report.Graph!=null && NeedsRouteGraph(report.Round))!=true)return this;
         return requested.All(NeedsRouteGraph)?carried:this with {CarriedRoutes=carried};
     }
