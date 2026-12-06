@@ -890,10 +890,10 @@ internal sealed partial class Advisor
                     }
                 }
                 if(pending.Count>0 && lines[i].Contains('〔'))
-                    lines[i]=System.Text.RegularExpressions.Regex.Replace(lines[i],@"〔(P\d+ )(选 |丢弃 |跳过选择)([^〕]*)〕",m=>{
+                    lines[i]=System.Text.RegularExpressions.Regex.Replace(lines[i],@"〔(P\d+ )[^〕]*〕",m=>{
                         if(pending.Count==0)return m.Value;
                         var c=pending.Dequeue();
-                        return "〔"+m.Groups[1].Value+HudPick.Selection(ChoiceCards(c),HudPick.IsDiscard(c),legacy:true)+"〕";
+                        return "〔"+m.Groups[1].Value+HudPick.Selection(ChoiceCards(c),HudPick.Describe(c),legacy:true)+"〕";
                     });
                 if(!action)continue;
                 if(steps!=null && step<steps.Length && steps[step] is {Slot:<0,Id:not "end"} play &&

@@ -215,8 +215,7 @@ internal sealed partial class Advisor
             .Where(item=>item.Target is {Monster:not null,CombatId:not null})
             .ToDictionary(item=>item.step,item=>item.Target!.CombatId!.Value);
         HudPick[]? Picks(System.Collections.Generic.IEnumerable<CoopBots.Kernel.KernelChoice>? list)=>
-            list?.Select(choice=>new HudPick(actors.GetValueOrDefault(choice.Owner,-1)+1,
-                ChoiceCards(choice),HudPick.IsDiscard(choice))).ToArray();
+            list?.Select(choice=>HudPick.From(actors.GetValueOrDefault(choice.Owner,-1)+1,choice)).ToArray();
         var formations=line.Formations;
         var positions=(owner??this).observedEnemyPositions;
         int formationIndex=0;
@@ -590,7 +589,7 @@ internal sealed partial class Advisor
                 if(root!=null && ReferenceEquals(board,room))
                     openingHistory.Record(meter,opening.Visits,opening,openingEnd?.RemainingEnemyHp);
                 if(sharedOpening?root!=null && ReferenceEquals(board,room):IsCurrentLivePosition(liveSide,room))
-                    liveHistory.Record(liveSide.meter,liveSide.meter.Fresh.Total,
+                    liveHistory.Record(liveSide.meter,liveSide.meter.NewActions,
                         realtime,liveEnd?.RemainingEnemyHp,continuous:true);
                 HudFrame ForViewer(ulong viewer,bool live,PotionSelection first,PotionSelection second,bool local,int[]? requestedRounds,bool history)
                 {

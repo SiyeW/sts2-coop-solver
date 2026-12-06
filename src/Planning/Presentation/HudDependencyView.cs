@@ -63,7 +63,7 @@ internal sealed class HudDependencyView
         }
     }
     internal Control Panel=>container;
-    internal float ContentHeight=>grid.GetCombinedMinimumSize().Y+
+    internal float ContentHeight=>grid.CustomMinimumSize.Y+
         (footer.Visible?footer.GetCombinedMinimumSize().Y+container.GetThemeConstant("separation"):0);
     internal float IdealWidth
     {

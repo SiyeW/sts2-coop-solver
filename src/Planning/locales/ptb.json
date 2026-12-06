@@ -272,5 +272,13 @@
   "target.left": "E{0}",
   "target.right": "D{0}",
   "target.row": " · {0}",
-  "target.named": "{0} ({1})"
+  "target.named": "{0} ({1})",
+  "choice.to_hand": "Colocar na mão ",
+  "choice.draw_top": "Colocar no topo da pilha de compra ",
+  "choice.upgrade": "Aprimorar ",
+  "choice.transform": "Transformar ",
+  "choice.copy": "Copiar ",
+  "choice.play": "Escolher para jogar ",
+  "choice.free": "Tornar grátis ",
+  "choice.add_keyword": "Adicionar {0} a "
 }

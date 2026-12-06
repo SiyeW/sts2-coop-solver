@@ -80,7 +80,15 @@ internal sealed class HudRouteView
         Math.Clamp(current,plan.Start,Math.Max(plan.Start,plan.End));
     internal void FollowCurrentRound()=>manual=false;
     internal int Count=>rows.GetChildCount();
-    internal float ContentHeight=>rows.GetCombinedMinimumSize().Y;
+    internal float ContentHeight
+    {
+        get
+        {
+            var visible=rows.GetChildren().OfType<Control>().Where(row=>row.Visible).ToArray();
+            return visible.Sum(row=>Math.Max(row.CustomMinimumSize.Y,row.GetMinimumSize().Y))+
+                Math.Max(0,visible.Length-1)*rows.GetThemeConstant("separation");
+        }
+    }
 
     internal HudRouteView()
     {

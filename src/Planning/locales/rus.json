@@ -272,5 +272,13 @@
   "target.left": "Л{0}",
   "target.right": "П{0}",
   "target.row": " · {0}",
-  "target.named": "{0} ({1})"
+  "target.named": "{0} ({1})",
+  "choice.to_hand": "Взять в руку ",
+  "choice.draw_top": "Положить наверх колоды добора ",
+  "choice.upgrade": "Улучшить ",
+  "choice.transform": "Преобразовать ",
+  "choice.copy": "Скопировать ",
+  "choice.play": "Выбрать для розыгрыша ",
+  "choice.free": "Сделать бесплатной ",
+  "choice.add_keyword": "Добавить «{0}» к "
 }

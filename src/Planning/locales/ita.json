@@ -272,5 +272,13 @@
   "target.left": "S{0}",
   "target.right": "D{0}",
   "target.row": " · {0}",
-  "target.named": "{0} ({1})"
+  "target.named": "{0} ({1})",
+  "choice.to_hand": "Aggiungi alla mano ",
+  "choice.draw_top": "Metti in cima al mazzo di pesca ",
+  "choice.upgrade": "Potenzia ",
+  "choice.transform": "Trasforma ",
+  "choice.copy": "Copia ",
+  "choice.play": "Scegli da giocare ",
+  "choice.free": "Rendi gratuita ",
+  "choice.add_keyword": "Aggiungi {0} a "
 }

@@ -259,7 +259,7 @@ internal sealed class SearchTreeMemory
         if(done)
         {
             if(work.Opening is {} first)opening=new(first,first.Actions+(work.Exchange?.ConnectedWork??0));
-            if(work.Live is {} second)live=new(second,second.Fresh.Total);
+            if(work.Live is {} second)live=new(second,second.NewActions);
         }
         lock(planners)
         {

@@ -272,5 +272,13 @@
   "target.left": "L{0}",
   "target.right": "R{0}",
   "target.row": " · {0}",
-  "target.named": "{0} ({1})"
+  "target.named": "{0} ({1})",
+  "choice.to_hand": "Auf die Hand nehmen ",
+  "choice.draw_top": "Oben auf den Nachziehstapel legen ",
+  "choice.upgrade": "Verbessern ",
+  "choice.transform": "Transformieren ",
+  "choice.copy": "Kopieren ",
+  "choice.play": "Zum Ausspielen wählen ",
+  "choice.free": "Kostenlos machen ",
+  "choice.add_keyword": "{0} hinzufügen zu "
 }

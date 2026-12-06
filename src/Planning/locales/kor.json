@@ -272,5 +272,13 @@
   "target.left": "왼{0}",
   "target.right": "오{0}",
   "target.row": " · {0}",
-  "target.named": "{0} ({1})"
+  "target.named": "{0} ({1})",
+  "choice.to_hand": "손으로 가져오기 ",
+  "choice.draw_top": "뽑을 카드 더미 맨 위에 놓기 ",
+  "choice.upgrade": "강화 ",
+  "choice.transform": "변화 ",
+  "choice.copy": "복제 ",
+  "choice.play": "사용할 카드 ",
+  "choice.free": "비용을 0으로 변경 ",
+  "choice.add_keyword": "{0} 부여 "
 }

@@ -415,7 +415,7 @@ internal sealed partial class Advisor(SceneTree tree)
         void AppendChoice(KernelChoice choice)
         {
             int seat=board.Players.ToList().FindIndex(p=>p.NetId==choice.Owner)+1;
-            s.Append("〔").Append(new HudPick(seat,ChoiceCards(choice),HudPick.IsDiscard(choice)).Text(legacy:true)).Append("〕");
+            s.Append("〔").Append(HudPick.From(seat,choice).Text(legacy:true)).Append("〕");
         }
         for(int index=0;index<route.Count;index++)
         {
