@@ -59,8 +59,8 @@ internal sealed class RouteOutcomeView
         Button.Text=charts?Ui.Text("ui.099"):"";
         string title=plan?.Steps.Split('\n',2)[0]??"";
         string state=status??(title.Contains("供对照")?Ui.Text("ui.101"):"");
-        bool hasResult=plan!=null && !title.Contains("待复算");
-        Button.Visible=charts || state.Length>0 || hasResult;
+        bool hasRoute=plan!=null && !title.Contains("待复算");
+        Button.Visible=charts || state.Length>0 || hasRoute;
         values.Visible=Button.Visible && !charts;
         if(!values.Visible)
         {
@@ -68,18 +68,30 @@ internal sealed class RouteOutcomeView
             consequence.Hide();
             SizeButton();return;
         }
-        bool won=plan?.Outcome=="胜";
-        var goal=state.Length==0 && won?(plan?.BattleGoal??plan?.Goal):null;
-        result.Text=state.Length>0?state:Ui.TrainingResult(goal)??(won?Ui.Text("ui.103"):
-            plan?.Outcome=="败"?Ui.Text("ui.104"):Ui.Text("ui.105",plan?.End));
+        string? outcome=plan?.Outcome;
+        bool won=outcome=="胜";
+        bool showResult=state.Length==0 && (won || outcome=="败");
+        var goal=showResult && won?(plan?.BattleGoal??plan?.Goal):null;
+        result.Text=state.Length>0?state:Ui.TrainingResult(goal)??Ui.Text(outcome switch
+        {
+            "胜"=>"ui.103",
+            "败"=>"ui.104",
+            _=>"status.038"
+        });
         consequence.Text=Ui.RouteConsequence(goal)??"";
         consequence.Visible=consequence.Text.Length>0;
-        result.Modulate=goal is {TimedOut:true}?HudTypography.Loss:state.Length!=0?Colors.White:plan?.Outcome switch
+        result.Modulate=goal is {TimedOut:true}?HudTypography.Loss:!showResult?Colors.White:outcome switch
         {
             "胜"=>new Color("#a6edbd"),
             "败"=>HudTypography.Loss,
             _=>Colors.White
         };
+        enemy.Visible=showResult;
+        if(!showResult)
+        {
+            enemy.Text="";
+            SizeButton();return;
+        }
         var last=plan?.EndEnemyHp;
         if(last==null && plan?.Rounds is {} rounds)
             foreach(var round in rounds)if(round.Round==plan.End && round.EnemyHp.HasValue)last=round.EnemyHp;
@@ -88,7 +100,6 @@ internal sealed class RouteOutcomeView
         enemy.Text=won?(loss<0?Ui.Text("ui.078",-loss):Ui.Text("route.loss_value",loss?.ToString(Ui.Culture)??Ui.Missing)):
             Ui.Text("ui.116",last?.ToString(Ui.Culture)??Ui.Missing);
         enemy.AddThemeColorOverride("font_color",HudTypography.LossInk(won?loss:null,HudTypography.Ink));
-        enemy.Visible=state.Length==0;
         SizeButton();
     }
 }
