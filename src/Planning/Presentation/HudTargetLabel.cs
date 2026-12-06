@@ -19,12 +19,14 @@ internal readonly record struct HudTargetLabel(string? Prefix,string Name,int Se
             var players=party??plan?.Party;
             return new($"P{seat}",players!=null && seat<=players.Length?players[seat-1].Name:"",seat);
         }
-        if(live!=null && target?.PositionAtAction!=true || target==null && legacy!=null)
+        const string unconfirmed="（站位待确认）";
+        bool observed=live!=null &&
+            (target?.PositionAtAction!=true || !live.EndsWith(unconfirmed,StringComparison.Ordinal));
+        if(observed || target==null && legacy!=null)
         {
-            var position=HudPosition.Read(live??legacy!,out string name);
-            const string unconfirmed="（站位待确认）";
+            var position=HudPosition.Read(observed?live!:legacy!,out string name);
             if(name.EndsWith(unconfirmed,StringComparison.Ordinal))name=name[..^unconfirmed.Length];
-            return new(position?.Label(),Ui.Route(name,live==null?plan:null));
+            return new(position?.Label(),Ui.Route(name,observed?null:plan));
         }
         return target==null?null:new(target.Position?.Label(),target.Name?.Read()??target.UnknownName??Ui.Missing);
     }

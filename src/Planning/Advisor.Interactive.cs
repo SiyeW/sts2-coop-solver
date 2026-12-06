@@ -69,7 +69,6 @@ internal sealed partial class Advisor
     private int[] startHp=Array.Empty<int>();
     private int startBottles;
     private Dictionary<uint,string> battleTargetNames=new();
-    private readonly Dictionary<uint,string> observedEnemyNames=new();
     private readonly Dictionary<uint,Vector2> observedEnemyPositions=new();
     private CombatState? targetLabelBattle;
     private Dictionary<uint,string> targetNames=>(owner??this).battleTargetNames;
@@ -97,14 +96,11 @@ internal sealed partial class Advisor
     private void CaptureLabels(CombatState state)
     {
         var controller=owner??this;
-        var known=controller.observedEnemyNames;
         if(!ReferenceEquals(controller.targetLabelBattle,state))
         {
             controller.targetLabelBattle=state;
-            known.Clear();controller.observedEnemyPositions.Clear();
+            controller.observedEnemyPositions.Clear();
         }
-        foreach(var enemy in state.Enemies)
-            if(enemy.CombatId is uint id)known[id]=enemy.Name.ToString();
 
         var ordered=state.Enemies.Where(enemy=>enemy.IsAlive)
             .Select(enemy=>(enemy,point:NCombatRoom.Instance?.GetCreatureNode(enemy)?.Hitbox.GetGlobalRect().GetCenter()))
@@ -117,7 +113,7 @@ internal sealed partial class Advisor
         {
             var (enemy,point)=ordered[i];
             if(enemy.CombatId is not uint id)continue;
-            string name=known[id];
+            string name=enemy.Name.ToString();
             if(ordered.Length==1){names[id]=name;continue;}
             if(!positioned){names[id]=name+"（站位待确认）";continue;}
             string side=SideLabel(i,ordered.Length);
@@ -126,7 +122,6 @@ internal sealed partial class Advisor
             if(column.Length>1)side+=$"上{Array.FindIndex(column,item=>item.enemy==enemy)+1}";
             names[id]=$"{name}（{side}）";
         }
-        foreach(var (id,name) in known)names.TryAdd(id,name);
         if(!Ui.SameTargetNames(names,targetNames))controller.battleTargetNames=names;
     }
 

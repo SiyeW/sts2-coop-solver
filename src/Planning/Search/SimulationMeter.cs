@@ -18,7 +18,8 @@ internal sealed class SimulationMeter
 {
     private static readonly AsyncLocal<SimulationMeter?> owner=new();
     [ThreadStatic] internal static long ThreadActions;
-    private long sampleAt,sampleCount,rate;
+    private long sampleAt,sampleFresh,samplePacked,rate;
+    private Book? sampleBook;
     private long PackedTransitions=>currentBook is {} book?Interlocked.Read(ref book.PackedTransitions):0;
     internal long NewActions=>Fresh.Total+PackedTransitions;
     private long PackedInherited=>currentBook is {} book?Interlocked.Read(ref book.PackedInherited):0;
@@ -32,12 +33,14 @@ internal sealed class SimulationMeter
     }
     internal long Rate(long now,bool running)
     {
-        long count=Plays+Potions+Ends+PackedTransitions;
-        if(!running || sampleAt==0){sampleAt=now;sampleCount=count;return rate=0;}
-        if(now-sampleAt>=1000)
-        {
-            rate=(count-sampleCount)*1000/(now-sampleAt);sampleAt=now;sampleCount=count;
-        }
+        var book=currentBook;
+        long fresh=Fresh.Total,packed=book==null?0:Interlocked.Read(ref book.PackedTransitions);
+        long elapsed=now-sampleAt;
+        // A restored or restarted branch can publish a different cumulative count.
+        bool reset=!running || sampleAt==0 || !ReferenceEquals(book,sampleBook) || packed<samplePacked;
+        if(!reset && elapsed<1000)return rate;
+        rate=reset?0:((fresh-sampleFresh)+(packed-samplePacked))*1000/elapsed;
+        sampleAt=now;sampleBook=book;sampleFresh=fresh;samplePacked=packed;
         return rate;
     }
     private long retained,matchedWork,verifiedReadyWork;

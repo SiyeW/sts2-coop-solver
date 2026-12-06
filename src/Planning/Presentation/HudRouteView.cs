@@ -62,7 +62,7 @@ internal sealed class HudRouteView
         internal readonly List<Detail> Details=new();
     }
     private readonly List<ActionColumns> visibleActions=new();
-    private readonly List<(Label Text,Control Divider,Control Metrics)> visibleChoices=new();
+    private readonly List<(PanelContainer? Badge,Label Text,Control Divider,Control Metrics)> visibleChoices=new();
     private readonly List<MarginContainer> visibleWaits=new();
     private int selected=-1;
     private int localSeat;
@@ -123,11 +123,14 @@ internal sealed class HudRouteView
     }
     internal void Reset(){CloseOverview();manual=false;selected=-1;Set(null,0);}
     private IReadOnlyDictionary<uint,string>? targetNames;
-    internal void SetTargetNames(IReadOnlyDictionary<uint,string>? names)
+    private int targetRound;
+    private IReadOnlyDictionary<uint,string>? CurrentTargetNames=>selected==targetRound?targetNames:null;
+    internal void SetTargetNames(IReadOnlyDictionary<uint,string>? names,int round)
     {
-        if(Ui.SameTargetNames(targetNames,names))return;
-        targetNames=names;
-        if(RoundIndex>=0)Show(RoundIndex);
+        if(targetRound==round && Ui.SameTargetNames(targetNames,names))return;
+        bool affectsSelection=selected==targetRound || selected==round;
+        targetNames=names;targetRound=round;
+        if(affectsSelection && RoundIndex>=0)Show(RoundIndex);
     }
 
     internal void Set(HudPlan? plan,int current,ulong me=0)
@@ -301,22 +304,18 @@ internal sealed class HudRouteView
             {
                 if(hint.Text.Length==0 || (uint)hint.Seat>=(uint)menu.Party.Length ||
                     OwnOnly && menu.Party[hint.Seat].Id!=potionViewer)continue;
-                string text=hint.Text;
-                int seat=hint.Seat+1;
-                if(menu.Party.Length>1 && !OwnOnly)text=Ui.SeatCaption(seat,text);
-                var box=new PanelContainer{CustomMinimumSize=new(0,HudTypography.ActionRowHeight()),MouseFilter=Control.MouseFilterEnum.Ignore};
-                box.AddThemeStyleboxOverride("panel",HudTypography.Row(stripe++%2==0));
-                var label=HudTypography.ChoiceCaption(text);
+                var (row,badge)=AddSeatRow(menu.Party,hint.Seat+1,stripe++%2==0);
+                var label=HudTypography.ChoiceCaption(hint.Text);
                 label.Name="HudPotionChoice";label.AutowrapMode=TextServer.AutowrapMode.WordSmart;
                 label.SizeFlagsHorizontal=Control.SizeFlags.ExpandFill;
-                var fields=new HBoxContainer{MouseFilter=Control.MouseFilterEnum.Ignore};
-                fields.AddThemeConstantOverride("separation",0);
+                var fields=new HBoxContainer{MouseFilter=Control.MouseFilterEnum.Ignore,SizeFlagsHorizontal=Control.SizeFlags.ExpandFill};
+                fields.AddThemeConstantOverride("separation",ActionGap);
                 var divider=HudTypography.ActionMetricRule(continuous:true);
                 divider.Name="HudListMetricRule";divider.Hide();
                 var metrics=new Control{MouseFilter=Control.MouseFilterEnum.Ignore,Visible=false};
                 fields.AddChild(label);fields.AddChild(divider);fields.AddChild(metrics);
-                box.AddChild(fields);rows.AddChild(box);
-                visibleChoices.Add((label,divider,metrics));
+                row.AddChild(fields);
+                visibleChoices.Add((badge,label,divider,metrics));
             }
         }
         if(index>=pages.Count){IdealWidth=0;PlayerTotals();return;}
@@ -375,7 +374,7 @@ internal sealed class HudRouteView
     private void FitActionColumns()
     {
         if(visibleActions.Count==0){IdealWidth=0;return;}
-        float badge=visibleActions.Select(c=>c.Badge).OfType<PanelContainer>()
+        float badge=visibleActions.Select(c=>c.Badge).Concat(visibleChoices.Select(c=>c.Badge)).OfType<PanelContainer>()
             .Select(box=>box.GetChild<Label>(0).GetCombinedMinimumSize().X+box.GetThemeStylebox("panel").GetMinimumSize().X)
             .DefaultIfEmpty().Max();
         float damage=visibleActions.Max(c=>TextWidth(c.Damage,c.Damage.Text));
@@ -471,11 +470,28 @@ internal sealed class HudRouteView
             bool hasMetrics=numbers>0;
             choice.Divider.Visible=choice.Metrics.Visible=hasMetrics;
             choice.Text.SizeFlagsHorizontal=hasMetrics?Control.SizeFlags.Fill:Control.SizeFlags.ExpandFill;
-            choice.Text.CustomMinimumSize=new(hasMetrics?badge+gap+rendered+ActionGap:0,0);
+            if(choice.Badge!=null)choice.Badge.CustomMinimumSize=new(badge,0);
+            choice.Text.CustomMinimumSize=new(hasMetrics?rendered:0,0);
             choice.Divider.CustomMinimumSize=new(1+rightGap,0);
-            choice.Metrics.CustomMinimumSize=new(Math.Max(0,numbers-1-rightGap-ActionGap),0);
+            choice.Metrics.CustomMinimumSize=new(Math.Max(0,numbers-1-rightGap-2*ActionGap),0);
         }
     }
+    private (HBoxContainer Row,PanelContainer? Badge) AddSeatRow(HudSeat[] party,int seat,bool alternate)
+    {
+        var background=new PanelContainer{CustomMinimumSize=new(0,HudTypography.ActionRowHeight()),MouseFilter=Control.MouseFilterEnum.Pass};
+        background.AddThemeStyleboxOverride("panel",HudTypography.Row(alternate));
+        rows.AddChild(background);
+        var row=new HBoxContainer{MouseFilter=Control.MouseFilterEnum.Pass};
+        row.AddThemeConstantOverride("separation",ActionGap);
+        background.AddChild(row);
+        if(party.Length<=1 || seat<=0)return (row,null);
+        var badge=new PanelContainer{SizeFlagsVertical=Control.SizeFlags.ShrinkCenter};
+        badge.AddThemeStyleboxOverride("panel",SeatBox(party.ElementAtOrDefault(seat-1),SeatBadgeInset,0));
+        badge.AddChild(CombatHud.Caption($"P{seat}",HudTypography.Ink));
+        row.AddChild(badge);
+        return (row,badge);
+    }
+
     private static string LossText(int loss)=>loss<0?Ui.Text("ui.078",-loss):Ui.Text("ui.079",loss);
     private void AddRow(Line row,string? damageReading,bool alternate)
     {
@@ -499,24 +515,12 @@ internal sealed class HudRouteView
             name=Ui.Route(original.StartsWith("用药 ",StringComparison.Ordinal)?original[3..]:original,lastPlan,cardCaption:!potion);
             if(move.Length>1)legacyTarget=move[1];
         }
-        string? liveTarget=lastPlan?.EnemyTargets?.TryGetValue(step,out uint id)==true && targetNames?.TryGetValue(id,out var label)==true?
+        string? liveTarget=lastPlan?.EnemyTargets?.TryGetValue(step,out uint id)==true && CurrentTargetNames?.TryGetValue(id,out var label)==true?
             label:null;
         var targetModel=HudTargetLabel.For(typed?.Target,legacyTarget,lastPlan,liveTarget);
         if(solo && targetModel?.Seat==1)targetModel=null;
         string? targetText=targetModel?.Text();
-        var bg=new PanelContainer{CustomMinimumSize=new(0,HudTypography.ActionRowHeight()),MouseFilter=Control.MouseFilterEnum.Pass};
-        bg.AddThemeStyleboxOverride("panel",HudTypography.Row(alternate));
-        rows.AddChild(bg);
-        var line=new HBoxContainer{MouseFilter=Control.MouseFilterEnum.Pass};
-        line.AddThemeConstantOverride("separation",5);bg.AddChild(line);
-        PanelContainer? badge=null;
-        if(!solo && seat>0)
-        {
-            badge=new PanelContainer{SizeFlagsVertical=Control.SizeFlags.ShrinkCenter};
-            badge.AddThemeStyleboxOverride("panel",SeatBox(seats.ElementAtOrDefault(seat-1),SeatBadgeInset,0));
-            badge.AddChild(CombatHud.Caption($"P{seat}",HudTypography.Ink));
-            line.AddChild(badge);
-        }
+        var (line,badge)=AddSeatRow(seats,seat,alternate);
         var content=new VBoxContainer{SizeFlagsHorizontal=Control.SizeFlags.ExpandFill,MouseFilter=Control.MouseFilterEnum.Pass};
         content.AddThemeConstantOverride("separation",0);line.AddChild(content);
         ActionColumns? columns=null;
@@ -588,7 +592,7 @@ internal sealed class HudRouteView
         }
         foreach(var kill in pages[RoundIndex].Kills.Where(k=>k.Step==step && (!k.IsTarget || targetText==null)))
         {
-            var caption=CombatHud.Caption(kill.Caption(lastPlan,targetNames),new("#ffedbf"));
+            var caption=CombatHud.Caption(kill.Caption(lastPlan,CurrentTargetNames),new("#ffedbf"));
             var victim=CombatHud.Outline(caption,Ui.Text("ui.085"));
             victim.SizeFlagsHorizontal=Control.SizeFlags.ShrinkBegin;
             AddDetail(victim,caption,victim.GetThemeStylebox("panel").GetMinimumSize().X);
