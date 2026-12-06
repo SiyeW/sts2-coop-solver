@@ -144,6 +144,7 @@ internal sealed class PackedGameplaySearch
             StopAtAcceptableBattleHpLoss=false,
             CaptureReplayState=true,
             UseNodeBudgets=team!=null,
+            ContinueFrontier=beforeOpeningSetup==null && graph!=null,
             Act3BossStrategy=Hot.SearchPolicySnapshot.IsAct3BossEncounter(room.RunState.CurrentActIndex,room.Encounter?.Id.Entry),
         };
         var damage = activity.Total;
