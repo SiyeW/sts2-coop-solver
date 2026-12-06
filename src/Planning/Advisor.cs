@@ -136,20 +136,7 @@ internal sealed partial class Advisor(SceneTree tree)
             {
                 nextStampCheck=Environment.TickCount64+300;
                 if(tapeInputs.Count>0 || BoardStamp(live)!=stamp)
-                {
-                    sharedOpening=false;nextHud=0;
-                    var side=liveAdvisor!;
-                    side.board=live;side.root=root;side.shownLine=shownLine;
-                    side.ClearRecommendations();
-                    side.previousRecommendations.AddRange(previousRecommendations);
-                    side.displayedRounds.AddRange(displayedRounds);
-                    side.recommendationsRoot=recommendationsRoot;
-                    side.displayedPotion=displayedPotion;side.potionRoot=potionRoot;
-                    ClearRecommendations();
-                    side.savedResult=savedResult;side.meter=meter;
-                    // Force capture even if the visible stamp happened to cycle back.
-                    side.stamp="";
-                }
+                    SeparateLiveSearch(live);
                 else
                 {
                     initialActionId=RunManager.Instance.ActionQueueSet.NextActionId;
@@ -185,22 +172,25 @@ internal sealed partial class Advisor(SceneTree tree)
                     }
                     nextHud=0;
                 }
-                bool wantOpening=searchEnabled && (sharedOpening || SearchCapacity.OpeningPercent>0);
-                bool wantLive=searchEnabled && !sharedOpening && SearchCapacity.OpeningPercent<100;
+                var liveSide=liveAdvisor!;
                 var phase=live==null?null:RunManager.Instance.ActionQueueSynchronizer?.CombatState;
                 bool advancing=live!=null && !manager.IsEnding && !manager.IsPaused && !SelectingHand &&
                     (live.CurrentSide==CombatSide.Enemy ||
                      phase==MegaCrit.Sts2.Core.Entities.Multiplayer.ActionSynchronizerCombatState.EndTurnPhaseOne ||
                      liveAdvisor!.completedInputs.Any(input=>input.Kind=="end") &&
                      phase==MegaCrit.Sts2.Core.Entities.Multiplayer.ActionSynchronizerCombatState.NotPlayPhase);
+                if(advancing && sharedOpening && liveSide.nextTurnSearch!=null)SeparateLiveSearch(live!);
+                bool wantOpening=searchEnabled && (sharedOpening || SearchCapacity.OpeningPercent>0);
+                bool wantLive=searchEnabled && !sharedOpening && SearchCapacity.OpeningPercent<100;
+                bool liveHasWork=liveSide.nextTurnSearch!=null || liveSide.engine?.IsExhausted!=true;
                 InteractiveSearch.Dispatcher.Split(wantOpening && root!=null && engine?.IsExhausted!=true && !Memory.Waiting() &&
-                     (wantLive && (playing || advancing) && liveAdvisor?.engine?.IsExhausted!=true || SelectingHand && SearchCapacity.OpeningPercent<100));
+                     (wantLive && (playing || advancing) && liveHasWork || SelectingHand && SearchCapacity.OpeningPercent<100));
                 openingWanted=wantOpening;
                 exchange?.PumpPromotions(searchEnabled?meter:null);
                 if(root!=null && exchange?.TakeLine() is {} promoted)RenderLine(promoted with {FoundAt=meter.Actions+exchange.ConnectedWork});
                 if(root!=null && ReferenceEquals(board,live))UpdateTree(live,playing,wantOpening!=running);
                 wantLive &= searchEnabled;
-                var liveSide=liveAdvisor!;
+                if(!wantLive)liveSide.ClearNextTurnSearch();
                 if(!wantLive && liveSide.running)
                 {
                     liveSide.running=false;liveSide.activeTime.Stop();liveSide.engine?.Pump(false);

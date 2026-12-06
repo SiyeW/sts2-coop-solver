@@ -47,10 +47,13 @@ internal sealed partial class Advisor
     private GameAction? routeInputInFlight;
     private readonly HashSet<GameAction> rejectedRouteChoices=new();
 
+    private static bool CompletesRound(PresentedRoute? route)=>
+        route is {Proof:{} proof} && proof.Entry.Round.Transition.HasValue &&
+        route.Progress.Steps.Length==proof.View.Actions.Length;
+
     private PresentedRoute? CompletedRoundFor(int nextRound)=>
-        (owner??this).presentedRoute is {Proof:{} proof} progress &&
-        progress.Progress.Round+1==nextRound && proof.Entry.Round.Transition.HasValue &&
-        progress.Progress.Steps.Length==proof.View.Actions.Length?progress:null;
+        (owner??this).presentedRoute is {} progress && progress.Progress.Round+1==nextRound &&
+        CompletesRound(progress)?progress:null;
 
     private void ClearRouteCarry()
     {
@@ -294,7 +297,7 @@ internal sealed partial class Advisor
             nextHud=0;share?.RefreshGraph();
         }
         else if(action is UndoEndPlayerTurnAction undo)
-        {endActionRounds.Remove(undo.OwnerId);nextHud=0;share?.RefreshGraph();}
+        {liveAdvisor?.ClearNextTurnSearch();endActionRounds.Remove(undo.OwnerId);nextHud=0;share?.RefreshGraph();}
 
         // This observer runs inside the game's ActionExecutor. An optional
         // preview failing must not interrupt the actual multiplayer action.
@@ -411,7 +414,10 @@ internal sealed partial class Advisor
             if(source!=null && move!=null && room!=null)
             {
                 turnStartPending?.Probe?.Cancel();turnStartPending=pending;turnStartRoom=room;
+                if(CompletesRound(startingRoute))liveAdvisor!.ClearNextTurnSearch();
+                else liveAdvisor!.StartNextTurnSearch(pending);
             }
+            else liveAdvisor?.ClearNextTurnSearch();
             return;
         }
         openChoices.Add(action,pending);

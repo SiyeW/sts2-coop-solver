@@ -244,6 +244,7 @@ internal sealed partial class Advisor
             routeTurn==pending.Root?.TurnNumber)
             pending.EndMenus.Add(key);
         nativeChoices[key]=pending;
+        if(ReferenceEquals(pending,turnStartPending))liveAdvisor?.ClearNextTurnSearch();
         if(!pending.ObservedMenus.Contains(key))pending.ObservedMenus.Add(key);
         if (reservingOffers.TryGetValue(player.NetId,out var observed))
             pending.ObserveOffer(key,observed);
@@ -535,6 +536,7 @@ internal sealed partial class Advisor
         potionHooks.Clear();
         foreach(var pending in nativeChoices.Values.Distinct())pending.Probe?.Cancel();
         turnStartPending?.Probe?.Cancel();
+        liveAdvisor?.ClearNextTurnSearch();
         turnStartPending=null;turnStartRoom=null;nativeChoices.Clear();reservingOffers.Clear();
     }
     private void CloseSettledTurnStart(CombatState room)

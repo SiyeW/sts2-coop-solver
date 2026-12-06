@@ -394,7 +394,9 @@ internal sealed partial class Advisor
             party=party.Select((seat,i)=>seat with {ToEnd=seat.ToEnd+PastLoss(seat.Id),
                 Potions=seat.Potions+(exchange?.UsedPotions(seat.Id)??0)+DeathSaves.AutomaticBottles(side.livePosition?.PastRevives,seat.Id)}).ToArray();
         bool sameTurn=ReferenceEquals(side.board,room) && side.rootRound==RouteTurnClock.Current(room) && !side.routeDiverged;
-        long work=current || side.Follow && sameTurn?Math.Max(side.meter.Actions,side.pendingReadyWork):0;
+        var preparing=side.Follow && !current?side.nextTurnSearch:null;
+        long work=preparing?.Worker!=null?preparing.Meter.Actions:
+            current || side.Follow && sameTurn?Math.Max(side.meter.Actions,side.pendingReadyWork):0;
         if(current && !side.Follow)work+=exchange?.ConnectedWork??0;
         var snapshot=side.SearchPresentation;
         bool sameRoot=current && snapshot!=null &&
@@ -406,6 +408,9 @@ internal sealed partial class Advisor
             AnytimeSearch.Compare(displayed,evaluated)==0;
         bool supportedLoss=sameResult && plan is {Risks.Length:0};
         long rate=side.meter.Rate(now,side.running && current && side.CurrentWorkerError==null && !exhausted && !waiting);
+        if(preparing?.Worker is {} worker)
+            rate=preparing.Meter.Rate(now,searchEnabled && side.followWanted && !SelectingHand &&
+                !worker.IsExhausted && worker.Latest?.Error==null && !Memory.Waiting());
         return new(work,pv,rate,
             RouteTurnClock.Current(room),plan?.End,party,
             best?.Ending is {} end?(end.Victory?"胜":"败"):side.pendingCheckVisible?"核对中":"",

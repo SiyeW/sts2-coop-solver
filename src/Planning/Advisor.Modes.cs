@@ -231,6 +231,22 @@ internal sealed partial class Advisor
         nextHud=0;
     }
 
+    private void SeparateLiveSearch(CombatState live)
+    {
+        sharedOpening=false;nextHud=0;
+        var side=liveAdvisor!;
+        side.board=live;side.root=root;side.rootRound=rootRound;side.shownLine=shownLine;
+        side.ClearRecommendations();
+        side.previousRecommendations.AddRange(previousRecommendations);
+        side.displayedRounds.AddRange(displayedRounds);
+        side.recommendationsRoot=recommendationsRoot;
+        side.displayedPotion=displayedPotion;side.potionRoot=potionRoot;
+        ClearRecommendations();
+        side.savedResult=savedResult;side.meter=meter;
+        // Force capture even if the visible stamp happened to cycle back.
+        side.stamp="";
+    }
+
     private void UpdateFollow(CombatState? live,bool stable,bool start,bool switched,bool advancing=false)
     {
         if(!ReferenceEquals(board,live) && live!=null || live==null && board!=null)
@@ -243,8 +259,12 @@ internal sealed partial class Advisor
             waitingForStable=true;
             if(advancing && live!=null)
             {
-                // Only run the worker on its last frozen position. The native
-                // queue is still settling and cannot supply a new search root.
+                if(PumpNextTurnSearch(live))
+                {
+                    engine?.Pump(false);
+                    if(nextTurnSearch?.Plan==null && CompletedRoundFor(rootRound+1)!=null)PrepareNextRound();
+                    return;
+                }
                 if(followWanted && running && root!=null && ReferenceEquals(boundRoot,root) &&
                     owner?.Memory.Waiting()!=true)
                 {
@@ -259,6 +279,7 @@ internal sealed partial class Advisor
                 PrepareNextRound();
                 return;
             }
+            nextTurnSearch?.Worker?.Pump(false);
             activeTime.Stop();engine?.Pump(false);
             return;
         }
@@ -302,6 +323,7 @@ internal sealed partial class Advisor
                     meter=new SimulationMeter();
                     capturedWitness=SlCache.Witness(live);livePosition=owner?.exchange?.Current(capturedWitness);
                     ReconcileLive(root!,previousRoot,priorWork);boundRoot=null;
+                    AdoptNextTurnSearch(root!);
                     if(followWanted && !start){running=true;activeTime.Start();}
                 }
                 else
