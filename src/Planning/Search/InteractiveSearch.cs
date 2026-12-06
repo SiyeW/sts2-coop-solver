@@ -113,7 +113,7 @@ internal sealed class InteractiveSearch
     private PackedGameplaySearch? packed;
     private SharedTreeWalk? proof;
     private IEnumerator<bool>? packedProof;
-    private bool packedProofAttempted;
+    private bool packedProofAttempted,lastPackedCandidateVerified;
     private Line? previewLine;
     private bool chosenByCurrentPackedSearch;
     private Line? lastOfferedPackedLine;
@@ -402,6 +402,7 @@ internal sealed class InteractiveSearch
             TearDown();
             owned=request;
             suffixFailed=requestedSuffixVerified=orderConfirmed=false;
+            lastPackedCandidateVerified=false;
             if(request.Suffix is {} suffix)
                 foreach(var _ in CheckRequestedSuffix(request.Root,suffix,(verified,_)=>{
                     Consider(verified with { PackedResult = suffix.PackedResult });
@@ -430,6 +431,7 @@ internal sealed class InteractiveSearch
                 previewLine = PackedRouteReplay.VerifyPrefix(request.Root, result);
 
             var candidate = unfinished ? null : PackedRouteReplay.Convert(request.Root, result, out _);
+            lastPackedCandidateVerified=candidate!=null;
             if(candidate!=null)
             {
                 var counted=work.CountWork(result);
@@ -455,7 +457,8 @@ internal sealed class InteractiveSearch
         }
         // A completed canonical winner must reach the current frame before
         // the worker starts replaying optional phase routes.
-        if(completed && ReferenceEquals(previousPrimary,line) && work.TakeAlternative() is {} alternative &&
+        bool initialPassDone=completed || result?.DeferredSearchRunning==true;
+        if(initialPassDone && ReferenceEquals(previousPrimary,line) && work.TakeAlternative() is {} alternative &&
             PackedRouteReplay.Convert(request.Root,alternative,out _) is {} verifiedAlternative)
             OfferPackedOption(request.Root,verifiedAlternative);
         bool optimal=false,reusedProof=false;
@@ -468,7 +471,7 @@ internal sealed class InteractiveSearch
             if (request.Follow)request.Exchange?.Prepare(request.Position);
             bool matched=request.Position?.Anchor!=null;
             var savedProof=input.Battle?.ProofPositions;
-            bool terminalTurn=completed && certified.EndTurn>=request.Root.TurnNumber && work.WithinProofBudget;
+            bool terminalTurn=initialPassDone && certified.EndTurn>=request.Root.TurnNumber && work.WithinProofBudget;
             bool proofReady=!request.Follow || request.Exchange==null || request.Position==null ||
                 matched || request.Exchange.MatchingFailed;
             if (planner==null && (proofReady && (terminalTurn || request.Position?.Anchor?.Evidence!=null) ||
@@ -526,14 +529,21 @@ internal sealed class InteractiveSearch
         if(options.Length==1 && ReferenceEquals(options[0].Value,line))options=[];
         int nodes=(int)Math.Min(int.MaxValue,Math.Max(result?.TotalExpandedNodes??0,work.Expanded));
         var metrics=new Stats(nodes,0,0,0,false,0,InheritedWork:request.Meter.Inherited);
-        Volatile.Write(ref output,new Output(request.Generation,line,metrics,null,suffixFailed)
+        bool compactComplete=completed && input.Policy.ContinueFrontier && lastPackedCandidateVerified &&
+            result is {WasLosslesslyExhausted:true,HadCapacityRejection:false};
+        Volatile.Write(ref output,new Output(request.Generation,line,metrics,null,suffixFailed,Exhausted:compactComplete)
         {Preview=line==null?previewLine:null,OrderConfirmed=orderConfirmed,
             RequestedSuffixVerified=requestedSuffixVerified,Options=options,
             MinimumLossProven=optimal,ProofCoverage=coverage,PackedProofReused=reusedProof,InheritedProofCoverage=inheritedProofCoverage});
-        if(completed)
+        if(compactComplete)
         {
-            // The beam's limits apply only to finding the first candidates. Continue
-            // on the existing proof tree so unexpanded legal branches stay eligible.
+            Volatile.Write(ref exhausted,request);
+            stoppedTree=planner?.MemoryRoot;
+            ReleaseWorkers();
+        }
+        else if(completed)
+        {
+            // Keep the verified routes when an action falls outside the compact model.
             packedFinished=request;
             packedNodes=nodes;
             retainedPackedProof=reusedProof;

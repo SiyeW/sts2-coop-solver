@@ -7409,10 +7409,10 @@ index 0000000..41be492
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/CombatPlan.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/CombatPlan.cs
 new file mode 100644
-index 0000000..d953487
+index 0000000..46dc486
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/CombatPlan.cs
-@@ -0,0 +1,768 @@
+@@ -0,0 +1,769 @@
 +using System.Globalization;
 +using MegaCrit.Sts2.Core.Entities.Cards;
 +using MegaCrit.Sts2.Core.Models;
@@ -7674,6 +7674,7 @@ index 0000000..d953487
 +    public SolverResultScope ResultScope { get; internal set; } = SolverResultScope.SearchCompletion;
 +    public bool SingleSessionSearch { get; internal set; }
 +    public bool HadCapacityRejection { get; internal set; }
++    internal bool DeferredSearchRunning { get; set; }
 +    /// <summary>
 +    /// True when emitted early via <c>onPreliminaryResult</c> while the search continues.
 +    /// Preliminary results must never overwrite persistent route caches.
@@ -7789,7 +7790,7 @@ index 0000000..d953487
 +    public required int? CombatEndedTurn { get; init; }
 +    public required int? DeathTurn { get; init; }
 +    public required bool OnlyDeathRoutesFound { get; init; }
-+    public bool WasLosslesslyExhausted { get; init; }
++    public bool WasLosslesslyExhausted { get; internal set; }
 +    public required bool IsActEndingBoss { get; init; }
 +    public required BossHpRelief BossHpRelief { get; init; }
 +    public required TimeSpan Elapsed { get; init; }
@@ -11123,10 +11124,10 @@ index 0000000..3bd7899
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/SearchPolicySnapshot.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/SearchPolicySnapshot.cs
 new file mode 100644
-index 0000000..adf52d6
+index 0000000..ed4a20b
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/SearchPolicySnapshot.cs
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,89 @@
 +namespace CoopBots.Kernel.ReferenceHot;
 +
 +internal sealed record SearchPolicySnapshot(
@@ -11155,6 +11156,7 @@ index 0000000..adf52d6
 +    internal Action<System.Diagnostics.Stopwatch,CancellationToken>? RequestWave { get; init; }
 +    internal Func<int>? AvailableWorkers { get; init; }
 +    internal bool UseNodeBudgets { get; init; }
++    internal bool ContinueFrontier { get; init; }
 +    internal Action<SolverResult,IReadOnlyList<(HotAction Action, HotTeamState State)>>? ObserveTeamReplay { get; init; }
 +    public bool Act3BossStrategy { get; init; }
 +
@@ -30063,10 +30065,10 @@ index 0000000..340aa19
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotExecutionGraph.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotExecutionGraph.cs
 new file mode 100644
-index 0000000..dcd9612
+index 0000000..46c0e7f
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotExecutionGraph.cs
-@@ -0,0 +1,319 @@
+@@ -0,0 +1,330 @@
 +namespace CoopBots.Kernel.ReferenceHot;
 +
 +/// <summary>
@@ -30079,11 +30081,12 @@ index 0000000..dcd9612
 +    private readonly Dictionary<HotHash128, List<Parent>> parents = [];
 +    private readonly LinkedList<Parent> retentionOrder = [];
 +    private readonly Dictionary<HotTeamState.ContinuationKey,List<Parent>> continuationParents = [];
-+    private long bytes;
++    private long bytes,activeFrontierBytes;
 +    private long nextSearch,nextEdge;
 +    private Parent? liveRoot;
 +
-+    internal long PackedBytes => Interlocked.Read(ref bytes);
++    internal long PackedBytes => Interlocked.Read(ref bytes)+Interlocked.Read(ref activeFrontierBytes);
++    private long ByteLimit => byteLimit;
 +    internal Reader Open(bool record = true) => Open([],record);
 +    internal Reader Open(long[] retainedRootWork, bool record = true)
 +        => new(this,Interlocked.Increment(ref nextSearch),record,retainedRootWork);
@@ -30221,7 +30224,13 @@ index 0000000..dcd9612
 +    internal sealed class Reader(HotExecutionGraph graph,long search,bool record,long[] retainedRootWork)
 +    {
 +        private readonly HashSet<long> inherited = new(retainedRootWork);
-+        private long reused;
++        private long reused,frontierBytes;
++        internal long MemoryLimit => graph.ByteLimit;
++        internal void ReportFrontierBytes(long current)
++        {
++            long previous=Interlocked.Exchange(ref frontierBytes,current);
++            if(previous!=current)Interlocked.Add(ref graph.activeFrontierBytes,current-previous);
++        }
 +        internal bool Records => record;
 +        internal long ReusedCalls => Interlocked.Read(ref reused);
 +        internal int InheritedTransitions { get { lock (graph.gate) return inherited.Count; } }
@@ -30232,6 +30241,9 @@ index 0000000..dcd9612
 +            // can reuse only edges written by an earlier search.
 +            => search > 1 ? graph.FindParent(rules, hash, packed, cold, isRoot ? search : 0) : null;
 +
++        internal Parent? FindReplayParent(HotRules rules,HotHash128 hash,ReadOnlySpan<byte> packed,HotColdSidecar? cold)
++            =>graph.FindParent(rules,hash,packed,cold);
++
 +        internal void RecordCommitted(HotRules rules, HotHash128 parentHash, ReadOnlySpan<byte> parentPacked,
 +            HotColdSidecar? parentCold, HotAction action, ReadOnlySpan<HotChoiceSelection> choices,
 +            ReadOnlySpan<byte> childPacked, HotColdSidecar? childCold, HotTeamState? teamBeforeCosts, bool isRoot)
@@ -30241,7 +30253,8 @@ index 0000000..dcd9612
 +        }
 +
 +        internal HotStepResult Step(Parent parent, ref CombatHotState state, ref HotColdSidecar? cold,
-+            HotRules rules, HotExecScratch scratch, HotAction action, ReadOnlySpan<HotChoiceSelection> choices)
++            HotRules rules, HotExecScratch scratch, HotAction action, ReadOnlySpan<HotChoiceSelection> choices,
++            bool reuseCurrent=false)
 +        {
 +            Edge? found = null;
 +            lock (graph.gate)
@@ -30249,9 +30262,9 @@ index 0000000..dcd9612
 +                if (parent.Actions.TryGetValue(action, out var candidates))
 +                    foreach (var candidate in candidates)
 +                    {
-+                        if (candidate.Search >= search || !choices.SequenceEqual(candidate.Choices))
++                        if ((!reuseCurrent && candidate.Search >= search) || !choices.SequenceEqual(candidate.Choices))
 +                            continue;
-+                        inherited.Add(candidate.Id);
++                        if(candidate.Search<search)inherited.Add(candidate.Id);
 +                        if (parent.Retention is {} retained)
 +                            graph.RetainLater(retained);
 +                        found = candidate;
@@ -30388,10 +30401,10 @@ index 0000000..dcd9612
 +
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotNodeArena.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotNodeArena.cs
 new file mode 100644
-index 0000000..b06306e
+index 0000000..604d16d
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotNodeArena.cs
-@@ -0,0 +1,296 @@
+@@ -0,0 +1,335 @@
 +using System.Buffers;
 +using System.Runtime.CompilerServices;
 +using System.Runtime.InteropServices;
@@ -30416,6 +30429,8 @@ index 0000000..b06306e
 +    AllGrowthTargetsSatisfied = 1 << 11,
 +    AllRelicTargetsSatisfied = 1 << 12,
 +    TheftEscaped = 1 << 13,
++    Parked = 1 << 14,
++    Expanded = 1 << 15,
 +}
 +
 +/// <summary>
@@ -30516,8 +30531,8 @@ index 0000000..b06306e
 +    public const int ChunkSize = 1 << ChunkShift; // 4,096 elements per chunk
 +    public const int ChunkMask = ChunkSize - 1;
 +
-+    private readonly List<HotSearchNode[]> _nodeChunks = [];
-+    private readonly List<HotChoiceSelection[]> _choiceChunks = [];
++    private List<HotSearchNode[]> _nodeChunks = [];
++    private List<HotChoiceSelection[]> _choiceChunks = [];
 +    private int _nodeCount;
 +    private int _choiceCount;
 +    private bool _disposed;
@@ -30530,6 +30545,43 @@ index 0000000..b06306e
 +
 +    public int Count => _nodeCount;
 +    public int ChoiceSelectionCount => _choiceCount;
++
++    internal long RetainedPathBytes => (long)_nodeChunks.Count*ChunkSize*Unsafe.SizeOf<HotSearchNode>() +
++        (long)_choiceChunks.Count*ChunkSize*Unsafe.SizeOf<HotChoiceSelection>();
++
++    internal void KeepPaths(Span<int> pending)
++    {
++        int[] remap=ArrayPool<int>.Shared.Rent(_nodeCount);
++        try
++        {
++            remap.AsSpan(0,_nodeCount).Fill(-1);
++            foreach(int id in pending)
++                for(int cursor=id;cursor>=0 && remap[cursor]==-1;cursor=GetRef(cursor).ParentId)
++                    remap[cursor]=-2;
++            using var kept=new HotNodeArena();
++            for(int i=0;i<_nodeCount;i++)
++            {
++                if(remap[i]!=-2)continue;
++                var node=GetRef(i);
++                node.ParentId=node.ParentId<0?-1:remap[node.ParentId];
++                node.ChoiceOffset=kept.AppendChoices(GetNodeChoices(in node));
++                node.Cold=null;
++                node.StateHandle=default;
++                remap[i]=kept.AddNode(in node);
++            }
++            for(int i=0;i<pending.Length;i++)pending[i]=remap[pending[i]];
++            (_nodeChunks,kept._nodeChunks)=(kept._nodeChunks,_nodeChunks);
++            (_choiceChunks,kept._choiceChunks)=(kept._choiceChunks,_choiceChunks);
++            (_nodeCount,kept._nodeCount)=(kept._nodeCount,_nodeCount);
++            (_choiceCount,kept._choiceCount)=(kept._choiceCount,_choiceCount);
++        }
++        finally {ArrayPool<int>.Shared.Return(remap);}
++    }
++
++    internal void ReleaseStates(int start)
++    {
++        for (int id=start;id<_nodeCount;id++)GetRef(id).Cold=null;
++    }
 +
 +    [MethodImpl(MethodImplOptions.AggressiveInlining)]
 +    public ref HotSearchNode GetRef(int nodeId)
@@ -30690,10 +30742,10 @@ index 0000000..b06306e
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotParallelExpander.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotParallelExpander.cs
 new file mode 100644
-index 0000000..6de2480
+index 0000000..4be83be
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotParallelExpander.cs
-@@ -0,0 +1,3895 @@
+@@ -0,0 +1,3898 @@
 +using System.Buffers;
 +using System.Runtime.CompilerServices;
 +using System.Runtime.InteropServices;
@@ -30891,6 +30943,7 @@ index 0000000..6de2480
 +    public readonly bool EnableTurnBoundaryRollouts;
 +    public readonly HotTeamPotionPolicies? TeamPotions;
 +    public readonly bool StandPatOnly;
++    public readonly bool ContinueDeferred;
 +
 +    public bool AllowAnyPotions => AllowPaidOptionalPotions || AllowZeroCostOptionalPotions || AllowForcedPotions;
 +
@@ -30905,7 +30958,7 @@ index 0000000..6de2480
 +        HotEvalMode evalMode = HotEvalMode.Balanced,
 +        bool allowEndTurn = true,
 +        bool enableTurnBoundaryRollouts = true,
-+        HotTeamPotionPolicies? teamPotions = null, bool standPatOnly = false)
++        HotTeamPotionPolicies? teamPotions = null, bool standPatOnly = false, bool continueDeferred = false)
 +    {
 +        AllowPaidOptionalPotions = allowPaidOptionalPotions;
 +        AllowZeroCostOptionalPotions = allowZeroCostOptionalPotions;
@@ -30919,6 +30972,7 @@ index 0000000..6de2480
 +        EnableTurnBoundaryRollouts = enableTurnBoundaryRollouts;
 +        TeamPotions = teamPotions;
 +        StandPatOnly=standPatOnly;
++        ContinueDeferred=continueDeferred;
 +    }
 +}
 +
@@ -31865,7 +31919,7 @@ index 0000000..6de2480
 +        var potionCosts = potionActor?.RootCosts ?? rootPotionCosts;
 +        bool allowPotions = config.AllowAnyPotions
 +            && (config.MaxPotionUses < 0 || parent.ExplicitPotionCount < config.MaxPotionUses);
-+        bool canPlayMoreThisTurn = parent.ActionsThisTurn < HotBeamRetention.MaxActionsPerTurn;
++        bool canPlayMoreThisTurn = config.ContinueDeferred || parent.ActionsThisTurn < HotBeamRetention.MaxActionsPerTurn;
 +
 +        ulong duplicateHandMask = canPlayMoreThisTurn
 +            ? ComputeDuplicateHandMask(in ws.ParentState, parentCold)
@@ -34499,7 +34553,8 @@ index 0000000..6de2480
 +            int setupCap = raw > 0 ? raw : 64;
 +            return Math.Clamp(Math.Max(setupCap, 64), 64, HotExpansionWorkspace.TurnSetupChoiceResolvedCapacity);
 +        }
-+        return Math.Clamp(raw > 0 ? raw : 18, 1, 64);
++        return Math.Clamp(raw > 0 ? raw : 18, 1,
++            config.ContinueDeferred ? HotExpansionWorkspace.ChoiceResolvedCapacity : 64);
 +    }
 +
 +    [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -42879,10 +42934,10 @@ index 0000000..77a512d
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs
 new file mode 100644
-index 0000000..78cbcf8
+index 0000000..8136714
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs
-@@ -0,0 +1,3030 @@
+@@ -0,0 +1,3067 @@
 +using System.Buffers;
 +using System.Diagnostics;
 +
@@ -42953,7 +43008,7 @@ index 0000000..78cbcf8
 +/// turn-boundary packed-state compaction (exact 1 MiB power-of-2 slabs), and Anytime Progressive Preview via
 +/// <c>onPreliminaryResult</c>.
 +/// </summary>
-+internal static class HotSearchCoordinator
++internal static partial class HotSearchCoordinator
 +{
 +    private const int DefaultMaxSearchTurns = 28;
 +    private const int BossExtendedMaxSearchTurns = 40;
@@ -43268,6 +43323,8 @@ index 0000000..78cbcf8
 +            bool stage1PhaseACompletedCleanly = false;
 +            bool stage1PhaseALosslesslyExhausted = false;
 +
++            var deferred=policy.ContinueFrontier?new HotDeferredFrontier():null;
++            int firstInPass=0;
 +            var phaseTraces=policy.ObservePhaseRoute==null
 +                ? null : new List<(HotAction[] Actions,HotChoiceSelection[][] Choices)>();
 +
@@ -43352,7 +43409,13 @@ index 0000000..78cbcf8
 +                EnsureBestMaterializedBeforeReset();
 +                if (materializedBest is { CombatOutcome: not HotCombatOutcome.Ongoing })
 +                    PublishMaterializedBest(completedEscalationStage);
-+                ResetSearchStateForNextPass(nodeArena, mainStateArena, compactStateArena, tt, expander);
++                if(deferred!=null)
++                {
++                    nodeArena.ReleaseStates(firstInPass);
++                    firstInPass=nodeArena.Count;
++                }
++                ResetSearchStateForNextPass(nodeArena, mainStateArena, compactStateArena, tt, expander,
++                    keepPaths:deferred!=null);
 +            }
 +
 +            bool RunAdaptiveStage(
@@ -43491,7 +43554,8 @@ index 0000000..78cbcf8
 +                        enableTurnBoundaryRollouts: policy.EnableTurnBoundaryRollouts,
 +                        rolloutHorizonTurns: rolloutHorizonTurns,
 +                        allowDeathSaveRescue: allowDeathSaveRescue, alternatives: phaseAOptions,
-+                        onCompletedTurnPreview: useNodeBudgets && stageNumber == 1 && onPreliminaryResult != null ? PublishCompletedTurn : null);
++                        onCompletedTurnPreview: useNodeBudgets && stageNumber == 1 && onPreliminaryResult != null ? PublishCompletedTurn : null,
++                        deferred:deferred);
 +
 +                    hadCapacityRejection |= phaseA.CapacityBounded || phaseA.RolloutStats.RolloutCapacityDrops != 0;
 +                    AccumulatePassTotals(phaseA,
@@ -43666,7 +43730,7 @@ index 0000000..78cbcf8
 +                    transitionOffset: totalTransitions,
 +                    enableTurnBoundaryRollouts: policy.EnableTurnBoundaryRollouts,
 +                    rolloutHorizonTurns: rolloutHorizonTurns,
-+                    allowDeathSaveRescue: phaseBAllowDeathSaveRescue, alternatives: phaseBOptions);
++                    allowDeathSaveRescue: phaseBAllowDeathSaveRescue, alternatives: phaseBOptions,deferred:deferred);
 +
 +                retention.RelaxZeroPotionReserve = false;
 +                retention.MinZeroPotionReservePercent = 0;
@@ -43984,7 +44048,21 @@ index 0000000..78cbcf8
 +
 +            finalResult.HadCapacityRejection = hadCapacityRejection;
 +            EmitRolloutDiagnostics(in totalRolloutStats, policy);
-+            return finalResult;
++            if(deferred==null || deferred.Root<0)
++                return finalResult;
++
++            // The root may still have options excluded by the fast pass's potion
++            // and choice policies. Put that work behind the actual parked branches.
++            finalResult.DeferredSearchRunning=true;
++            onPreliminaryResult?.Invoke(finalResult.CloneAsPreliminary(completedEscalationStage));
++            if(reserveForPaidPotions || deferred.Count==0 && !finalResult.WasLosslesslyExhausted)
++                deferred.Park(nodeArena,deferred.Root,incomplete:true);
++            nodeArena.ReleaseStates(firstInPass);
++            mainStateArena.Reset();compactStateArena.Reset();tt.ResetForNextPass();
++            return ContinueDeferred(root,displayNames,battleDamage,policy,rootBundle,in hotPolicy,in evalLookup,
++                rootPotionCosts,nodeArena,deferred,expander,mainStateArena,tt,requestClock,finalResult,
++                bestPassKey,hasBestPass && finalResult.CombatOutcome!=HotCombatOutcome.Ongoing,
++                ref sharedIncumbent,progressCallback,onPreliminaryResult,cancellationToken);
 +        }
 +        finally
 +        {
@@ -44078,7 +44156,8 @@ index 0000000..78cbcf8
 +        int rolloutHorizonTurns = 4,
 +        bool allowDeathSaveRescue = false,
 +        HotPhaseOptions? alternatives = null,
-+        Action<int, HotRouteKey, HotWaveStats, int>? onCompletedTurnPreview = null)
++        Action<int, HotRouteKey, HotWaveStats, int>? onCompletedTurnPreview = null,
++        HotDeferredFrontier? deferred=null)
 +    {
 +        Stopwatch passClock = Stopwatch.StartNew();
 +        int gen0Start = GC.CollectionCount(0);
@@ -44183,6 +44262,7 @@ index 0000000..78cbcf8
 +        };
 +
 +        int rootNodeId = nodeArena.AddNode(in rootNode);
++        if(deferred is {Root:<0})deferred.Root=rootNodeId;
 +        HotRouteKey rootKey = HotRouteQuality.Capture(in rootNode, in hotPolicy);
 +
 +        int effectiveMaxCardBranches = ResolveEffectiveMaxCardBranches(profile.MaxCardBranchesPerNode);
@@ -44436,6 +44516,7 @@ index 0000000..78cbcf8
 +                            allowDeathSaveRescue: allowDeathSaveRescue);
 +                        if (setupKept < nextStepCandidates.Count || nextStepCandidates.Count > beamWidth)
 +                            anyLossyTruncation = true;
++                        deferred?.ParkExcluded(nodeArena,nextStepCandidates,pruneOutBuf.AsSpan(0,setupKept));
 +                        for (int i = 0; i < setupKept; i++)
 +                            currentTurnFrontier.Add(pruneOutBuf[i]);
 +                    }
@@ -44535,7 +44616,10 @@ index 0000000..78cbcf8
 +                    if (waveCount <= 0)
 +                        break;
 +                    if (waveCount < activeFrontier.Count)
++                    {
 +                        anyLossyTruncation = true;
++                        deferred?.Park(nodeArena,System.Runtime.InteropServices.CollectionsMarshal.AsSpan(activeFrontier)[waveCount..]);
++                    }
 +
 +                    nextStepCandidates.Clear();
 +                    victories.Clear();
@@ -44545,6 +44629,7 @@ index 0000000..78cbcf8
 +                    ReadOnlySpan<int> parentSlice = System.Runtime.InteropServices.CollectionsMarshal
 +                        .AsSpan(activeFrontier)[..waveCount];
 +
++                    int truncationsBefore=stats.BranchTruncations;
 +                    long waveBegin = turnBoundaryRolloutsActive ? Stopwatch.GetTimestamp() : 0;
 +                    expander.ExpandAndCommitWave(
 +                        parentSlice,
@@ -44567,6 +44652,7 @@ index 0000000..78cbcf8
 +                        ref stats,
 +                        budget.CancellationToken);
 +
++                    deferred?.MarkExpanded(nodeArena,parentSlice,stats.BranchTruncations!=truncationsBefore,limitedActions:true);
 +                    if (waveBegin != 0)
 +                        rolloutStats.MainWaveTicks += Stopwatch.GetTimestamp() - waveBegin;
 +                    expandedThisTurn += waveCount;
@@ -44623,6 +44709,7 @@ index 0000000..78cbcf8
 +                    if (kept < nextStepCandidates.Count || nextStepCandidates.Count > effectiveMidTurnWidth)
 +                        anyLossyTruncation = true;
 +
++                    deferred?.ParkExcluded(nodeArena,nextStepCandidates,pruneOutBuf.AsSpan(0,kept));
 +                    activeFrontier.Clear();
 +                    for (int i = 0; i < kept; i++)
 +                        activeFrontier.Add(pruneOutBuf[i]);
@@ -44927,6 +45014,7 @@ index 0000000..78cbcf8
 +                if (nextKept < nextTurnCandidates.Count || nextTurnCandidates.Count > effectiveTurnBoundaryWidth)
 +                    anyLossyTruncation = true;
 +
++                deferred?.ParkExcluded(nodeArena,nextTurnCandidates,pruneOutBuf.AsSpan(0,nextKept));
 +                currentTurnFrontier.Clear();
 +                bool layerProgressed = false;
 +                bool enemyHpDecreased = false;
@@ -45007,6 +45095,10 @@ index 0000000..78cbcf8
 +        }
 +        finally
 +        {
++            deferred?.Park(nodeArena,System.Runtime.InteropServices.CollectionsMarshal.AsSpan(currentTurnFrontier));
++            deferred?.Park(nodeArena,System.Runtime.InteropServices.CollectionsMarshal.AsSpan(activeFrontier));
++            deferred?.Park(nodeArena,System.Runtime.InteropServices.CollectionsMarshal.AsSpan(nextStepCandidates));
++            deferred?.Park(nodeArena,System.Runtime.InteropServices.CollectionsMarshal.AsSpan(nextTurnCandidates));
 +            retention.AllowDeathSaveRescue = prevAllowDeathSaveRescue;
 +            ArrayPool<int>.Shared.Return(pruneOutBuf, clearArray: false);
 +            ArrayPool<int>.Shared.Return(shortlistBuf, clearArray: false);
@@ -45618,9 +45710,9 @@ index 0000000..78cbcf8
 +        PackedStateArena mainStateArena,
 +        PackedStateArena compactStateArena,
 +        HotTranspositionTable tt,
-+        HotParallelExpander expander)
++        HotParallelExpander expander,bool keepPaths=false)
 +    {
-+        nodeArena.Reset();
++        if(!keepPaths)nodeArena.Reset();
 +        mainStateArena.Reset();
 +        compactStateArena.Reset();
 +        tt.ResetForNextPass();
@@ -88349,3 +88441,294 @@ index d5e4392..94d396f 100644
          PanachePredictionState ordinarySentinelState = simulator.StateStore.Get(
              ordinarySentinel,
              () => new PanachePredictionState(ordinarySentinel));
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotDeferredFrontier.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotDeferredFrontier.cs
+new file mode 100644
+index 0000000..b3c6707
+--- /dev/null
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotDeferredFrontier.cs
+@@ -0,0 +1,285 @@
++using System.Buffers;
++using System.Diagnostics;
++using System.Runtime.InteropServices;
++
++namespace CoopBots.Kernel.ReferenceHot;
++
++internal sealed class HotDeferredFrontier
++{
++    private readonly Queue<int> pending = new();
++    private readonly HashSet<int> selected = [];
++    internal int Count => pending.Count;
++    internal int Root = -1;
++    internal long Bytes => pending.EnsureCapacity(0)*sizeof(int)+(long)selected.EnsureCapacity(0)*16;
++
++    internal void CompactPaths(HotNodeArena arena)
++    {
++        int[] active=pending.ToArray();
++        arena.KeepPaths(active);
++        pending.Clear();
++        foreach(int id in active)pending.Enqueue(id);
++        pending.TrimExcess();
++        selected.Clear();selected.TrimExcess();
++    }
++
++    internal void Pop(List<int> parents,int width)
++    {
++        parents.Clear();
++        while(parents.Count<width && pending.TryDequeue(out int node))
++            parents.Add(node);
++    }
++
++    internal void Park(HotNodeArena arena,int id,bool incomplete=false)
++    {
++        ref var node=ref arena.GetRef(id);
++        if(node.IsTerminal || (node.Flags & HotNodeFlags.Parked)!=0 ||
++            !incomplete && (node.Flags & HotNodeFlags.Expanded)!=0)return;
++        node.Flags|=HotNodeFlags.Parked;
++        pending.Enqueue(id);
++    }
++
++    internal void Park(HotNodeArena arena,ReadOnlySpan<int> nodes)
++    {
++        foreach(int id in nodes)Park(arena,id);
++    }
++
++    internal void ParkExcluded(HotNodeArena arena,List<int> candidates,ReadOnlySpan<int> kept)
++    {
++        if(candidates.Count==kept.Length)return;
++        selected.Clear();
++        foreach(int id in kept)selected.Add(id);
++        foreach(int id in candidates)
++            if(!selected.Contains(id))Park(arena,id);
++    }
++
++    internal void MarkExpanded(HotNodeArena arena,ReadOnlySpan<int> nodes,bool incomplete,bool limitedActions=false)
++    {
++        foreach(int id in nodes)
++        {
++            arena.GetRef(id).Flags|=HotNodeFlags.Expanded;
++            if(incomplete || limitedActions && arena.GetRef(id).ActionsThisTurn>=HotBeamRetention.MaxActionsPerTurn)
++                Park(arena,id,incomplete:true);
++        }
++    }
++}
++
++internal static partial class HotSearchCoordinator
++{
++    // The scored beam and the parked frontier share the arena and transition
++    // cache. Only active wave boards need a packed state handle.
++    private static SolverResult ContinueDeferred(
++        CombatRootSnapshot root,SolverDisplayNames names,BattleDamageSnapshot damage,
++        SearchPolicySnapshot policy,HotRootBundle bundle,in HotSearchPolicy hotPolicy,in HotEvalLookup lookup,
++        short[] potionCosts,HotNodeArena arena,HotDeferredFrontier deferred,HotParallelExpander expander,
++        PackedStateArena states,HotTranspositionTable table,Stopwatch clock,
++        SolverResult best,HotRouteKey bestKey,bool hasBest,ref HotIncumbentBound incumbent,
++        Action<SolverProgress>? progress,Action<SolverResult>? preview,CancellationToken token)
++    {
++        bool supported=true;
++        bool allowOptional=hotPolicy.EffectivePotionPolicy!=SolverPotionPolicy.Disabled;
++        var wave=new HotWaveExpansionConfig(allowOptional,allowOptional,hotPolicy.HasForcedDirectives,
++            -1,0,HotExpansionWorkspace.ChoiceResolvedCapacity,HotExpansionWorkspace.ChoiceResolvedCapacity,
++            enableTurnBoundaryRollouts:false,teamPotions:hotPolicy.TeamPotions,continueDeferred:true);
++        var parents=new List<int>(Stage1AdaptiveWidth);
++        var plays=new List<int>();
++        var ends=new List<int>();
++        var wins=new List<int>();
++        var path=new List<int>();
++        HotExecScratch scratch=new();
++        byte[] buffer=ArrayPool<byte>.Shared.Rent(HotLimits.MaxPackedStateBytes);
++        long baseTransitions=best.TotalTransitionCount;
++        long baseNodes=best.TotalExpandedNodes;
++        long transitions=0,nodes=0,choices=0;
++        long baseChoices=best.TotalChoiceBranchesEvaluated;
++        int rootTurn=root.StartTurnNumber;
++        long nextProgress=0;
++        var reader=policy.RetainedExecution;
++        long memoryLimit=reader?.MemoryLimit??long.MaxValue;
++        int cacheStart=arena.Count;
++        bool disableTt=(policy.TranspositionPruningDisabledMask&1)!=0;
++        long cachedColdBytes=0;
++
++        try
++        {
++            while(deferred.Count>0)
++            {
++                if(arena.RetainedPathBytes+deferred.Bytes+states.TotalCommittedBytes+cachedColdBytes>memoryLimit)
++                {
++                    arena.ReleaseStates(cacheStart);
++                    cacheStart=arena.Count;cachedColdBytes=0;
++                    states.Reset();table.ResetForNextPass();
++                    if(arena.RetainedPathBytes+deferred.Bytes>memoryLimit)
++                    {
++                        deferred.CompactPaths(arena);
++                        cacheStart=arena.Count;
++                    }
++                }
++                reader?.ReportFrontierBytes(arena.RetainedPathBytes+deferred.Bytes+states.TotalCommittedBytes+cachedColdBytes);
++                policy.RequestWave?.Invoke(clock,token);
++                token.ThrowIfCancellationRequested();
++                deferred.Pop(parents,Stage1AdaptiveWidth);
++                int write=0;
++                for(int i=0;i<parents.Count;i++)
++                {
++                    int id=parents[i];
++                    if(id<cacheStart)
++                    {
++                        if(!RestoreDeferred(bundle,arena,states,reader,id,path,scratch,buffer,ref transitions))
++                        {
++                            supported=false;
++                            continue;
++                        }
++                        if(!disableTt && !AdmitRestoredDeferred(in arena.GetRef(id),in hotPolicy,states,table))
++                        {
++                            arena.GetRef(id).Cold=null;
++                            continue;
++                        }
++                    }
++                    parents[write++]=id;
++                }
++                parents.RemoveRange(write,parents.Count-write);
++                int firstChild=arena.Count;
++                var stats=default(HotWaveStats);
++                var frozen=incumbent;
++                int fallback=-1;
++                bool hasFallback=false;
++                var fallbackKey=default(HotRouteKey);
++                expander.ExpandAndCommitWave(CollectionsMarshal.AsSpan(parents),arena,states,table,bundle.Rules,
++                    hotPolicy,lookup,potionCosts,wave,frozen,disableTt,plays,ends,wins,
++                    ref fallback,ref fallbackKey,ref hasFallback,ref stats,token);
++                transitions+=stats.Transitions;
++                nodes+=stats.ExpandedParents;
++                choices+=stats.ChoiceBranches;
++                supported&=stats.CapacityExceededDrops==0 && stats.BranchTruncations==0;
++
++                int winner=hasFallback?fallback:-1;
++                var winnerKey=hasFallback?fallbackKey:default;
++                foreach(int id in wins)
++                {
++                    var key=HotRouteQuality.Capture(in arena.GetRef(id),in hotPolicy);
++                    if(HotPotionPolicy.SatisfiesHardConstraints(in key,in hotPolicy) &&
++                        (winner<0 || HotRouteQuality.IsBetter(in key,in winnerKey,in hotPolicy)))
++                    {winner=id;winnerKey=key;}
++                }
++                if(winner>=0 && (!hasBest || HotRouteQuality.IsBetter(in winnerKey,in bestKey,in hotPolicy)))
++                {
++                    hasBest=true;bestKey=winnerKey;
++                    var outcome=default(HotPassOutcome) with {
++                        BestNodeId=winner,BestKey=bestKey,HasBest=true,HasVictory=arena.GetRef(winner).IsVictory,
++                        SearchedTurns=Math.Max(1,arena.GetRef(winner).Turn-rootTurn+1),Stats=stats
++                    };
++                    best=MaterializePassResult(root,names,damage,policy,bundle,in hotPolicy,potionCosts,
++                        arena,in outcome,table,baseNodes+nodes,baseTransitions+transitions,
++                        baseChoices+choices,best.TotalWorkerAllocatedBytes,clock.Elapsed,0,0);
++                    best.DeferredSearchRunning=true;
++                    preview?.Invoke(best.CloneAsPreliminary(escalationStage:best.EscalationStage));
++                }
++
++                deferred.MarkExpanded(arena,CollectionsMarshal.AsSpan(parents),incomplete:false);
++                plays.AddRange(ends);
++                plays.Sort((left,right)=>{
++                    int score=arena.GetRef(right).Score.CompareTo(arena.GetRef(left).Score);
++                    return score!=0?score:left.CompareTo(right);
++                });
++                deferred.Park(arena,CollectionsMarshal.AsSpan(plays));
++                foreach(int parent in parents)
++                {
++                    if(parent>=cacheStart)cachedColdBytes-=HotExecutionGraph.EstimateColdBytes(arena.GetRef(parent).Cold);
++                    arena.GetRef(parent).Cold=null;
++                }
++                for(int id=firstChild;id<arena.Count;id++)
++                {
++                    ref var child=ref arena.GetRef(id);
++                    if(child.IsTerminal)child.Cold=null;
++                    else cachedColdBytes+=HotExecutionGraph.EstimateColdBytes(child.Cold);
++                }
++                plays.Clear();ends.Clear();wins.Clear();
++
++                if(progress!=null && clock.ElapsedMilliseconds>=nextProgress)
++                {
++                    nextProgress=clock.ElapsedMilliseconds+HotSearchConstants.ProgressUiIntervalMilliseconds;
++                    progress(new SolverProgress(rootTurn,rootTurn,0,0,(int)Math.Min(int.MaxValue,nodes),
++                        baseNodes+nodes,int.MaxValue,deferred.Count,0,clock.ElapsedMilliseconds,
++                        "正在搜索路线",best.ComparisonQuality,RequestBudgetMilliseconds:0,TotalTransitions:baseTransitions+transitions));
++                }
++            }
++        }
++        finally
++        {
++            reader?.ReportFrontierBytes(0);
++            ArrayPool<byte>.Shared.Return(buffer);
++        }
++
++        best.TotalExpandedNodes=baseNodes+nodes;
++        best.TotalTransitionCount=baseTransitions+transitions;
++        best.TotalChoiceBranchesEvaluated=baseChoices+choices;
++        best.TotalSearchElapsed=clock.Elapsed;
++        best.DeferredSearchRunning=false;
++        best.WasLosslesslyExhausted=supported;
++        best.HadCapacityRejection=!supported;
++        return best;
++    }
++
++    private static bool AdmitRestoredDeferred(in HotSearchNode node,in HotSearchPolicy policy,
++        PackedStateArena states,HotTranspositionTable table)
++    {
++        var probe=new HotTtProbeData(node.Hash,node.Score,node.HpLost,node.PotionStrategicCost,
++            node.ActionCount,(ushort)(node.PotionMask&policy.ForcedPotionSlotMask),node.PotionCount,
++            node.DeathSaveUseCount,node.OptionalPaidPotionCount,node.AlchemizeCount,
++            node.DeathSaveHpRestored,node.ExplicitPotionCount>0);
++        if(table.CheckDominance(in probe,states.GetSpan(node.StateHandle),node.Cold,states,out int slot)==HotTtResult.Dominated)
++            return false;
++        table.InsertAdmitted(in probe,node.StateHandle,node.Cold,states,slot);
++        return true;
++    }
++
++    private static bool RestoreDeferred(HotRootBundle bundle,HotNodeArena arena,PackedStateArena states,
++        HotExecutionGraph.Reader? reader,int id,List<int> path,HotExecScratch scratch,byte[] buffer,ref long transitions)
++    {
++        path.Clear();
++        for(int cursor=id;arena.GetRef(cursor).ParentId>=0;cursor=arena.GetRef(cursor).ParentId)path.Add(cursor);
++        var state=bundle.RootState;
++        var cold=bundle.RootCold;
++        var rules=bundle.Rules;
++        for(int i=path.Count-1;i>=0;i--)
++        {
++            ref readonly var node=ref arena.GetRef(path[i]);
++            ref readonly var parent=ref arena.GetRef(node.ParentId);
++            var view=state;
++            var viewCold=cold;
++            var actorRules=rules;
++            if(cold?.Team is {} team && node.Action.Kind!=HotActionKind.TurnSetup)
++            {
++                actorRules=team.Read(node.Action.PlayerSeat,ref view,out viewCold);
++                viewCold=(viewCold??new()) with {Team=team};
++            }
++            int length=HotStatePacker.Pack(ref state,ref cold,buffer,canonicalize:true);
++            if(cold?.Team==null)
++            {
++                view=state;viewCold=cold;
++                HotParallelExpander.AssignDeterministicCardUids(ref view);
++            }
++            var retained=reader?.FindReplayParent(rules,parent.Hash,buffer.AsSpan(0,length),cold);
++            var selected=arena.GetNodeChoices(in node);
++            transitions++;
++            var result=retained==null?
++                HotCombatEngine.Step(ref view,ref viewCold,actorRules,scratch,node.Action,selected):
++                reader!.Step(retained,ref view,ref viewCold,actorRules,scratch,node.Action,selected,reuseCurrent:true);
++            if(!result.Executed || result.Outcome!=HotCombatOutcome.Ongoing)return false;
++            state=view;cold=viewCold;
++            if(cold?.Team is {} after)
++                cold=cold with {Team=after.AddPaidPotionCost(node.Action.PlayerSeat,
++                    node.PotionStrategicCost-parent.PotionStrategicCost,node.OptionalPaidPotionCount-parent.OptionalPaidPotionCount),
++                    TeamEvaluation=null};
++        }
++
++        ref var target=ref arena.GetRef(id);
++        int size=HotStatePacker.ComputePackedSize(in state);
++        int written=HotStatePacker.Pack(ref state,ref cold,states.Reserve(size),canonicalize:true);
++        var handle=states.CommitReserved(written);
++        if(HotHash.ComputeHash(states.GetSpan(handle),cold)!=target.Hash)return false;
++        target.StateHandle=handle;
++        target.Cold=cold;
++        return true;
++    }
++}
