@@ -247,7 +247,6 @@ internal sealed partial class Advisor
         var outcome=line.Ending is {Verified:true} record?(record.Victory?HudOutcome.Win:HudOutcome.Loss):HudOutcome.Unknown;
         var goal=GoalResult.For(line.Ending);
         var battleGoal=origin!=null?goal?.FromBattleStart(origin,(owner??this).battleStartMaxHp):null;
-        if((battleGoal??goal)?.Label() is {Length:>0} objective)summary=objective+"  ·  "+summary;
         var model=new HudPlan(choiceOrigin?.TurnNumber??rootRound,line.EndTurn,seats,route,summary,string.Join("\n",line.Risks),
             kills,line.Rounds,line.EnemyHp,seats.Sum(s=>(s.ToEnd??0)+(owner?.PastLoss(s.Id)??0)),Ui.Terms(line),Ui.Language,
             goal,targets,moves,outcome){BattleGoal=battleGoal==goal?null:battleGoal,VerifiedPrefix=line.VerifiedPrefix};
@@ -415,7 +414,7 @@ internal sealed partial class Advisor
             MinimumLossProven:supportedLoss && snapshot!.MinimumLossProven,ZeroLossProven:HasZeroLossWin(ending,plan),
             ProofPercent:sameResult?snapshot!.ProofPercent:null,MemoryWaiting:waiting,ProofDone:sameResult?snapshot!.ProofDone:0,
             ProofTotal:sameResult?snapshot!.ProofTotal:0,ProofBlocked:sameResult && snapshot!.ProofBlocked,
-            ProofCoverage:sameResult?snapshot!.ProofCoverage:null);
+            ProofCoverage:sameResult?snapshot!.ProofCoverage:null,Goal:plan?.BattleGoal??plan?.Goal);
     }
 
     // Display proof for the HP-loss metric. This does not certify the worker's

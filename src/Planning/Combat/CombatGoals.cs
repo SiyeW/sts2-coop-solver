@@ -11,18 +11,11 @@ namespace CoopSolver;
 
 internal enum CombatGoal { None, Card, Gold, Training, MaxHp }
 
-// Kept alongside the combat ending: escaping can settle the battle without
-// meeting its objective. Labels are translated on the viewer's game client.
+// Escaping can settle the battle without meeting its objective.
 internal sealed record GoalResult(CombatGoal Kind,int Lost,bool Escaped=false)
 {
-    internal string Label()=>Kind switch
-    {
-        CombatGoal.Card=>Lost>0?Ui.Text("ui.002",Lost):Escaped?Ui.Text("ui.003"):Ui.Text("ui.004"),
-        CombatGoal.Gold=>Lost>0?Ui.Text("ui.005",Lost):Escaped?Ui.Text("ui.006"):Ui.Text("ui.007"),
-        CombatGoal.Training=>Escaped?Ui.Text("ui.008"):Ui.Text("ui.009"),
-        CombatGoal.MaxHp when Lost>0=>Ui.Text("ui.010",Lost),
-        _=>""
-    };
+    internal bool TimedOut=>Kind==CombatGoal.Training && Escaped;
+
     private static readonly ConditionalWeakTable<GoalResult,Dictionary<ulong,int>> finalMaxHp=new();
 
     internal GoalResult FromBattleStart(KernelSession origin,IReadOnlyDictionary<ulong,int> startMaxHp)

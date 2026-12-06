@@ -46,6 +46,15 @@ internal static partial class Ui
         _=>raw??""
     };
 
+    internal static string? RouteConsequence(GoalResult? goal)=>goal switch
+    {
+        {Kind:CombatGoal.Card,Lost:>0}=>Text("route.card_stolen"),
+        {Kind:CombatGoal.Gold,Lost:>0}=>Text("route.gold_lost",goal.Lost),
+        {Kind:CombatGoal.MaxHp,Lost:>0}=>Text("route.max_hp_lost",goal.Lost),
+        {TimedOut:true}=>Text("route.training_timeout"),
+        _=>null
+    };
+
     // Persist the model's localization key with its displayed name. Receivers resolve
     // names in their own game, including installed mods, without changing game locale.
     internal static HudTerm[] Terms(InteractiveSearch.Line line)
