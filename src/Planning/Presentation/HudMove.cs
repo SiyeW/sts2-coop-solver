@@ -76,13 +76,23 @@ internal sealed record HudCardLabel(string Id,int Upgrade,HudCardModifier[]? Mod
     }
 }
 
-internal sealed record HudPick(int Seat,HudCardLabel[] Cards)
+internal sealed record HudPick(int Seat,HudCardLabel[] Cards,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    bool Discard=false)
 {
+    internal static bool IsDiscard(KernelChoice? choice)=>choice?.Effect is "Discard" or "DiscardAndDraw";
+
+    internal static string Selection(HudCardLabel[] cards,bool discard,bool legacy=false)
+    {
+        if(cards.Length==0)return legacy?"跳过选择":Ui.Text("format.025");
+        string names=string.Join(legacy?"、":Ui.Text("ui.044"),cards.Select(card=>card.Text(legacy)));
+        if(legacy)return (discard?"丢弃 ":"选 ")+names;
+        return Ui.AfterCaptionPrefix(Ui.Text(discard?"format.023":"route.choose"),names);
+    }
+
     internal string Text(int actor=0,bool legacy=false)
     {
-        string cards=string.Join(legacy?"、":Ui.Text("ui.044"),Cards.Select(card=>card.Text(legacy)));
-        string label=Cards.Length==0?(legacy?"跳过选择":Ui.Text("format.025")):
-            legacy?"选 "+cards:Ui.AfterCaptionPrefix(Ui.Text("route.choose"),cards);
+        string label=Selection(Cards,Discard,legacy);
         return Seat==actor?label:legacy?$"P{Seat} {label}":Ui.SeatCaption(Seat,label);
     }
 }

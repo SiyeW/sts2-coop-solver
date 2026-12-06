@@ -808,7 +808,7 @@ internal sealed class CombatHud
         bool trustedMenuRoute=f.CanCarryRoute && menu?.Prompts.Any(prompt=>prompt.Chooser==me)==true &&
             (f.Plan is {Party.Length:1} && f.Executed?.Round==combatRound ||
                 f.Graphs?.Any(report=>report.Round==combatRound && report.Graph is {Conservative:false})==true);
-        if(noChoiceHint && !trustedMenuRoute)
+        if(noChoiceHint && !trustedMenuRoute && !f.HasPendingChoice(me) && f.CarriedRoutes?.HasPendingChoice(me)!=true)
         {
             menu=null;
             f=f with {Plan=null,Realtime=f.Realtime?.WithoutRoute(),Graphs=null,RouteDiverged=false};

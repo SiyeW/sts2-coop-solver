@@ -34,11 +34,7 @@ internal sealed record HudRouteProjection(HudGraphAction[] Actions,HudRouteProje
                 int seat=Array.FindIndex(graph.Party,member=>member.Id==hint.Chooser);
                 if(seat<0)continue;
                 int? step=byPrompt.TryGetValue(i,out int bound)?bound:null;
-                var text=hint.Text();
-                if(text==null && step is int dependency &&
-                    graph.Dependencies.Any(edge=>edge.Before==dependency && destinations.ContainsKey(edge.After)))
-                    text=Ui.Text("route.choice");
-                if(text==null)continue;
+                if(hint.Text() is not {} text)continue;
                 prompts.Add(new(step,seat,text));
                 if(step.HasValue)sources.Add(step.Value,new(step.Value,seat,text));
             }

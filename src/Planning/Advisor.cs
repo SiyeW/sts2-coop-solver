@@ -107,7 +107,6 @@ internal sealed partial class Advisor(SceneTree tree)
             CloseImplicitBoundaryChoices(room);
             RefreshOpeningMenu(room);
         }
-        RefreshChoice();
         if (openingChecked && observedBoard!=null && !running && liveAdvisor?.running!=true && search==null && replay==null && !requested && !switchRequested && Environment.TickCount64<nextCheck && !Input.IsKeyPressed(Key.F8))return;
         nextCheck = Environment.TickCount64 + 100;
         var manager = CombatManager.Instance;
@@ -384,9 +383,6 @@ internal sealed partial class Advisor(SceneTree tree)
         return s.Append('\n').Append(FormatSteps(board,r.Script,startRound,frozen)).ToString();
     }
 
-    internal static string ChoiceNames(KernelChoice choice,bool live=false)=>
-        choice.Cards.Count==0?"（跳过）":string.Join("、",ChoiceCards(choice,live).Select(card=>card.Text(legacy:true)));
-
     internal static HudCardLabel[] ChoiceCards(KernelChoice choice,bool live=false)
     {
         return choice.Cards.Select(c=>{
@@ -419,7 +415,7 @@ internal sealed partial class Advisor(SceneTree tree)
         void AppendChoice(KernelChoice choice)
         {
             int seat=board.Players.ToList().FindIndex(p=>p.NetId==choice.Owner)+1;
-            s.Append("〔P").Append(seat).Append(choice.Cards.Count==0?" 跳过选择":" 选 "+ChoiceNames(choice)).Append("〕");
+            s.Append("〔").Append(new HudPick(seat,ChoiceCards(choice),HudPick.IsDiscard(choice)).Text(legacy:true)).Append("〕");
         }
         for(int index=0;index<route.Count;index++)
         {

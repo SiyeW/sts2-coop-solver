@@ -17,6 +17,7 @@ internal static partial class Ui
         ["跳过选择"]="format.025",
         ["添加重放 "]="format.024",
         ["弃掉 "]="format.023",
+        ["丢弃 "]="format.023",
         ["取回 "]="format.022",
         ["消耗 "]="format.021",
         ["选择 "]="format.020",
@@ -55,6 +56,7 @@ internal static partial class Ui
         if(raw=="选择")return Text("route.choice");
         string prefix="";
         if(raw.StartsWith("选 ",StringComparison.Ordinal)){prefix=Text("route.choose");raw=raw[2..];}
+        if(raw.StartsWith("丢弃 ",StringComparison.Ordinal)){prefix=Text("format.023");raw=raw[3..];}
         if(raw.StartsWith("用药 ",StringComparison.Ordinal)){prefix=Text("route.use");raw=raw[3..];}
         if(!UsesHanSpacing)
             raw=Regex.Replace(raw,@"（([左右])(\d+)(?:上(\d+))?）",m=>

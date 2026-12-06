@@ -455,7 +455,7 @@ internal sealed partial class Advisor
         return pending.Probe?.Finished==true?ChoiceAdvice.NoRecommendation:ChoiceAdvice.Unavailable;
     }
 
-    private static bool IsEndChoice(KernelChoice choice)=>choice.Timing is "PlayerTurnEnd" or "EnemyTurn";
+    internal static bool IsEndChoice(KernelChoice choice)=>choice.Timing is "PlayerTurnEnd" or "EnemyTurn";
 
     private void RefreshVisibleOffer(PendingHand pending)
     {
@@ -490,7 +490,7 @@ internal sealed partial class Advisor
                 if(choice!=null && !NativeAutoMenu.MatchesVisibleOffer(choice))choice=null;
                 if(choice==null && potionName==null && action is not PlayCardAction)continue;
                 prompts.Add(new(action.OwnerId,menu.Owner,potionName,potion==null?-1:checked((int)potion.PotionIndex),
-                    choice==null?null:ChoiceCards(choice,live:true),choice?.Effect is "Discard" or "DiscardAndDraw",
+                    choice==null?null:ChoiceCards(choice,live:true),HudPick.IsDiscard(choice),
                     potion?.State==GameActionState.Finished || action is PlayCardAction && ReferenceEquals(routeInputInFlight,action),
                     choice,(action as PlayCardAction)?.CardModelId.Entry,
                     choice==null?null:ChoiceLayout.For(choice),NativeChoiceId:menu.Id));
@@ -502,7 +502,7 @@ internal sealed partial class Advisor
                 if(!openingMenuIds.Any(menu=>menu.Key.Owner==choice.Owner && menu.Value==choice.Source) ||
                     !NativeAutoMenu.MatchesVisibleOffer(choice))continue;
                 prompts.Add(new(choice.Owner,choice.Owner,null,-1,ChoiceCards(choice,live:true),
-                    choice.Effect=="DiscardAndDraw",Contract:choice,BeforeCombatActions:true));
+                    HudPick.IsDiscard(choice),Contract:choice,BeforeCombatActions:true));
             }
         if(prompts.Count==0)return null;
         var party=room.Players.Select((player,index)=>new HudSeat(player.NetId,playerNames.ElementAtOrDefault(index)??$"P{index+1}",
