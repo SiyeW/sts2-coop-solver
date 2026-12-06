@@ -11124,10 +11124,10 @@ index 0000000..3bd7899
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/SearchPolicySnapshot.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/SearchPolicySnapshot.cs
 new file mode 100644
-index 0000000..ed4a20b
+index 0000000..a963c97
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/SearchPolicySnapshot.cs
-@@ -0,0 +1,89 @@
+@@ -0,0 +1,91 @@
 +namespace CoopBots.Kernel.ReferenceHot;
 +
 +internal sealed record SearchPolicySnapshot(
@@ -11154,6 +11154,8 @@ index 0000000..ed4a20b
 +    internal Action<Func<SolverResult>>? ObservePhaseRoute { get; init; }
 +    internal HotExecutionGraph.Reader? RetainedExecution { get; init; }
 +    internal Action<System.Diagnostics.Stopwatch,CancellationToken>? RequestWave { get; init; }
++    internal Action<long>? ObserveTransitions { get; init; }
++    internal Action<int>? ObserveRolloutSteps { get; init; }
 +    internal Func<int>? AvailableWorkers { get; init; }
 +    internal bool UseNodeBudgets { get; init; }
 +    internal bool ContinueFrontier { get; init; }
@@ -37864,10 +37866,10 @@ index 0000000..10b8419
 +
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotRolloutEvaluator.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotRolloutEvaluator.cs
 new file mode 100644
-index 0000000..344f1ce
+index 0000000..09409b1
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotRolloutEvaluator.cs
-@@ -0,0 +1,3888 @@
+@@ -0,0 +1,3891 @@
 +using System.Diagnostics;
 +using System.Runtime.CompilerServices;
 +using System.Runtime.InteropServices;
@@ -38113,6 +38115,7 @@ index 0000000..344f1ce
 +    private readonly int _maxWorkers;
 +    private HotRolloutWorkspace[] _workspaces = [];
 +    private readonly Func<int>? _availableWorkers;
++    private readonly Action<int>? _observeSteps;
 +    private HotRolloutCandidateResult[] _results;
 +    private CombatHotState _commitState;
 +    private CombatHotState _commitBeforeStepState;
@@ -38122,10 +38125,11 @@ index 0000000..344f1ce
 +    private readonly byte[] _stagedPromoteChoiceCounts = new byte[MaxTotalRolloutSteps];
 +    private bool _disposed;
 +
-+    public HotRolloutEvaluator(int maxDegreeOfParallelism,Func<int>? availableWorkers=null)
++    public HotRolloutEvaluator(int maxDegreeOfParallelism,Func<int>? availableWorkers=null,Action<int>? observeSteps=null)
 +    {
 +        _maxWorkers = Math.Clamp(maxDegreeOfParallelism, 1, HotSearchConstants.MaximumSearchMaxDegreeOfParallelism);
 +        _availableWorkers=availableWorkers;
++        _observeSteps=observeSteps;
 +        _results = new HotRolloutCandidateResult[256];
 +    }
 +
@@ -38412,7 +38416,7 @@ index 0000000..344f1ce
 +            deathSaveUseCount: summary.DeathSaveUseCount);
 +    }
 +
-+    private static void EvaluateCandidate(
++    private void EvaluateCandidate(
 +        HotRolloutWorkspace ws,
 +        int workerIdx,
 +        int nodeId,
@@ -38540,6 +38544,7 @@ index 0000000..344f1ce
 +        }
 +
 +        ws.WaveSteps += stepsA + stepsB;
++        _observeSteps?.Invoke(stepsA+stepsB);
 +
 +        if (!okA && !okB)
 +            return;
@@ -42934,10 +42939,10 @@ index 0000000..77a512d
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs
 new file mode 100644
-index 0000000..8136714
+index 0000000..25fabfc
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs
-@@ -0,0 +1,3067 @@
+@@ -0,0 +1,3070 @@
 +using System.Buffers;
 +using System.Diagnostics;
 +
@@ -43088,7 +43093,7 @@ index 0000000..8136714
 +        using HotBeamRetention retention = new();
 +        using HotParallelExpander expander = new(dop, policy.RetainedExecution, policy.AvailableWorkers);
 +        using HotRolloutEvaluator? rolloutEvaluator = policy.EnableTurnBoundaryRollouts
-+            ? new HotRolloutEvaluator(dop, policy.AvailableWorkers)
++            ? new HotRolloutEvaluator(dop, policy.AvailableWorkers,policy.ObserveRolloutSteps)
 +            : null;
 +        PackedStateArena mainStateArena = new(MainStateArenaPayloadBytes);
 +        PackedStateArena compactStateArena = new(MainStateArenaPayloadBytes);
@@ -43279,7 +43284,7 @@ index 0000000..8136714
 +        using HotBeamRetention retention = new();
 +        using HotParallelExpander expander = new(dop, policy.RetainedExecution, policy.AvailableWorkers);
 +        using HotRolloutEvaluator? rolloutEvaluator = policy.EnableTurnBoundaryRollouts
-+            ? new HotRolloutEvaluator(dop, policy.AvailableWorkers)
++            ? new HotRolloutEvaluator(dop, policy.AvailableWorkers,policy.ObserveRolloutSteps)
 +            : null;
 +        PackedStateArena mainStateArena = new(MainStateArenaPayloadBytes);
 +        PackedStateArena compactStateArena = new(MainStateArenaPayloadBytes);
@@ -43555,7 +43560,7 @@ index 0000000..8136714
 +                        rolloutHorizonTurns: rolloutHorizonTurns,
 +                        allowDeathSaveRescue: allowDeathSaveRescue, alternatives: phaseAOptions,
 +                        onCompletedTurnPreview: useNodeBudgets && stageNumber == 1 && onPreliminaryResult != null ? PublishCompletedTurn : null,
-+                        deferred:deferred);
++                        deferred:deferred,observeTransitions:policy.ObserveTransitions);
 +
 +                    hadCapacityRejection |= phaseA.CapacityBounded || phaseA.RolloutStats.RolloutCapacityDrops != 0;
 +                    AccumulatePassTotals(phaseA,
@@ -43730,7 +43735,7 @@ index 0000000..8136714
 +                    transitionOffset: totalTransitions,
 +                    enableTurnBoundaryRollouts: policy.EnableTurnBoundaryRollouts,
 +                    rolloutHorizonTurns: rolloutHorizonTurns,
-+                    allowDeathSaveRescue: phaseBAllowDeathSaveRescue, alternatives: phaseBOptions,deferred:deferred);
++                    allowDeathSaveRescue: phaseBAllowDeathSaveRescue, alternatives: phaseBOptions,deferred:deferred,observeTransitions:policy.ObserveTransitions);
 +
 +                retention.RelaxZeroPotionReserve = false;
 +                retention.MinZeroPotionReservePercent = 0;
@@ -44157,7 +44162,7 @@ index 0000000..8136714
 +        bool allowDeathSaveRescue = false,
 +        HotPhaseOptions? alternatives = null,
 +        Action<int, HotRouteKey, HotWaveStats, int>? onCompletedTurnPreview = null,
-+        HotDeferredFrontier? deferred=null)
++        HotDeferredFrontier? deferred=null,Action<long>? observeTransitions=null)
 +    {
 +        Stopwatch passClock = Stopwatch.StartNew();
 +        int gen0Start = GC.CollectionCount(0);
@@ -44392,6 +44397,7 @@ index 0000000..8136714
 +                    ref hasBestFallback,
 +                    ref stats,
 +                    budget.CancellationToken);
++                observeTransitions?.Invoke(transitionOffset+stats.Transitions);
 +
 +                ProcessVictories(
 +                    victories,
@@ -44651,6 +44657,7 @@ index 0000000..8136714
 +                        ref hasBestFallback,
 +                        ref stats,
 +                        budget.CancellationToken);
++                    observeTransitions?.Invoke(transitionOffset+stats.Transitions);
 +
 +                    deferred?.MarkExpanded(nodeArena,parentSlice,stats.BranchTruncations!=truncationsBefore,limitedActions:true);
 +                    if (waveBegin != 0)
@@ -44798,6 +44805,7 @@ index 0000000..8136714
 +                            budget.CancellationToken,
 +                            tt: tt,
 +                            disableTranspositionPruning: disableTt);
++                        observeTransitions?.Invoke(transitionOffset+stats.Transitions);
 +
 +                        ProcessVictories(
 +                            victories,
@@ -88443,10 +88451,10 @@ index d5e4392..94d396f 100644
              () => new PanachePredictionState(ordinarySentinel));
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotDeferredFrontier.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotDeferredFrontier.cs
 new file mode 100644
-index 0000000..b3c6707
+index 0000000..1aa6155
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotDeferredFrontier.cs
-@@ -0,0 +1,285 @@
+@@ -0,0 +1,286 @@
 +using System.Buffers;
 +using System.Diagnostics;
 +using System.Runtime.InteropServices;
@@ -88600,6 +88608,7 @@ index 0000000..b3c6707
 +                nodes+=stats.ExpandedParents;
 +                choices+=stats.ChoiceBranches;
 +                supported&=stats.CapacityExceededDrops==0 && stats.BranchTruncations==0;
++                policy.ObserveTransitions?.Invoke(baseTransitions+transitions);
 +
 +                int winner=hasFallback?fallback:-1;
 +                var winnerKey=hasFallback?fallbackKey:default;

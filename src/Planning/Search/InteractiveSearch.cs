@@ -417,11 +417,10 @@ internal sealed class InteractiveSearch
             }
             var lease=new PackedWorkLease(request.Follow,
                 ()=>!paused && ReferenceEquals(request,Volatile.Read(ref wanted)) && !request.Memory.Waiting(active:true));
-            packed=new PackedGameplaySearch(input,captureAlternatives:true,lease:lease);
+            packed=new PackedGameplaySearch(input,request.Root,request.Meter,captureAlternatives:true,lease:lease);
         }
         var work=packed!;
         var completed=work.Read(out var result);
-        work.ReportWork(request.Root,request.Meter);
         var previousPrimary=line;
         if(result!=null && !ReferenceEquals(lastResult,result))
         {

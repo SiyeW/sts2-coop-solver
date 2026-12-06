@@ -111,7 +111,7 @@ internal static partial class Ui
     }
     private static readonly ConditionalWeakTable<HudTerm[],LocalNames> names=new();
     internal static string Punctuation(string text)=>ChineseSpacing.Format(text);
-    internal static bool SameTargetNames(IReadOnlyDictionary<uint,string>? a,IReadOnlyDictionary<uint,string>? b)=>
+    internal static bool SameTargetNames<T>(IReadOnlyDictionary<uint,T>? a,IReadOnlyDictionary<uint,T>? b)=>
         ReferenceEquals(a,b) || a!=null && b!=null && a.Count==b.Count &&
-        a.All(item=>b.TryGetValue(item.Key,out var name) && name==item.Value);
+        a.All(item=>b.TryGetValue(item.Key,out var name) && EqualityComparer<T>.Default.Equals(name,item.Value));
 }

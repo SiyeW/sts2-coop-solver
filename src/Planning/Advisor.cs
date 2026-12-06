@@ -59,7 +59,7 @@ internal sealed partial class Advisor(SceneTree tree)
         if(window.Panel is {} detached && hudFrame!=null && hudRoom!=null && hudNet!=null)
             detached.Update(hudFrame,hudNet.NetId,!FollowingHost,canSolve,RouteTurnClock.Current(hudRoom),
                 hudNet.Type==MegaCrit.Sts2.Core.Multiplayer.Game.NetGameType.Client,
-                hudNet.Type==MegaCrit.Sts2.Core.Multiplayer.Game.NetGameType.Host?broadcastRoutes:null,targetNames,
+                hudNet.Type==MegaCrit.Sts2.Core.Multiplayer.Game.NetGameType.Host?broadcastRoutes:null,targetLabels,
                 (RunManager.Instance.ActionQueueSet.NextActionId,KernelSession.LiveRevision));
         if(keepFocus)tree.Root.GrabFocus();
     }

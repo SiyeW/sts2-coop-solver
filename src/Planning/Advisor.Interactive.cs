@@ -69,9 +69,11 @@ internal sealed partial class Advisor
     private int[] startHp=Array.Empty<int>();
     private int startBottles;
     private Dictionary<uint,string> battleTargetNames=new();
+    private Dictionary<uint,HudTargetLabel> battleTargetLabels=new();
     private readonly Dictionary<uint,Vector2> observedEnemyPositions=new();
     private CombatState? targetLabelBattle;
     private Dictionary<uint,string> targetNames=>(owner??this).battleTargetNames;
+    private Dictionary<uint,HudTargetLabel> targetLabels=>(owner??this).battleTargetLabels;
     private string liveMessage="",lastTrim="";
     private bool pendingCheckVisible,routeDiverged,pendingInputMatched;
     private HudPlan? transitionPlan;
@@ -109,23 +111,26 @@ internal sealed partial class Advisor
             if(enemy.CombatId is uint id && point.HasValue)controller.observedEnemyPositions[id]=point.Value;
         bool positioned=ordered.All(item=>item.point.HasValue);
         var names=new Dictionary<uint,string>();
+        var labels=new Dictionary<uint,HudTargetLabel>();
         for(int i=0;i<ordered.Length;i++)
         {
             var (enemy,point)=ordered[i];
             if(enemy.CombatId is not uint id)continue;
             string name=enemy.Name.ToString();
-            if(ordered.Length==1){names[id]=name;continue;}
+            if(ordered.Length==1){names[id]=name;labels[id]=new(null,name);continue;}
             if(!positioned){names[id]=name+"（站位待确认）";continue;}
-            string side=SideLabel(i,ordered.Length);
+            bool left=i+1<=ordered.Length-i;
+            int rank=left?i+1:ordered.Length-i;
             var column=ordered.Where(item=>Math.Abs(item.point!.Value.X-point!.Value.X)<20)
                 .OrderBy(item=>item.point!.Value.Y).ToArray();
-            if(column.Length>1)side+=$"上{Array.FindIndex(column,item=>item.enemy==enemy)+1}";
-            names[id]=$"{name}（{side}）";
+            int? row=column.Length>1?Array.FindIndex(column,item=>item.enemy==enemy)+1:null;
+            var position=new HudPosition(left,rank,row);
+            names[id]=$"{name}（{(left?"左":"右")}{rank}{(row is int n?$"上{n}":"")}）";
+            labels[id]=new(position.Label(),name);
         }
         if(!Ui.SameTargetNames(names,targetNames))controller.battleTargetNames=names;
+        if(!Ui.SameTargetNames(labels,targetLabels))controller.battleTargetLabels=labels;
     }
-
-    private static string SideLabel(int index,int count)=>index+1<=count-index?$"左{index+1}":$"右{count-index}";
 
     private sealed record OrderedMove(HudPlan Plan,InteractiveSearch.Line Original,KernelSession Origin,
         RouteGraphBook.VerifiedRound? Turn,int[] Consumed,InteractiveSearch.Line Tail,KernelSession Observed);

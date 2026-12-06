@@ -25,7 +25,7 @@ internal sealed class HudDependencyView
     private HudGraph? shown;
     private HudPlan? shownPlan;
     private HudPotionMenu? potionMenu;
-    private IReadOnlyDictionary<uint,string>? targetNames;
+    private IReadOnlyDictionary<uint,HudTargetLabel>? targetNames;
     private ulong me;
     private int readyRound;
     private ulong[] ready=Array.Empty<ulong>();
@@ -169,7 +169,7 @@ internal sealed class HudDependencyView
 
     private HudExecuted? executed;
     internal void Update(HudGraph? graph,HudPlan? plan,int selected,ulong local=0,int readyRound=0,ulong[]? ready=null,
-        IReadOnlyDictionary<uint,string>? enemyNames=null,HudExecuted? progress=null,HudPotionMenu? menu=null)
+        IReadOnlyDictionary<uint,HudTargetLabel>? enemyNames=null,HudExecuted? progress=null,HudPotionMenu? menu=null)
     {
         ready??=Array.Empty<ulong>();
         bool rerender=me!=local || this.readyRound!=readyRound || !this.ready.SequenceEqual(ready) ||
@@ -401,9 +401,8 @@ internal sealed class HudDependencyView
     }
 
     private HudTargetLabel? Target(HudGraphAction action,HudPlan? plan)=>
-        HudTargetLabel.For(action.Move?.Target,action.Target,plan,
-            action.EnemyTargetId is uint id && targetNames?.TryGetValue(id,out var live)==true?live:null,
-            plan?.Party??shown?.Party);
+        action.EnemyTargetId is uint id && targetNames?.TryGetValue(id,out var live)==true?live:
+            HudTargetLabel.For(action.Move?.Target,action.Target,plan,plan?.Party??shown?.Party);
     private static string? ChoicesCaption(HudGraphAction action,HudPlan? plan)=>
         action.Move?.Choices()??(action.Choices is {} old?Ui.Route(old,plan,cardCaption:true):null);
     private static string? OtherKillsCaption(HudGraphAction action,HudPlan? plan)=>
