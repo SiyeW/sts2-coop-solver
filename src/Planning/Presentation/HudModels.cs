@@ -112,7 +112,7 @@ internal sealed record HudBest(long Visits,long? Pv,long Rate,int Round,int? End
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool LossIncreased {get;init;}
     internal HudBest WithoutRoute()=>this with {
-        Party=System.Array.Empty<HudSeat>(),End=null,Outcome="",Discovered=null,Options=null,Pv=null,
+        Party=System.Array.Empty<HudSeat>(),End=null,Outcome="",Discovered=null,Options=null,Pv=null,Goal=null,
         MinimumLossProven=false,ZeroLossProven=false,ProofPercent=null,ProofCoverage=null,ProofBlocked=false
     };
 }

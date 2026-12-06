@@ -628,7 +628,8 @@ internal sealed class CombatHud
                     drugs.Add(Chip(text,owner));
                 }
                 if(drugs.Count==0)drugs.Add(new(Ui.Text("ui.045")));
-                if(o.Goal?.Label() is {Length:>0} goal)drugs.Add(new(goal));
+                if(Ui.RouteConsequence(o.Goal) is {} consequence)
+                    drugs.Add(new(consequence,Ink:HudTypography.Loss));
                 if(o.VictoryReturn>0)drugs.Add(new(Ui.Text("ui.046",o.VictoryReturn)));
                 return new InlineMenus.Item(i,"",Key:o.Key,Left:losses.ToArray(),Right:drugs.ToArray());
             }).OrderBy(item=>options[item.Id].EnemyHp??options[item.Id].Loss).Prepend(new(-1,options[0].EnemyHp.HasValue?Ui.Text("ui.047"):Ui.Text("ui.048"),row==openingNumbers?"HudPotionAutoOpening":"HudPotionAutoLive",
@@ -642,7 +643,7 @@ internal sealed class CombatHud
         row[2].Text=party.Length==0?Ui.Text("ui.051"):Ui.Text("ui.052");
         SetSeatValues(row[2],party,true);
         string turn=Ui.Text("route.turn_ratio",round??currentCombatRound,best?.End?.ToString(Ui.Culture)??Ui.Missing);
-        string result=best?.Goal is {Kind:CombatGoal.Training,Escaped:true}?Ui.Text("ui.054"):Ui.Outcome(best?.Outcome);
+        string result=best?.Goal is {TimedOut:true}?Ui.Text("ui.054"):Ui.Outcome(best?.Outcome);
         row[3].Text=turn+Ui.CaptionSuffix(turn,result);
     }
     private void SetSeatValues(Label heading,HudSeat[] party,bool potions)

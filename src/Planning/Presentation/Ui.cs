@@ -46,6 +46,15 @@ internal static partial class Ui
         _=>raw??""
     };
 
+    internal static string? RouteConsequence(GoalResult? goal)=>goal switch
+    {
+        {Kind:CombatGoal.Card,Lost:>0}=>Text("route.card_stolen"),
+        {Kind:CombatGoal.Gold,Lost:>0}=>Text("route.gold_lost",goal.Lost),
+        {Kind:CombatGoal.MaxHp,Lost:>0}=>Text("route.max_hp_lost",goal.Lost),
+        {TimedOut:true}=>Text("route.training_timeout"),
+        _=>null
+    };
+
 
 
     internal static HudTerm[] Terms(InteractiveSearch.Line line)

@@ -10,7 +10,7 @@ internal sealed class RouteOutcomeView
     internal readonly Button Button=new(){Name="HudRouteOutcome",ToggleMode=true,FocusMode=Control.FocusModeEnum.None,
         MouseDefaultCursorShape=Control.CursorShape.PointingHand};
     private readonly HBoxContainer values=new(){MouseFilter=Control.MouseFilterEnum.Ignore};
-    private readonly Label result,enemy,maxHp;
+    private readonly Label result,enemy,consequence;
     private HudPlan? currentPlan;
     private string? currentStatus;
     private bool currentCharts;
@@ -36,7 +36,9 @@ internal sealed class RouteOutcomeView
         values.AddThemeConstantOverride("separation",6);
         values.MinimumSizeChanged+=SizeButton;
         result=AddValue("ResultValue");enemy=AddValue("EnemyHpValue");
-        maxHp=AddValue("MaxHpOutcome");maxHp.Hide();
+        consequence=AddValue("RouteConsequence");
+        consequence.AddThemeColorOverride("font_color",HudTypography.Loss);
+        consequence.Hide();
     }
 
     private Vector2 backSize;
@@ -63,20 +65,18 @@ internal sealed class RouteOutcomeView
         if(!values.Visible)
         {
             result.Text=enemy.Text="";
-            maxHp.Hide();
+            consequence.Hide();
             SizeButton();return;
         }
         bool won=plan?.Outcome=="胜";
-        result.Text=state.Length>0?state:won?Ui.Text("ui.103"):plan?.Outcome=="败"?Ui.Text("ui.104"):Ui.Text("ui.105",plan?.End);
         var goal=state.Length==0 && won?(plan?.BattleGoal??plan?.Goal):null;
-        if(goal is {Kind:not CombatGoal.MaxHp})result.Text=goal.Label();
-        maxHp.Visible=goal is {Kind:CombatGoal.MaxHp,Lost:>0};
-        if(goal is {Kind:CombatGoal.MaxHp,Lost:>0} capLoss)
-        {
-            maxHp.Text=capLoss.Label();
-            maxHp.AddThemeColorOverride("font_color",HudTypography.LossInk(capLoss.Lost,HudTypography.Ink));
-        }
-        result.Modulate=state.Length!=0?Colors.White:plan?.Outcome switch
+        string? consequenceText=Ui.RouteConsequence(goal);
+        bool timedOut=goal is {TimedOut:true};
+        result.Text=state.Length>0?state:timedOut?consequenceText!:won?Ui.Text("ui.103"):
+            plan?.Outcome=="败"?Ui.Text("ui.104"):Ui.Text("ui.105",plan?.End);
+        consequence.Text=timedOut?"":consequenceText??"";
+        consequence.Visible=consequence.Text.Length>0;
+        result.Modulate=timedOut?HudTypography.Loss:state.Length!=0?Colors.White:plan?.Outcome switch
         {
             "胜"=>new Color("#a6edbd"),
             "败"=>HudTypography.Loss,
