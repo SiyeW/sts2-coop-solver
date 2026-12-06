@@ -188,8 +188,14 @@ internal sealed partial class Advisor(SceneTree tree)
                 }
                 bool wantOpening=searchEnabled && (sharedOpening || SearchCapacity.OpeningPercent>0);
                 bool wantLive=searchEnabled && !sharedOpening && SearchCapacity.OpeningPercent<100;
+                var phase=RunManager.Instance.ActionQueueSynchronizer.CombatState;
+                bool advancing=live!=null && !manager.IsEnding && !manager.IsPaused && !SelectingHand &&
+                    (live.CurrentSide==CombatSide.Enemy ||
+                     phase==MegaCrit.Sts2.Core.Entities.Multiplayer.ActionSynchronizerCombatState.EndTurnPhaseOne ||
+                     liveAdvisor!.completedInputs.Any(input=>input.Kind=="end") &&
+                     phase==MegaCrit.Sts2.Core.Entities.Multiplayer.ActionSynchronizerCombatState.NotPlayPhase);
                 InteractiveSearch.Dispatcher.Split(wantOpening && root!=null && engine?.IsExhausted!=true && !Memory.Waiting() &&
-                     (wantLive && playing && liveAdvisor?.engine?.IsExhausted!=true || SelectingHand && SearchCapacity.OpeningPercent<100));
+                     (wantLive && (playing || advancing) && liveAdvisor?.engine?.IsExhausted!=true || SelectingHand && SearchCapacity.OpeningPercent<100));
                 openingWanted=wantOpening;
                 exchange?.PumpPromotions(searchEnabled?meter:null);
                 if(root!=null && exchange?.TakeLine() is {} promoted)RenderLine(promoted with {FoundAt=meter.Actions+exchange.ConnectedWork});
@@ -201,7 +207,8 @@ internal sealed partial class Advisor(SceneTree tree)
                     liveSide.running=false;liveSide.activeTime.Stop();liveSide.engine?.Pump(false);
                 }
                 liveSide.followWanted=wantLive;
-                if(!sharedOpening && (wantLive || showLive || manuallyPaused && SearchCapacity.OpeningPercent<100))liveSide.UpdateFollow(live,playing,false,changedTab);
+                if(!sharedOpening && (wantLive || showLive || manuallyPaused && SearchCapacity.OpeningPercent<100))
+                    liveSide.UpdateFollow(live,playing,false,changedTab,advancing);
                 else liveSide.DropInactiveBattle(live);
                 return;
             }
