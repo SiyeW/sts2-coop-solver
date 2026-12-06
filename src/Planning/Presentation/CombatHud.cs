@@ -908,7 +908,7 @@ internal sealed class CombatHud
             ReferenceEquals(p,lastDetail) && lastDetailLive?lastDetailExecuted:null):null;
         lastDetailExecuted=executed;
         var liveNames=f.Live?enemyNames:null;
-        route.SetTargetNames(liveNames);
+        route.SetTargetNames(liveNames,combatRound);
         if(!ReferenceEquals(p,lastDetail) || !detailInitialized || lastDetailLive!=f.Live)
         {
             detailInitialized=true;lastDetail=p;lastDetailLive=f.Live;
@@ -950,7 +950,8 @@ internal sealed class CombatHud
         var visibleGraph=certified??(multiplayer && !orderedOnly && shownMenu!=null?
             new HudGraph(graphRound,shownMenu.Party,Array.Empty<HudGraphAction>(),Array.Empty<RouteDependencies.Edge>()):null);
         bool showGraph=details && !route.OwnOnly && !overview && visibleGraph!=null;
-        graph.Update(visibleGraph,p,graphRound,me,readyRound:f.Live?f.ReadyRound:0,ready:ended,enemyNames:liveNames,progress:executed,menu:shownMenu);
+        graph.Update(visibleGraph,p,graphRound,me,readyRound:f.Live?f.ReadyRound:0,ready:ended,
+            enemyNames:graphRound==combatRound?liveNames:null,progress:executed,menu:shownMenu);
         graph.Panel.Visible=showGraph && graph.HasActions;
         bool endedTurn=f.Live && f.ReadyRound==graphRound && p is {Party.Length:>0} && p.Party.All(seat=>ended.Contains(seat.Id));
         bool following=!host && guest;

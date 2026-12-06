@@ -405,7 +405,8 @@ internal sealed partial class Advisor
             snapshot!.Result?.Ending is {Verified:true} evaluated && displayed.Victory==evaluated.Victory &&
             AnytimeSearch.Compare(displayed,evaluated)==0;
         bool supportedLoss=sameResult && plan is {Risks.Length:0};
-        return new(work,pv,current && side.CurrentWorkerError==null && !exhausted && !waiting?side.meter.Rate(now,side.running):0,
+        long rate=side.meter.Rate(now,side.running && current && side.CurrentWorkerError==null && !exhausted && !waiting);
+        return new(work,pv,rate,
             RouteTurnClock.Current(room),plan?.End,party,
             best?.Ending is {} end?(end.Victory?"胜":"败"):side.pendingCheckVisible?"核对中":"",
             plan==null?null:System.Text.RegularExpressions.Regex.Match(plan.Result,@"发现时(?:搜索|模拟|计算) ([0-9.]+[kMB]?) 次").Groups[1].Value,
