@@ -47,6 +47,11 @@ internal sealed partial class Advisor
     private GameAction? routeInputInFlight;
     private readonly HashSet<GameAction> rejectedRouteChoices=new();
 
+    private PresentedRoute? CompletedRoundFor(int nextRound)=>
+        (owner??this).presentedRoute is {Proof:{} proof} progress &&
+        progress.Progress.Round+1==nextRound && proof.Entry.Round.Transition.HasValue &&
+        progress.Progress.Steps.Length==proof.View.Actions.Length?progress:null;
+
     private void ClearRouteCarry()
     {
         startingRoute=presentedRoute=null;
@@ -113,7 +118,18 @@ internal sealed partial class Advisor
     }
 
     private HudExecuted? PresentedSteps(HudPlan? plan)=>(startingRoute??presentedRoute) is {} shown &&
-        ReferenceEquals(shown.Plan,plan)?shown.Progress:null;
+        ReferenceEquals(shown.Plan,plan)?ChoiceAwareProgress(plan,shown.Progress):null;
+
+    private HudExecuted? ChoiceAwareProgress(HudPlan? plan,HudExecuted? progress)
+    {
+        if(plan==null || progress==null)return progress;
+        var pending=PendingChoices.Where(choice=>ReferenceEquals(choice.PresentationPlan,plan) &&
+                choice.PresentationStep.HasValue && progress.Steps.Contains(choice.PresentationStep.Value) &&
+                (choice.ObservedMenus.Count<choice.PresentationChoices ||
+                 choice.ObservedMenus.Any(menu=>nativeChoices.TryGetValue(menu,out var owner) && ReferenceEquals(owner,choice))))
+            .Select(choice=>choice.PresentationStep!.Value).Distinct().ToArray();
+        return pending.Length==0?progress:progress with {PendingChoiceSteps=pending};
+    }
     // AfterFinished can remove the choice prompt before the executor publishes AfterActionExecuted.
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<PlayCardAction,Played> startedCards=new();
     private Played CapturePlay(PlayCardAction play)
@@ -195,6 +211,9 @@ internal sealed partial class Advisor
         }
         internal InteractiveSearch.Line? Rendered;
         internal HudPlan? Display;
+        internal HudPlan? PresentationPlan;
+        internal int? PresentationStep;
+        internal int PresentationChoices;
         internal bool Waiting;
         internal PotionModel? Potion;
         internal readonly List<(ulong Owner,uint Id)> ObservedMenus=new();
@@ -245,6 +264,7 @@ internal sealed partial class Advisor
             if(!Accepts(ActiveRecommendations))ActiveRecommendations=System.Array.Empty<KernelChoice>();
             if(Rendered!=null && !Accepts(HandChoiceProbe.FirstChoices(Rendered)))
             {Rendered=null;Display=null;}
+            if(Rendered==null && Choices.Length==0)Display=null;
         }
         internal KernelChoice[] ActiveRecommendations=System.Array.Empty<KernelChoice>();
     }
@@ -287,6 +307,7 @@ internal sealed partial class Advisor
     private void CaptureNativeBegin(GameAction action)
     {
         if(action is not (PlayCardAction or UsePotionAction or EndPlayerTurnAction or UndoEndPlayerTurnAction))return;
+        turnOpeningRound=0;
         bool resuming=openChoices.ContainsKey(action);
         if(resuming && ReferenceEquals(routeInputInFlight,action))return;
         routeInputInFlight=action;
@@ -314,8 +335,10 @@ internal sealed partial class Advisor
             action is EndPlayerTurnAction && (room==null || room.Players.Any(p=>p.NetId!=action.OwnerId &&
                 p.Creature.IsAlive && !CombatManager.Instance.IsPlayerReadyToEndTurn(p))))return;
         var view=sharedOpening?this:liveAdvisor!;
-        var previous=view.displayedPotion?.Line??view.shownLine;
-        var planned=previous?.Steps.FirstOrDefault();
+        var presented=startingRoute;
+        var previous=presented?.Line??view.displayedPotion?.Line??view.shownLine;
+        int step=presented?.Progress.Steps.LastOrDefault()??0;
+        var planned=previous?.Steps.ElementAtOrDefault(step);
         bool same=false;
         var source=sharedOpening?root:(showLive || liveAdvisor?.running==true) && liveAdvisor!.completedInputs.Count==0 ? liveAdvisor.root : null;
         if(searchEnabled && !WaitingChoices.Any() && room is {} priorRoom &&
@@ -332,8 +355,7 @@ internal sealed partial class Advisor
                 int slot=physical==null ? -1 : hand.ToList().IndexOf(physical);
                 if(slot<0 && hand.Count(c=>c.Id==card.CardModelId)==1)slot=hand.ToList().FindIndex(c=>c.Id==card.CardModelId);
                 if(slot>=0)move=new(seat,MoveKind.Card,slot,source.CardStateKey(hand[slot]),card.TargetId);
-                same=slot>=0 && planned!=null && played?.Matches(planned,source)==true &&
-                    planned.CardStateKey==move!.Key;
+                same=slot>=0 && planned!=null && played?.Matches(planned,source)==true;
             }
             else if(seat>=0 && action is UsePotionAction use && CapturedBelt.At(source,source.Party[seat],checked((int)use.PotionIndex)) is {} potion && (KernelSession.CanModelPotion(potion) || KernelSession.SupportsPotionSelection(potion)))
             {
@@ -360,10 +382,22 @@ internal sealed partial class Advisor
         pending.Battle=exchange;
         pending.Incumbent=view.displayedPotion?.Result.Seed??view.savedResult?.Seed;
         if(same && ReferenceEquals(source,view.root) && previous?.Ending is {Verified:true} &&
-            (view.displayedPotion?.Result.Hud??view.savedResult?.Hud) is {} current && pending.Choices.Length>0 &&
-            (move?.Kind!=MoveKind.Card || ReferenceEquals(played?.Physical,planned?.Card) ||
-             previous.Recipes.FirstOrDefault()?.Move.Slot==move.Slot))
-        {pending.Rendered=previous;pending.Display=current;}
+            (presented?.Plan??view.displayedPotion?.Result.Hud??view.savedResult?.Hud) is {} current && pending.Choices.Length>0)
+        {pending.Rendered=step==0?previous:null;pending.Display=current;}
+        var progress=presented?.Progress??startingSharedProgress;
+        var plan=presented?.Plan??sharedPresentation?.Plan;
+        if(progress?.Steps.LastOrDefault(-1) is int started && started>=0 && plan!=null)
+        {
+            var graph=presented?.Proof?.View??VerifiedSharedGraph(sharedPresentation,progress.Round);
+            var actionMove=graph?.Actions.FirstOrDefault(row=>row.Step==started)?.Move??
+                (plan.Start==progress.Round?plan.Moves?.ElementAtOrDefault(started):null);
+            if(actionMove?.InlinePicks().Count() is int count && count>0)
+            {
+                pending.PresentationPlan=plan;
+                pending.PresentationStep=started;
+                pending.PresentationChoices=count;
+            }
+        }
         if(tapeInputs.Count!=0 && exchange!=null && source!=null && !SelectingHand &&
             CombatManager.Instance.DebugOnlyGetState() is {} before)
         {
@@ -394,9 +428,7 @@ internal sealed partial class Advisor
     {
         if(s.Waiting)return;
         s.Waiting=true;nextChoicePaint=0;nextHud=0;
-        // Native choice callbacks only record lifecycle. Formatting, archived
-        // route reconstruction and starting a new probe happen on the next tick.
-        s.ActiveRecommendations=s.Rendered?.Ending?.Verified==true?s.Choices:System.Array.Empty<KernelChoice>();
+        s.ActiveRecommendations=s.Display!=null?s.Choices:System.Array.Empty<KernelChoice>();
     }
     private long nextChoicePaint;
     private void RefreshChoice()
@@ -452,7 +484,8 @@ internal sealed partial class Advisor
                 (answer?.Route?.Ending is not {} candidate || AnytimeSearch.ComparePlans(candidate,answer.Route.Steps.Length,
                     old,kept.Steps.Length,answer.Route.Rounds,kept.Rounds)<0))
                 answer=new(HandChoiceProbe.FirstChoices(kept),kept);
-            var choices=answer?.Route?.Ending?.Verified==true?answer.Choices:s.Rendered?.Ending?.Verified==true?HandChoiceProbe.FirstChoices(s.Rendered):System.Array.Empty<KernelChoice>();
+            var choices=answer?.Route?.Ending?.Verified==true?answer.Choices:
+                s.Rendered?.Ending?.Verified==true?HandChoiceProbe.FirstChoices(s.Rendered):s.Display!=null?s.Choices:System.Array.Empty<KernelChoice>();
             if(!s.Accepts(choices))choices=System.Array.Empty<KernelChoice>();
             s.ActiveRecommendations=choices;
 

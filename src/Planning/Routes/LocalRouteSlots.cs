@@ -1,7 +1,10 @@
 using System;
 using System.IO;
+using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
+using CoopBots.Kernel;
 using Mutex=System.Threading.Mutex;
 using Godot;
 
@@ -28,8 +31,49 @@ internal static class LocalRouteSlots
     }
 
     internal static string FilePath=>ProjectSettings.GlobalizePath("user://coop-solver-routes.json");
-    private static Slots Read(string path)=>File.Exists(path)?
-        JsonSerializer.Deserialize<Slots>(File.ReadAllBytes(path))??throw new JsonException():new();
+    private static Slots Read(string path)
+    {
+        if(!File.Exists(path))return new();
+        var slots=JsonSerializer.Deserialize<Slots>(File.ReadAllBytes(path))??throw new JsonException();
+        LocalBattleRoutes? Restore(LocalBattleRoutes? battle)=>battle==null?null:battle with {
+            Opening=RestoreChoiceCaptions(battle.Opening),Live=RestoreChoiceCaptions(battle.Live)
+        };
+        return new(Restore(slots.Solo),Restore(slots.Host),Restore(slots.Guest));
+    }
+
+    private static OpeningResult? RestoreChoiceCaptions(OpeningResult? result)
+    {
+        if(result is not {Hud:{Moves:{} original} plan,Seed:{Steps:{} steps}} ||
+            original.Length!=steps.Length || !steps.Any(step=>step.Menus.Any(HudPick.IsDiscard)))return result;
+
+        HudPick[]? Restore(HudPick[]? picks,IEnumerable<KernelChoice> choices)
+        {
+            if(picks is not {Length:>0})return picks;
+            var discard=choices.Select(HudPick.IsDiscard).ToArray();
+            if(picks.Length!=discard.Length || !picks.Where((pick,index)=>pick.Discard!=discard[index]).Any())
+                return picks;
+            return picks.Select((pick,index)=>pick with {Discard=discard[index]}).ToArray();
+        }
+
+        var starts=new Dictionary<int,int>{{plan.Start,0}};
+        var moves=original.Select((move,index)=>{
+            if(move.NextRound is int round)starts[round]=index+1;
+            var transition=steps[index].Turn?.Choices??Array.Empty<KernelChoice>();
+            var picks=Restore(move.Picks,(steps[index].Choices??Array.Empty<KernelChoice>()).Concat(transition.Where(Advisor.IsEndChoice)));
+            var next=Restore(move.NextPicks,transition.Where(choice=>!Advisor.IsEndChoice(choice)));
+            return ReferenceEquals(move.Picks,picks) && ReferenceEquals(move.NextPicks,next)?move:move with {Picks=picks,NextPicks=next};
+        }).ToArray();
+        if(moves.Zip(original,ReferenceEquals).All(same=>same))return result;
+        var graphs=result.RoundGraphs?.Select(graph=>starts.TryGetValue(graph.Round,out int first)?graph with {
+            Actions=graph.Actions.Select(action=>{
+                int index=first+action.Step;
+                if((uint)index>=(uint)moves.Length || ReferenceEquals(moves[index],original[index]))return action;
+                var move=moves[index];
+                return action with {Move=move,Choices=string.Join("、",move.InlinePicks().Select(pick=>pick.Text(legacy:true)))};
+            }).ToArray()
+        }:graph).ToArray();
+        return result with {Hud=plan with {Moves=moves},RoundGraphs=graphs};
+    }
     internal static LocalBattleRoutes? Load(string path,LocalRouteRole role,string battle)=>
         Read(path).Get(role) is {} entry && entry.Battle==battle?entry:null;
 

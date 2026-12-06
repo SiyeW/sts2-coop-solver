@@ -121,7 +121,9 @@ internal enum ChoiceAdvice { Unknown, Evaluating, Unavailable, NoRecommendation 
 
 internal sealed record HudFrame(long Visits,long? Pv,int Round,string State,string Choice,bool Live,bool Running,HudPlan? Plan,bool Hidden=false,long Rate=0,int? ViewPercent=null,HudBest? Opening=null,HudBest? Realtime=null,int? OpeningShare=null,string? PauseReason=null,bool MemoryWaiting=false,long? TreeBytes=null,string? SearchError=null,string[]? Warnings=null,HudRoundGraph[]? Graphs=null,int ReadyRound=0,ulong[]? ReadyEnds=null,HudSearchHistory? History=null,bool RouteDiverged=false,long LiveHistoryRevision=0,HudExecuted? Executed=null,bool LiveSettling=false,HudSharedPhase Phase=HudSharedPhase.Unknown,HudPotionMenu? PotionMenu=null,
     string? LiveBoard=null,LiveRouteHold LiveHold=LiveRouteHold.None,ChoiceAdvice ChoiceStatus=ChoiceAdvice.Unknown,
-    bool MemoryBlocked=false)
+    bool MemoryBlocked=false,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    bool TurnOpeningRoute=false)
 {
     internal bool CanCarryRoute=>Live && !Hidden && !RouteDiverged && LiveHold!=LiveRouteHold.Unverified &&
         State is not ("主机已关闭广播" or "等待房主共享" or "共享路线过大");
@@ -132,6 +134,15 @@ internal sealed record HudFrame(long Visits,long? Pv,int Round,string State,stri
     internal bool NeedsRouteGraph(int round)=>Plan==null ||
         Graphs?.FirstOrDefault(report=>report.Round==round) is null or {GraphOmitted:true}
             or {Graph:null,Error:null,OriginalOrderVerified:false};
+
+    internal bool HasPendingChoice(ulong chooser)
+    {
+        if(Plan is not {} plan || Executed is not {PendingChoiceSteps:{Length:>0} steps} progress)return false;
+        var graph=Graphs?.FirstOrDefault(report=>report.Round==progress.Round)?.Graph;
+        return steps.Any(step=>(graph?.Actions.FirstOrDefault(action=>action.Step==step)?.Move??
+            (plan.Start==progress.Round?plan.Moves?.ElementAtOrDefault(step):null))?.InlinePicks()
+            .Any(pick=>pick.Seat>0 && pick.Seat<=plan.Party.Length && plan.Party[pick.Seat-1].Id==chooser)==true);
+    }
 
     internal HudFrame CarryPendingRounds(HudPlan plan,HudGraph graph,HudExecuted? progress,string? board,
         int[] requested,IEnumerable<HudGraph> certificates,ulong[]? readyEnds)
@@ -164,7 +175,7 @@ internal sealed record HudFrame(long Visits,long? Pv,int Round,string State,stri
     }
 
     internal HudFrame HoldLive(LiveRouteHold reason)=>Hidden?this:this with {
-        LiveHold=reason, Realtime=Realtime?.WithoutRoute(), Plan=Live?null:Plan, Graphs=Live?null:Graphs,
+        LiveHold=reason, TurnOpeningRoute=false, Realtime=Realtime?.WithoutRoute(), Plan=Live?null:Plan, Graphs=Live?null:Graphs,
         Pv=Live?null:Pv, Executed=Live?null:Executed, History=Live?null:History
     };
 
@@ -191,10 +202,7 @@ internal sealed record HudPotionPrompt(ulong Actor,ulong Chooser,HudName? Potion
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     bool BeforeCombatActions=false,uint? NativeChoiceId=null)
 {
-    internal string? Text()=>Cards switch {
-        null=>null, {Length:0}=>Ui.Text("format.025"),
-        _=>Ui.AfterCaptionPrefix(Ui.Text(Discard?"format.023":"route.choose"),string.Join(Ui.Text("ui.044"),Cards.Select(card=>card.Text())))
-    };
+    internal string? Text()=>Cards==null?null:HudPick.Selection(Cards,Discard);
 
     internal bool Matches(HudMove? move,HudSeat[] party)=>move!=null &&
         (Potion!=null?move.IsPotion && move.Potion==Potion && (move.PotionSlot==null || move.PotionSlot==Slot+1):
@@ -233,7 +241,11 @@ internal sealed record HudPotionMenu(int Round,HudSeat[] Party,HudPotionPrompt[]
         for(int i=0;i<Prompts.Length;i++)
         {
             var prompt=Prompts[i];
+            if(prompt.Cards==null)continue;
             var matched=actions.Where(action=>!steps.ContainsKey(action.Step) && prompt.Matches(action.Move,seats)).ToArray();
+            int pending=progress?.Round==Round?progress.PendingChoiceSteps?
+                .FirstOrDefault(step=>matched.Any(action=>action.Step==step),-1)??-1:-1;
+            if(pending>=0){steps.Add(pending,i);continue;}
             if(prompt.UseCompleted && progress?.Round==Round)
             {
                 int last=progress.Steps.LastOrDefault(step=>matched.Any(action=>action.Step==step),-1);
@@ -245,11 +257,15 @@ internal sealed record HudPotionMenu(int Round,HudSeat[] Party,HudPotionPrompt[]
         return steps;
     }
 }
-internal sealed record HudExecuted(int Round,int[] Steps)
+internal sealed record HudExecuted(int Round,int[] Steps,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    int[]? PendingChoiceSteps=null)
 {
-    internal bool Includes(int round,int step)=>Round==round && Array.IndexOf(Steps,step)>=0;
+    internal bool Includes(int round,int step)=>Round==round && Array.IndexOf(Steps,step)>=0 &&
+        PendingChoiceSteps?.Contains(step)!=true;
     internal static bool Same(HudExecuted? a,HudExecuted? b)=>ReferenceEquals(a,b) ||
-        a!=null && b!=null && a.Round==b.Round && System.Linq.Enumerable.SequenceEqual(a.Steps,b.Steps);
+        a!=null && b!=null && a.Round==b.Round && a.Steps.SequenceEqual(b.Steps) &&
+        (a.PendingChoiceSteps??Array.Empty<int>()).SequenceEqual(b.PendingChoiceSteps??Array.Empty<int>());
 }
 internal sealed record HudGraphAction(int Step,int Seat,string Name,string? Target=null,string? Choices=null,
     int Damage=0,int? Energy=null,int? EndLoss=null,bool TargetKilled=false,string? OtherKills=null,uint? EnemyTargetId=null,

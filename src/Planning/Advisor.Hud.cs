@@ -25,6 +25,8 @@ internal sealed partial class Advisor
     private long hudInputRevision=-1;
     private uint hudActionId;
     private bool hudNativeSettled;
+    private int turnOpeningRound;
+    private bool hudTurnOpening;
     private readonly RouteGraphBook dependencyGraphs=new();
     private long sentGraphRevision;
     private int? localGraphRound,detachedGraphRound;
@@ -113,7 +115,7 @@ internal sealed partial class Advisor
         // Same-board status updates do not invalidate a previously received graph.
         bool sameBoard=old.LiveBoard!=null && old.LiveBoard==board;
         if(!sameBoard && (progress?.Round!=round || startingSharedProgress==null && now-sharedCarryAt>=6000))return frame;
-        return frame.CarryPendingRounds(plan,graph,progress??old.Executed,board,RequestedGraphRounds(),
+        return frame.CarryPendingRounds(plan,graph,ChoiceAwareProgress(plan,progress??old.Executed),board,RequestedGraphRounds(),
             old.Graphs?.Select(report=>report.Graph).OfType<HudGraph>()??Enumerable.Empty<HudGraph>(),
             old.ReadyRound==round?old.ReadyEnds:null);
     }
@@ -213,7 +215,8 @@ internal sealed partial class Advisor
             .Where(item=>item.Target is {Monster:not null,CombatId:not null})
             .ToDictionary(item=>item.step,item=>item.Target!.CombatId!.Value);
         HudPick[]? Picks(System.Collections.Generic.IEnumerable<CoopBots.Kernel.KernelChoice>? list)=>
-            list?.Select(choice=>new HudPick(actors.GetValueOrDefault(choice.Owner,-1)+1,ChoiceCards(choice))).ToArray();
+            list?.Select(choice=>new HudPick(actors.GetValueOrDefault(choice.Owner,-1)+1,
+                ChoiceCards(choice),HudPick.IsDiscard(choice))).ToArray();
         var formations=line.Formations;
         var positions=(owner??this).observedEnemyPositions;
         int formationIndex=0;
@@ -487,6 +490,7 @@ internal sealed partial class Advisor
             if(openingMenuRoom!=null && room==null && ReferenceEquals(hudRoom,openingMenuRoom))
             {ClearOpeningMenu();openingMenuRoom=null;}
             ResetNativeChoices();dependencyGraphs.Clear();endActionRounds.Clear();beforeReady.Clear();
+            turnOpeningRound=0;hudTurnOpening=false;
             presentedRoute=startingRoute=null;sharedPresentation=null;sharedProgress=startingSharedProgress=null;
             openingHistory.Clear();ClearLiveHistory();guestOpeningHistory.Clear();guestLiveHistory.Clear();remoteHistoryRevision=-1;remoteDiverged=false;
             StopPlayback();ClearCaptureWarnings();tickError=null;archiveError=null;liveAdvisor!.archiveError=null;
@@ -498,7 +502,14 @@ internal sealed partial class Advisor
             if(FollowingHost)share?.ChooseGraphs(RequestedGraphRounds());
         }
         if(room==null || net==null){window?.Panel.Hide();return false;}
+        RefreshChoice();
         int routeTurn=RouteTurnClock.Current(room);
+        if(room.CurrentSide!=CombatSide.Player)turnOpeningRound=0;
+        else if(RunManager.Instance.ActionQueueSynchronizer.CombatState!=
+            MegaCrit.Sts2.Core.Entities.Multiplayer.ActionSynchronizerCombatState.PlayPhase &&
+            room.Players.Any(player=>player.Creature.IsAlive && player.PlayerCombatState?.Phase==PlayerTurnPhase.Start))
+            turnOpeningRound=routeTurn;
+        bool turnOpening=turnOpeningRound>0 && turnOpeningRound==routeTurn && !SelectingHand && !NativeAutoMenu.SelectionVisible();
         bool guestClient=net.Type==NetGameType.Client;
         bool localSolver=!FollowingHost;
         if(localSolver)CollectMemorySamples(room);
@@ -510,11 +521,11 @@ internal sealed partial class Advisor
         uint nativeAction=RunManager.Instance.ActionQueueSet.NextActionId;
         bool nativeSettled=NativeInputSettled(room);
         bool nativeChanged=nativeRevision!=hudInputRevision || nativeAction!=hudActionId ||
-            nativeSettled!=hudNativeSettled || routeTurn!=hudFrame?.Round;
+            nativeSettled!=hudNativeSettled || turnOpening!=hudTurnOpening || routeTurn!=hudFrame?.Round;
         if(hudFrame==null || now>=nextHud || graphRevision!=sentGraphRevision || nativeChanged && !hudFrame.Hidden)
         {
             if(graphRevision!=sentGraphRevision || nativeChanged)share?.RefreshGraph();
-            hudInputRevision=nativeRevision;hudActionId=nativeAction;hudNativeSettled=nativeSettled;
+            hudInputRevision=nativeRevision;hudActionId=nativeAction;hudNativeSettled=nativeSettled;hudTurnOpening=turnOpening;
             sentGraphRevision=graphRevision;
             nextHud=now+250;
             if(NativeUi || localSolver)CaptureLabels(room);
@@ -572,6 +583,10 @@ internal sealed partial class Advisor
                 string? shareBoard=net is NetHostGameService?ShareBoard(room):null;
                 var raw=resultsHidden?hudFrame:hudFrame with {PotionMenu=ChoiceMenu(room),LiveBoard=shareBoard};
                 bool liveGraphSettled=currentLive;
+                var openingRoute=turnOpening && livePlan==null && !liveSide.routeDiverged &&
+                    captureWarnings.Length==0 && tickError==null ? liveSide.CompletedRoundFor(routeTurn)?.Plan : null;
+                var openingGraph=openingRoute==null?null:dependencyGraphs.Snapshot(openingRoute)
+                    .FirstOrDefault(graph=>graph.Round==routeTurn && !graph.Conservative);
                 if(root!=null && ReferenceEquals(board,room))
                     openingHistory.Record(meter,opening.Visits,opening,openingEnd?.RemainingEnemyHp);
                 if(sharedOpening?root!=null && ReferenceEquals(board,room):IsCurrentLivePosition(liveSide,room))
@@ -585,7 +600,7 @@ internal sealed partial class Advisor
                     if(!live && !choosingOpening)frame=frame with {PotionMenu=null,ChoiceStatus=ChoiceAdvice.Unknown};
                     if(!frame.Hidden && pending!=null && frame.Realtime is {} liveRow)
                     {
-                        var display=pending.Rendered?.Ending?.Verified==true?pending.Display:null;
+                        var display=pending.Display;
                         var party=display?.Party.Select(seat=>seat with {ToEnd=seat.ToEnd+PastLoss(seat.Id),
                             Potions=seat.Potions+(exchange?.UsedPotions(seat.Id)??0)+DeathSaves.AutomaticBottles(liveAdvisor?.livePosition?.PastRevives,seat.Id)}).ToArray()
                             ??Array.Empty<HudSeat>();
@@ -611,6 +626,9 @@ internal sealed partial class Advisor
                         bool captureRejected=captureWarnings.Length!=0 || tickError!=null;
                         frame=frame.HoldLive(captureRejected?LiveRouteHold.Unverified:LiveRouteHold.Settling);
                     }
+                    bool showTurnOpening=live && !frame.Hidden && pending==null && openingGraph!=null &&
+                        Equals(second.Manual,livePotion.Manual);
+                    if(showTurnOpening)frame=frame with {Plan=openingRoute,LiveBoard=null,TurnOpeningRoute=true};
                     if(live && pending?.Root is {} choiceRoot && frame.Plan is {} menuPlan)
                     {
                         var line=ReferenceEquals(menuPlan,pending.Display)?pending.Rendered:
@@ -621,6 +639,7 @@ internal sealed partial class Advisor
                     if(diverged && frame.Realtime is {} departed)
                         frame=frame with {Plan=live?null:frame.Plan,Realtime=departed.WithoutRoute()};
                     var rounds=frame.Hidden?Array.Empty<int>():requestedRounds??Array.Empty<int>();
+                    if(showTurnOpening && !rounds.Contains(routeTurn))rounds=rounds.Prepend(routeTurn).Take(2).ToArray();
                     var graphs=new HudRoundGraph[rounds.Length];
                     for(int slot=0;slot<rounds.Length;slot++)
                     {
@@ -647,10 +666,11 @@ internal sealed partial class Advisor
                     if(frame.CanCarryRoute && (startingRoute??presentedRoute) is {} progress &&
                         progress.Progress.Round==routeTurn)
                     {
+                        var shownProgress=ChoiceAwareProgress(progress.Plan,progress.Progress);
                         if(room.Players.Count==1 && frame.Plan==null)
-                            frame=frame.CarryRoute(progress.Plan,progress.Progress);
+                            frame=frame.CarryRoute(progress.Plan,shownProgress);
                         else if(progress.Proof is {} carried)
-                            frame=frame.CarryPendingRounds(progress.Plan,carried.View,progress.Progress,shareBoard,rounds,
+                            frame=frame.CarryPendingRounds(progress.Plan,carried.View,shownProgress,shareBoard,rounds,
                                 dependencyGraphs.Snapshot(progress.Plan),progress.Origin.Party.Where(progress.Origin.IsReady)
                                     .Select(player=>player.NetId).ToArray());
                     }
@@ -671,6 +691,8 @@ internal sealed partial class Advisor
             else
             {
                 hudFrame=share?.Remote??new(0,null,routeTurn,"等待房主共享","",true,false,null);
+                if(hudFrame.TurnOpeningRoute && !turnOpening)
+                    hudFrame=hudFrame.HoldLive(LiveRouteHold.Settling);
                 string localBoard=ShareBoard(room);
                 hudFrame=KeepSharedGraph(hudFrame.ForLocalBoard(routeTurn,localBoard),routeTurn,localBoard,now);
                 if(hudFrame.CanCarryRoute && hudFrame.LiveHold==LiveRouteHold.Settling && hudFrame.PotionMenu==null)
@@ -686,7 +708,7 @@ internal sealed partial class Advisor
                     if(hudFrame.Live)remoteDiverged=hudFrame.RouteDiverged;
                     var observed=hudFrame.Live?guestLiveHistory:guestOpeningHistory;
                     var row=hudFrame.Live?hudFrame.Realtime:hudFrame.Opening;
-                    if(hudFrame.Plan!=null)
+                    if(hudFrame.Plan!=null && !hudFrame.TurnOpeningRoute)
                     {
                         row??=new(hudFrame.Visits,null,hudFrame.Rate,hudFrame.Round,hudFrame.Plan.End,hudFrame.Plan.Party,hudFrame.Plan.Outcome);
                         observed.Record(hudFrame.Live?liveRemoteScope:openingRemoteScope,row.Visits,row,

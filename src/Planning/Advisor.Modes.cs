@@ -331,7 +331,8 @@ internal sealed partial class Advisor
     private void PrepareNextRound()
     {
         if(owner==null || root==null || root.Party.Count<2)return;
-        var plan=ReferenceEquals(potionRoot,root)?displayedPotion?.Result.Hud??savedResult?.Hud:savedResult?.Hud;
+        var plan=CompletedRoundFor(rootRound+1)?.Plan??(ReferenceEquals(potionRoot,root)
+            ?displayedPotion?.Result.Hud??savedResult?.Hud:savedResult?.Hud);
         if(plan==null || plan.End<=rootRound)return;
         preparedNextPlan=plan;
         preparedNextRound=rootRound+1;
