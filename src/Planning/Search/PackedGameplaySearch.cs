@@ -258,10 +258,9 @@ internal sealed class PackedGameplaySearch
 
     internal void Wake() => workLease?.Wake();
 
-    internal bool Read(out Hot.SolverResult? result,out bool useNative)
+    internal bool Read(out Hot.SolverResult? result)
     {
         Wake();
-        useNative=false;
         if(!task.IsCompleted)
         {
             result=Volatile.Read(ref partial);
@@ -270,12 +269,10 @@ internal sealed class PackedGameplaySearch
         try
         {
             result=task.GetAwaiter().GetResult();
-            useNative=result.HadCapacityRejection;
         }
         catch(Exception error) when(CannotRepresent(error))
         {
             result=Volatile.Read(ref partial);
-            useNative=true;
         }
         return true;
     }
