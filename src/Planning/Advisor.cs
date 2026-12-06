@@ -188,7 +188,7 @@ internal sealed partial class Advisor(SceneTree tree)
                 }
                 bool wantOpening=searchEnabled && (sharedOpening || SearchCapacity.OpeningPercent>0);
                 bool wantLive=searchEnabled && !sharedOpening && SearchCapacity.OpeningPercent<100;
-                var phase=RunManager.Instance.ActionQueueSynchronizer.CombatState;
+                var phase=live==null?null:RunManager.Instance.ActionQueueSynchronizer?.CombatState;
                 bool advancing=live!=null && !manager.IsEnding && !manager.IsPaused && !SelectingHand &&
                     (live.CurrentSide==CombatSide.Enemy ||
                      phase==MegaCrit.Sts2.Core.Entities.Multiplayer.ActionSynchronizerCombatState.EndTurnPhaseOne ||
