@@ -101,7 +101,7 @@ internal sealed class SharedTreeWalk : IDisposable
             {
                 // A live worker may have solved an ancestor while this walk was
                 // yielded inside it. Jump back to its receipt on the shared path.
-                if(revision!=planner.MemoryScope.Revision)
+                if(!exhaustive && revision!=planner.MemoryScope.Revision)
                 {
                     revision=planner.MemoryScope.Revision;
                     int solved=stack.FindIndex(f=>planner.EvidenceAt(f.Node).Solved!=null);
@@ -112,7 +112,7 @@ internal sealed class SharedTreeWalk : IDisposable
                     }
                 }
                 var frame=stack[^1];var node=frame.Node;
-                if(planner.EvidenceAt(node).Solved is {} receipt)
+                if(!exhaustive && planner.EvidenceAt(node).Solved is {} receipt)
                 {
                     foreach(var tick in planner.UseSolution(node,receipt,()=>blocked=true))yield return tick;
                     stack.RemoveAt(stack.Count-1);if(path.Count>0)path.RemoveAt(path.Count-1);
@@ -134,7 +134,7 @@ internal sealed class SharedTreeWalk : IDisposable
                 var cached=child==null?null:planner.EvidenceAt(child);
                 if(cached?.Inspected==true)
                 {
-                    if(cached.Solved is {} known)
+                    if(!exhaustive && cached.Solved is {} known)
                     {
                         foreach(var tick in planner.UseSolution(child!,known,()=>blocked=true))yield return tick;
                         frame.Next++;yield return true;continue;

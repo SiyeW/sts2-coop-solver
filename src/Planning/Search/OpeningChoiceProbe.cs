@@ -117,12 +117,11 @@ internal sealed class OpeningChoiceProbe
         var players=root.Party.Select(player=>player.NetId).ToArray();
         var priorCards=root.PlanningState(players).CardIdentities();
         Hot.SolverResult? inspected = null;
-        bool validCandidate=false,useNative=false;
         try
         {
             while (!cancelled)
             {
-                bool done = search.Read(out var result,out useNative);
+                bool done = search.Read(out var result);
                 search.ReportWork(root,Meter);
                 if (result is { } candidate && !ReferenceEquals(candidate,inspected))
                 {
@@ -131,8 +130,7 @@ internal sealed class OpeningChoiceProbe
                     KernelSession? prepared = null;
                     var line = PackedRouteReplay.Convert(root,candidate,out _,observeOpening:position=>prepared=position,
                         observeOpeningChoices:choices=>opening=OpeningMenus(choices));
-                    validCandidate=line is {Ending.Verified:true} && Accepts(opening,alreadyChosen,localOffer);
-                    if (validCandidate && line!=null)
+                    if (line is {Ending.Verified:true} && Accepts(opening,alreadyChosen,localOffer))
                         Publish(line,prepared,priorCards,opening,players);
                 }
                 if (done)
@@ -144,9 +142,12 @@ internal sealed class OpeningChoiceProbe
         {
             search.Stop();
         }
-        if(!cancelled && (useNative || !validCandidate))
-            foreach(var step in Run(root,evaluation,alreadyChosen,localOffer))
-                yield return step;
+        if(cancelled)yield break;
+        long priorWork=Meter.Actions-Meter.Fresh.Total;
+        Meter.BeginRoot(root);
+        Meter.Retain(priorWork);
+        foreach(var step in Run(root,evaluation,alreadyChosen,localOffer))
+            yield return step;
     }
 
     private IEnumerable<bool> Run(KernelSession root,FightEvaluation evaluation,IReadOnlyList<Resolved> alreadyChosen,
@@ -158,16 +159,14 @@ internal sealed class OpeningChoiceProbe
         var active=new Queue<Branch>();
         var players=root.Party.Select(player=>player.NetId).ToArray();
         var priorCards=root.PlanningState(players).CardIdentities();
-        int tested=0;
         try
         {
             while(true)
             {
                 // Search the available options while the remaining setup branches are generated.
                 bool expanded=false;
-                if(tested<64 && vectors.TryDequeue(out var digits))
+                if(vectors.TryDequeue(out var digits))
                 {
-                    tested++;
                     var state=root.ForkForReplay();
                     IReadOnlyList<KernelChoice> choices;
                     bool settled;

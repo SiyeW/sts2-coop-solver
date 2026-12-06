@@ -109,17 +109,20 @@ internal sealed class InteractiveSearch
     internal sealed record Output(int Generation,Line? Result,Stats Metrics,string? Error,bool SuffixFailed=false,bool Exhausted=false)
     { internal Line? Preview {get;init;} public PotionRoute<Line>[]? Options {get;init;} public bool MinimumLossProven {get;init;} public int? ProofPercent {get;init;} public double? ProofCoverage {get;init;} public int ProofDone {get;init;} public int ProofTotal {get;init;} public bool ProofBlocked {get;init;} public bool OrderConfirmed {get;init;} public bool RequestedSuffixVerified {get;init;} internal bool PackedProofReused {get;init;} internal double? InheritedProofCoverage {get;init;} }
     private sealed record Request(int Generation,KernelSession Root,Player[] Actors,bool Follow,SimulationMeter Meter,Line? Suffix,string? SeedDir,string Attempt,SeedRoute? Seed,BattleExchange? Exchange,BattleExchange.Position? Position,SearchMemoryBudget Memory,FightEvaluation Evaluation,PackedGameplaySearch.Input? Packed);
-    private Request? wanted,owned,exhausted,memoryParked,packedRejected;
+    private Request? wanted,owned,exhausted,memoryParked,packedFinished;
     private PackedGameplaySearch? packed;
     private SharedTreeWalk? proof;
     private IEnumerator<bool>? packedProof;
-    private bool packedProofAttempted,lastPackedCandidateVerified;
+    private bool packedProofAttempted;
     private Line? previewLine;
     private bool chosenByCurrentPackedSearch;
     private Line? lastOfferedPackedLine;
     private readonly PotionFront<Line> packedOptions=new();
+    private PotionRoute<Line>[]? continuedOptions;
+    private int packedNodes;
+    private bool retainedPackedProof;
+    private double? retainedPackedCoverage;
     private double? packedProofStartCoverage;
-    private bool fullWalk;
     private bool tryHeuristic=true;
     // Before the first win, keep enumerating legal prefixes but reserve most
     // simulated actions for searches that can actually reach a terminal.
@@ -179,9 +182,9 @@ internal sealed class InteractiveSearch
     {
         ReleaseWorkers();
         Volatile.Write(ref exhausted,null);Volatile.Write(ref memoryParked,null);
-        Volatile.Write(ref packedRejected,null);
         owned=null;stoppedTree=null;line=null;lastResult=lastSeed=null;
         chosenByCurrentPackedSearch=false;lastOfferedPackedLine=null;previewLine=null;packedOptions.Clear();
+        packedFinished=null;continuedOptions=null;packedNodes=0;retainedPackedProof=false;retainedPackedCoverage=null;
     }
     private void ReleaseWorkers()
     {
@@ -193,7 +196,7 @@ internal sealed class InteractiveSearch
         planner?.Dispose();planner=null;
     }
     private bool ProofMatchesLine()=>
-        fullWalk && proof is {AtCurrentRoot:true,Complete:true} && planner?.Best is {Record:{} ending,Script:{} script} && line?.Ending is {} selected &&
+        proof is {AtCurrentRoot:true,Complete:true} && planner?.Best is {Record:{} ending,Script:{} script} && line?.Ending is {} selected &&
         AnytimeSearch.ComparePlans(selected,line.Steps.Length,ending,script.Count,line.Rounds,planner.BestRoundHp)==0;
     private void Work()
     {
@@ -221,27 +224,22 @@ internal sealed class InteractiveSearch
             }
             Volatile.Write(ref memoryParked,null);
             using var count=request.Meter.Enter();
-            bool useNative=ReferenceEquals(request,Volatile.Read(ref packedRejected));
-            bool switching=false;
-            if(!useNative && request.Packed is {} input)
+            bool continued=ReferenceEquals(request,packedFinished);
+            if(!continued && request.Packed is {} input)
             {
-                if(TryRunPacked(request,input) || !ReferenceEquals(request,Volatile.Read(ref wanted)))
-                    return;
-                switching=useNative=true;
+                RunPacked(request,input);
+                return;
             }
             if(request.Follow)request.Exchange?.Prepare(request.Position);
-            if(switching || request!=owned ||
-                request.Follow && planner?.InSharedTree==false && request.Position?.Anchor!=null && !attachmentChecked)
+            if(request!=owned ||
+                !continued && request.Follow && planner?.InSharedTree==false && request.Position?.Anchor!=null && !attachmentChecked)
             {
                 bool sameRoot=owned!=null && ReferenceEquals(request.Root,owned.Root);
-                var verifiedPackedLine=useNative && sameRoot ? line : null;
-                var verifiedPreview=useNative && sameRoot ? previewLine : null;
                 var previous=planner;planner=null;
                 TearDown();
-                if(useNative)Volatile.Write(ref packedRejected,request);
                 owned=request;passHp=defendedHp=null;slices=0;potionPhase=false;suffixFailed=orderConfirmed=requestedSuffixVerified=false;
                 attachmentChecked=request.Position?.Anchor!=null;
-                proof=null;fullWalk=false;tryHeuristic=true;preWinWalkDebt=0;
+                proof=null;tryHeuristic=true;preWinWalkDebt=0;
                 try
                 {
                     planner=CreatePlanner(request);
@@ -254,9 +252,6 @@ internal sealed class InteractiveSearch
                     }
                 }
                 finally {previous?.Dispose();}
-                if(verifiedPackedLine is {Ending.Verified:true})
-                    Consider(verifiedPackedLine with {PackedResult=null});
-                if(verifiedPreview!=null)Consider(verifiedPreview);
                 if(request.Suffix!=null || request.Follow && (planner.MemoryRoot.BestTerminal!=null || request.Position?.Anchor?.BestTerminal!=null))
                     checkSuffix=CheckCached(request).GetEnumerator();
                 warmup=planner.DefensiveOpening().GetEnumerator();
@@ -277,15 +272,9 @@ internal sealed class InteractiveSearch
             p.Simplifying=resourceDone;
             p.Target=resourceDone || goals?null:proofTarget;
             bool finalize=p.AllTerminals;
-            bool full=!winning || goals || finalize;
-            bool needsWalk=!resourceDone || finalize;
-            if(!needsWalk)
+            if(proof==null || !proof.AtCurrentRoot || finalize!=proof.ComparingKnownRoutes)
             {
-                proof?.Dispose();proof=null;
-            }
-            else if(proof==null || !proof.AtCurrentRoot || full!=fullWalk || finalize!=proof.ComparingKnownRoutes)
-            {
-                proof?.Dispose();fullWalk=full;proof=new(p,request.Root,full,finalize);
+                proof?.Dispose();proof=new(p,request.Root,exhaustive:true,comparingKnownRoutes:finalize);
             }
             // Both selectors grow the same graph. Prefer the current unexplored
             // branch while it rules out alternatives. Once certified, this root
@@ -295,12 +284,10 @@ internal sealed class InteractiveSearch
             bool useWalk=(!seekingWin || preWinWalkDebt==0) && proof is {Finished:false} && (!tryHeuristic || finalize) && !p.Recovering && checkSuffix==null && warmup==null;
             if(useWalk)
             {
-                if(!full)LossWalkSlices++;
-                double before=proofTarget==null?0:p.Coverage(proofTarget);
+                if(winning && !finalize)LossWalkSlices++;
                 proof!.Advance(TimeSpan.FromMilliseconds(5));
-                tryHeuristic=full || proofTarget==null || p.Coverage(proofTarget)<=before;
             }
-            else tryHeuristic=false;
+            tryHeuristic=useWalk;
             bool finished=checkSuffix==null && ProofMatchesLine();
             if(!finished && !useWalk)
             {
@@ -363,8 +350,22 @@ internal sealed class InteractiveSearch
                 if(optimal && !request.Follow)request.Exchange?.CertifyOpening(line!.Ending!);
                 var confirmed=line?.Ending is {Verified:true} ending?ending:null;
                 double? coverage=optimal?1d:confirmed!=null?p.Coverage(p.InEvidenceScope(confirmed)):null;
-                Volatile.Write(ref output,new Output(request.Generation,line,new(p.Nodes,p.SettledPlans,p.ReusedNodes,p.ReusedRoundRows,p.Recovering,0,passHp,defendedHp,p.LoadedSeeds,p.LoadedHumanSteps,p.JoinedContinuations,p.LiveInputs,p.LivePlans,p.LiveBranches,p.OpeningContinuations,p.SharedDepth,p.SharedBackups,request.Meter.Inherited){ProvenTurnLoss=p.HeadComplete?p.MinimumHeadLoss:null,VerifiedJoins=p.JoinStats},null,suffixFailed,Exhausted:finished)
-                {Preview=line==null?previewLine:null,Options=p.PotionRoutes.Rows,MinimumLossProven=optimal,ProofCoverage=coverage,ProofBlocked=!optimal && proof?.Blocked==true,OrderConfirmed=orderConfirmed,RequestedSuffixVerified=requestedSuffixVerified});
+                var options=p.PotionRoutes.Rows;
+                if(continued)
+                {
+                    if(!ReferenceEquals(options,continuedOptions))
+                    {
+                        continuedOptions=options;
+                        foreach(var route in options)packedOptions.Offer(route.Cost,route.Value,AnytimeSearch.CompareLines);
+                    }
+                    options=packedOptions.Rows;
+                    if(options.Length==1 && ReferenceEquals(options[0].Value,line))options=[];
+                }
+                int nodes=(int)Math.Min(int.MaxValue,(long)p.Nodes+packedNodes);
+                Volatile.Write(ref output,new Output(request.Generation,line,new(nodes,p.SettledPlans,p.ReusedNodes,p.ReusedRoundRows,p.Recovering,0,passHp,defendedHp,p.LoadedSeeds,p.LoadedHumanSteps,p.JoinedContinuations,p.LiveInputs,p.LivePlans,p.LiveBranches,p.OpeningContinuations,p.SharedDepth,p.SharedBackups,request.Meter.Inherited){ProvenTurnLoss=p.HeadComplete?p.MinimumHeadLoss:null,VerifiedJoins=p.JoinStats},null,suffixFailed,Exhausted:finished)
+                {Preview=line==null?previewLine:null,Options=options,MinimumLossProven=optimal,ProofCoverage=coverage,
+                    ProofBlocked=!optimal && proof?.Blocked==true,OrderConfirmed=orderConfirmed,RequestedSuffixVerified=requestedSuffixVerified,
+                    PackedProofReused=retainedPackedProof,InheritedProofCoverage=retainedPackedCoverage});
                 if(finished)
                 {
                     Volatile.Write(ref exhausted,request);
@@ -391,17 +392,16 @@ internal sealed class InteractiveSearch
             Interlocked.Exchange(ref scheduled,0);
             var next=Volatile.Read(ref wanted);
             if(next==null?owned!=null:!paused && (next.Packed==null
-                || ReferenceEquals(next,Volatile.Read(ref packedRejected)) || !ReferenceEquals(next,request)))Schedule();
+                || ReferenceEquals(next,packedFinished) || !ReferenceEquals(next,request)))Schedule();
         }
     }
-    private bool TryRunPacked(Request request,PackedGameplaySearch.Input input)
+    private void RunPacked(Request request,PackedGameplaySearch.Input input)
     {
         if(!ReferenceEquals(owned,request))
         {
             TearDown();
             owned=request;
             suffixFailed=requestedSuffixVerified=orderConfirmed=false;
-            lastPackedCandidateVerified=false;
             if(request.Suffix is {} suffix)
                 foreach(var _ in CheckRequestedSuffix(request.Root,suffix,(verified,_)=>{
                     Consider(verified with { PackedResult = suffix.PackedResult });
@@ -419,7 +419,7 @@ internal sealed class InteractiveSearch
             packed=new PackedGameplaySearch(input,captureAlternatives:true,lease:lease);
         }
         var work=packed!;
-        var completed=work.Read(out var result,out bool useNative);
+        var completed=work.Read(out var result);
         work.ReportWork(request.Root,request.Meter);
         var previousPrimary=line;
         if(result!=null && !ReferenceEquals(lastResult,result))
@@ -430,7 +430,6 @@ internal sealed class InteractiveSearch
                 previewLine = PackedRouteReplay.VerifyPrefix(request.Root, result);
 
             var candidate = unfinished ? null : PackedRouteReplay.Convert(request.Root, result, out _);
-            lastPackedCandidateVerified = candidate != null;
             if(candidate!=null)
             {
                 var counted=work.CountWork(result);
@@ -448,10 +447,7 @@ internal sealed class InteractiveSearch
             }
         }
 
-        if(!ReferenceEquals(request,Volatile.Read(ref wanted)))return true;
-        if (completed && (useNative ||
-            result is { CombatOutcome: not CoopBots.Kernel.ReferenceHot.HotCombatOutcome.Ongoing } && !lastPackedCandidateVerified))
-            return false;
+        if(!ReferenceEquals(request,Volatile.Read(ref wanted)))return;
         if(line!=null && !ReferenceEquals(lastOfferedPackedLine,line))
         {
             lastOfferedPackedLine=line;
@@ -530,17 +526,25 @@ internal sealed class InteractiveSearch
         if(options.Length==1 && ReferenceEquals(options[0].Value,line))options=[];
         int nodes=(int)Math.Min(int.MaxValue,Math.Max(result?.TotalExpandedNodes??0,work.Expanded));
         var metrics=new Stats(nodes,0,0,0,false,0,InheritedWork:request.Meter.Inherited);
-        Volatile.Write(ref output,new Output(request.Generation,line,metrics,null,suffixFailed,completed)
+        Volatile.Write(ref output,new Output(request.Generation,line,metrics,null,suffixFailed)
         {Preview=line==null?previewLine:null,OrderConfirmed=orderConfirmed,
             RequestedSuffixVerified=requestedSuffixVerified,Options=options,
             MinimumLossProven=optimal,ProofCoverage=coverage,PackedProofReused=reusedProof,InheritedProofCoverage=inheritedProofCoverage});
         if(completed)
         {
-            Volatile.Write(ref exhausted,request);
-            stoppedTree=planner?.MemoryRoot;
-            ReleaseWorkers();
+            // The beam's limits apply only to finding the first candidates. Continue
+            // on the existing proof tree so unexpanded legal branches stay eligible.
+            packedFinished=request;
+            packedNodes=nodes;
+            retainedPackedProof=reusedProof;
+            retainedPackedCoverage=inheritedProofCoverage;
+            work.Stop();packed=null;
+            planner??=CreatePlanner(request,creditSharedWork:false);
+            if(request.SeedDir!=null || request.Seed!=null)planner.LoadSeeds(request.SeedDir,request.Attempt,request.Seed);
+            checkSuffix=CheckCached(request,line,checkRequested:false).GetEnumerator();
+            potionPhase=line?.Ending?.Victory==true;
+            lastResult=null;
         }
-        return true;
     }
 
     private AnytimeSearch CreatePlanner(Request request,bool creditSharedWork=true)
@@ -628,7 +632,7 @@ internal sealed class InteractiveSearch
         complete(verified);
     }
 
-    private IEnumerable<bool> CheckCached(Request request)
+    private IEnumerable<bool> CheckCached(Request request,Line? incumbent=null,bool checkRequested=true)
     {
         void Accept(Line verified,KernelSession state)
         {
@@ -636,9 +640,11 @@ internal sealed class InteractiveSearch
             Consider(verified with {Score=verifier.Estimate(state)});
             planner!.ReuseVerifiedLine(verified.Steps,verified.Recipes,state);
         }
-        if(request.Suffix is {} suffix)
+        if(checkRequested && request.Suffix is {} suffix)
             foreach(var tick in CheckRequestedSuffix(request.Root,suffix,Accept,
                 CompleteRequestedSuffix,()=>orderConfirmed=true))yield return tick;
+        if(incumbent!=null)
+            foreach(var tick in ReplayKnown(request.Root,incumbent,null,Accept))yield return tick;
         if(request.Follow)
         {
             foreach(var node in new[]{planner!.MemoryRoot,request.Position?.Anchor,request.Position?.FromPreviousLive}.Distinct())
