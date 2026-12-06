@@ -10,7 +10,8 @@ namespace CoopSolver;
 internal sealed class RouteDependencySession
 {
     internal sealed record Round(int Number,int Start,int End,int? Transition);
-    internal sealed record Entry(Round Round,RouteDependencies.Result Graph,int PrefixActions,bool ReusedOriginal=false);
+    internal sealed record Entry(Round Round,RouteDependencies.Result Graph,int PrefixActions,
+        bool ReusedOriginal=false,KernelSession? Start=null);
     internal sealed record ReplayedRound(int End,KernelSession Start,RouteDependencies.OriginalOrder Original,
         int? ClosingTurn);
     internal sealed record Replay(KernelSession Origin,KernelTeamSearch.Action[] Steps,TreeStep?[] Recipes,
@@ -150,7 +151,7 @@ internal sealed class RouteDependencySession
                 "原路线未通过复算："+StepError(i,"回合编号与记录不同");
         }
         foreach(var tick in RouteDependencies.AnalyzeSteps(state,actions,recipes,actionBudget,result=>
-            complete(analyzed[number]=WithTransition(round,result,spent) with {ReusedOriginal=original!=null}),
+            complete(analyzed[number]=WithTransition(round,result,spent) with {ReusedOriginal=original!=null,Start=state}),
             round.Transition.HasValue?VerifyClosingAction:null,original?.Original))yield return tick;
     }
 

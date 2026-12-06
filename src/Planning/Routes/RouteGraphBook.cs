@@ -66,6 +66,27 @@ internal sealed class RouteGraphBook
     {
         if(line.HasVerifiedRoute)sources.GetValue(plan,_=>new(plan,root,line));
     }
+    internal void ReusePreparedRound(HudPlan plan,HudPlan prepared,int number)
+    {
+        if(!sources.TryGetValue(plan,out var current) || !sources.TryGetValue(prepared,out var previous) ||
+            !previous.Results.TryGetValue(number,out var verified) || verified?.Entry.Start is not {} expected)
+            return;
+        var round=current.Session.Rounds.FirstOrDefault(item=>item.Number==number);
+        if(round==null || round.Start!=0)return;
+        var oldRound=verified.Entry.Round;
+        int count=(round.Transition??(round.End-1))+1;
+        int oldCount=(oldRound.Transition??(oldRound.End-1))+1-oldRound.Start;
+        if(count!=oldCount || !current.Line.Steps.Take(count)
+            .Zip(previous.Line.Steps.Skip(oldRound.Start),AnytimeSearch.Edge.SameAction).All(same=>same))
+            return;
+        var seats=current.Root.Party.Select(player=>player.NetId).ToArray();
+        var predicted=expected.PlanningState(seats);
+        var observed=current.Root.PlanningState(seats);
+        if(!predicted.Matches(observed))return;
+        var entry=verified.Entry with {Round=round,PrefixActions=0,Start=current.Root};
+        if(current.Results.TryAdd(number,new(Build(current,entry),entry)))
+            Interlocked.Increment(ref revision);
+    }
     internal bool ReuseRound(HudPlan plan,KernelSession root,InteractiveSearch.Line line,VerifiedRound previous,int[] retained)
     {
         var prior=previous.Entry;

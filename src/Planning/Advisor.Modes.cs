@@ -231,7 +231,7 @@ internal sealed partial class Advisor
         nextHud=0;
     }
 
-    private void UpdateFollow(CombatState? live,bool stable,bool start,bool switched)
+    private void UpdateFollow(CombatState? live,bool stable,bool start,bool switched,bool advancing=false)
     {
         if(!ReferenceEquals(board,live) && live!=null || live==null && board!=null)
         {
@@ -240,11 +240,26 @@ internal sealed partial class Advisor
         }
         if(!stable || live==null)
         {
-            if(!waitingForStable)
+            waitingForStable=true;
+            if(advancing && live!=null)
             {
-                activeTime.Stop();engine?.Pump(false);
-                waitingForStable=true;
+                // Only run the worker on its last frozen position. The native
+                // queue is still settling and cannot supply a new search root.
+                if(followWanted && running && root!=null && ReferenceEquals(boundRoot,root) &&
+                    owner?.Memory.Waiting()!=true)
+                {
+                    activeTime.Start();
+                    engine?.Pump(true);
+                }
+                else
+                {
+                    activeTime.Stop();
+                    engine?.Pump(false);
+                }
+                PrepareNextRound();
+                return;
             }
+            activeTime.Stop();engine?.Pump(false);
             return;
         }
         long now=Environment.TickCount64;
@@ -307,6 +322,27 @@ internal sealed partial class Advisor
         if(running && (wasWaiting || switched))activeTime.Start();
         bool begin=followWanted && !running && (planner==null || switched);
         UpdateTree(live,true,start || begin);
+    }
+
+    private const ulong NextRoundGraphWorker=ulong.MaxValue-2;
+    private HudPlan? preparedNextPlan;
+    private int preparedNextRound;
+
+    private void PrepareNextRound()
+    {
+        if(owner==null || root==null || root.Party.Count<2)return;
+        var plan=ReferenceEquals(potionRoot,root)?displayedPotion?.Result.Hud??savedResult?.Hud:savedResult?.Hud;
+        if(plan==null || plan.End<=rootRound)return;
+        preparedNextPlan=plan;
+        preparedNextRound=rootRound+1;
+        owner.dependencyGraphs.Request(NextRoundGraphWorker,plan,preparedNextRound,out _,interactive:false);
+    }
+
+    private void ClearPreparedRound()
+    {
+        if(preparedNextPlan==null)return;
+        preparedNextPlan=null;
+        owner?.dependencyGraphs.Cancel(NextRoundGraphWorker);
     }
 
     private void DropInactiveBattle(CombatState? current)

@@ -131,10 +131,11 @@ internal sealed partial class Advisor
                 foreach(var tick in BattleExchange.CachedFrom(previous,origin,inputs,n=>roots.Add(n)))yield return tick;
             if(position!=null && battle!=null)
                 foreach(var tick in battle.CachedNodes(position,n=>roots.Add(n)))yield return tick;
+            bool keptRequested=RequestedSuffixVerified && Result?.Ending is {Verified:true};
             foreach(var n in roots)
             {
                 BranchWork=Math.Max(BranchWork,System.Threading.Interlocked.Read(ref n.SubtreeWork));
-                if(manual && Result!=null || n.BestTerminal is not {} best)continue;
+                if(keptRequested || manual && Result!=null || n.BestTerminal is not {} best)continue;
                 bool matched=false;
                 IEnumerable<bool> Replay(AnytimeSearch.Node tip)
                 {
@@ -158,6 +159,7 @@ internal sealed partial class Advisor
                     yield return true;
                 }
             }
+            if(keptRequested)yield break;
             if(position!=null && battle!=null)
             {
                 int seen=0;

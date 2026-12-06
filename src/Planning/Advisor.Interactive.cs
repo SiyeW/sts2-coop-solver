@@ -133,7 +133,7 @@ internal sealed partial class Advisor
     private static string SideLabel(int index,int count)=>index+1<=count-index?$"左{index+1}":$"右{count-index}";
 
     private sealed record OrderedMove(HudPlan Plan,InteractiveSearch.Line Original,KernelSession Origin,
-        RouteGraphBook.VerifiedRound Turn,int[] Consumed,InteractiveSearch.Line Tail,KernelSession Observed);
+        RouteGraphBook.VerifiedRound? Turn,int[] Consumed,InteractiveSearch.Line Tail,KernelSession Observed);
     private OrderedMove? orderedMove;
     private sealed record OpeningCursor(InteractiveSearch.Line Line,KernelSession At,int Used);
     private OpeningCursor? openingCursor;
@@ -163,7 +163,11 @@ internal sealed partial class Advisor
             foreach(var a in actions)
                 if(!used.Contains(a.Step) && original.Steps[a.Step].Player.NetId==input.Seat)
                 {candidate=a;break;}
-            if(candidate==null || !input.Matches(original.Steps[candidate.Step],origin) ||
+            if(candidate==null || !input.Matches(original.Steps[candidate.Step],origin))return null;
+            var step=original.Steps[candidate.Step];
+            // The recorded closer's incoming edges represent the side barrier.
+            // A readiness click is legal earlier once that seat's actions are done.
+            if(!(step.EndTurn && StartsTurn(step)) &&
                 turn.Entry.Graph.Dependencies.Any(edge=>edge.After==candidate.Step && !used.Contains(edge.Before)))return null;
             used.Add(candidate.Step);next.Add(candidate.Step);
         }
@@ -190,22 +194,29 @@ internal sealed partial class Advisor
                 if(prior.Proof.Entry.Round.Start==0 &&
                     ContinueOrderedMove(actual,prior.Plan,prior.Line,previous,prior.Proof,Array.Empty<int>()))return true;
             }
-        return false;
+        // Without a verified action graph we can still move readiness around
+        // the recorded order of cards and potions.
+        return earlierPlan!=null && shownLine is {Ending.Verified:true} line &&
+            completedInputs.Any(input=>input.Kind=="end") &&
+            ContinueOrderedMove(actual,earlierPlan,line,previous,null,Array.Empty<int>());
     }
 
     private bool ContinueOrderedMove(KernelSession actual,HudPlan plan,InteractiveSearch.Line line,KernelSession origin,
-        RouteGraphBook.VerifiedRound round,int[] consumed,InteractiveSearch.PlayedCopy?[]? previousCopies=null)
+        RouteGraphBook.VerifiedRound? round,int[] consumed,InteractiveSearch.PlayedCopy?[]? previousCopies=null)
     {
-        if(ConsumeOrder(line,round,consumed,completedInputs,origin) is not {} used || used.Length>=line.Steps.Length)return false;
+        var used=round!=null ? ConsumeOrder(line,round,consumed,completedInputs,origin)
+            : ConsumeReadiness(line,origin,consumed,completedInputs);
+        if(used==null || used.Length>=line.Steps.Length)return false;
         var taken=used.ToHashSet();
         var keep=Enumerable.Range(0,line.Steps.Length).Where(i=>!taken.Contains(i)).ToArray();
+        var steps=BindTurnBoundary(line,used,keep,out var recipes);
         var copies=(previousCopies??new InteractiveSearch.PlayedCopy?[consumed.Length])
             .Concat(completedInputs.Select(input=>input.Kind=="card"?new InteractiveSearch.PlayedCopy(input.Physical,input.Copy):null))
             .ToArray();
-        var proof=new InteractiveSearch.OrderedPrefixProof(origin,used.Select(i=>line.Steps[i]).ToArray(),
-            used.Select(i=>line.Recipes.ElementAtOrDefault(i)).ToArray(),copies);
-        var tail=line with {Steps=keep.Select(i=>line.Steps[i]).ToArray(),
-            Recipes=keep.Select(i=>line.Recipes.ElementAtOrDefault(i)).ToArray(),
+        var proof=new InteractiveSearch.OrderedPrefixProof(origin,used.Select(i=>steps[i]).ToArray(),
+            used.Select(i=>recipes.ElementAtOrDefault(i)).ToArray(),copies);
+        var tail=line with {Steps=keep.Select(i=>steps[i]).ToArray(),
+            Recipes=keep.Select(i=>recipes.ElementAtOrDefault(i)).ToArray(),
             Trail=Array.Empty<KernelPlanningState>(),Kills=null,Rounds=null,FirstHp=null,
             BridgeAfter=0,JoinProof=null,RequireJoin=false,OrderProof=proof};
         orderedMove=new(plan,line,origin,round,used,tail,actual);
@@ -215,6 +226,45 @@ internal sealed partial class Advisor
         pendingInputMatched=true;
         lastTrim=liveMessage="已验证队友动作的换序 · 正在核对盘面";
         return true;
+    }
+
+    private static int[]? ConsumeReadiness(InteractiveSearch.Line line,KernelSession origin,
+        IReadOnlyList<int> consumed,IReadOnlyList<Played> inputs)
+    {
+        int boundary=Array.FindIndex(line.Steps,StartsTurn);
+        int length=boundary<0?line.Steps.Length:boundary+1;
+        var remaining=Enumerable.Range(0,length).Except(consumed).ToList();
+        var used=consumed.ToList();
+        foreach(var input in inputs)
+        {
+            int index=input.Kind=="end"
+                ? remaining.FindIndex(i=>line.Steps[i].Player.NetId==input.Seat)
+                : remaining.FindIndex(i=>!line.Steps[i].EndTurn);
+            if(index<0 || !input.Matches(line.Steps[remaining[index]],origin))return null;
+            used.Add(remaining[index]);
+            remaining.RemoveAt(index);
+        }
+        return used.ToArray();
+    }
+
+    private static KernelTeamSearch.Action[] BindTurnBoundary(InteractiveSearch.Line line,
+        int[] used,int[] remaining,out TreeStep?[] recipes)
+    {
+        var original=line.Steps;
+        recipes=line.Recipes;
+        int boundary=Array.FindIndex(original,StartsTurn);
+        if(boundary<0 || !original[boundary].EndTurn || !used.Contains(boundary))return original;
+        // The same side transition belongs to the last actual readiness input,
+        // including a teammate whose input has yet to happen.
+        int closing=used.Concat(remaining).Last(i=>i<=boundary && original[i].EndTurn);
+        if(closing==boundary)return original;
+        var steps=(KernelTeamSearch.Action[])original.Clone();
+        recipes=(TreeStep?[])recipes.Clone();
+        steps[boundary]=original[boundary] with {TurnStartChoices=original[closing].TurnStartChoices};
+        steps[closing]=original[closing] with {TurnStartChoices=original[boundary].TurnStartChoices};
+        if(boundary<recipes.Length)recipes[boundary]=null;
+        if(closing<recipes.Length)recipes[closing]=null;
+        return steps;
     }
 
     private void ReconcileLive(KernelSession fresh,KernelSession? previousRoot,long priorWork)
@@ -288,16 +338,18 @@ internal sealed partial class Advisor
         }
         if(previousRoot!=null)
         {
-            // A ready input that can be undone may move the turn-start receipt
-            // from this seat to the last teammate. Handle it before ordinary
-            // graph reordering, which does not rebind the receipt.
-            if(TryReadyBeforeVictory(fresh,previousRoot,earlierPlan) || TryEarlyEnd(fresh,previousRoot))
+            if(TryReadyBeforeVictory(fresh,previousRoot,earlierPlan))
             {
                 if(earlierPlan!=null && completedInputs is [{Kind:"end"}])pendingReadyWork=priorWork;
                 routeDiverged=false;
                 return;
             }
-            if(PrepareOrderedMove(fresh,previousRoot,earlierPlan,activeOrder))return;
+            if(PrepareOrderedMove(fresh,previousRoot,earlierPlan,activeOrder))
+            {
+                if(readyOnly && !canDeviate && previousRoot.TurnNumber==fresh.TurnNumber)
+                    pendingReadyWork=priorWork;
+                return;
+            }
         }
         int used=0;
         if(shownLine!=null && activeOrder==null)
@@ -545,42 +597,8 @@ internal sealed partial class Advisor
             BridgeAfter=0,JoinProof=null,RequireJoin=false,RequireSameEnding=played.Count==voluntaryReady.Count};
     }
 
-    private bool TryEarlyEnd(KernelSession fresh,KernelSession previous)
-    {
-        if(shownLine==null || completedInputs.Count!=1 || completedInputs[0].Kind!="end" ||
-            EarlyEndContinuation(shownLine,previous,fresh,completedInputs[0].Seat) is not {} reordered)return false;
-        shownLine=pendingSuffix=reordered;savedResult=null;pendingCheckVisible=pendingInputMatched=true;
-        lastTrim=liveMessage="提前结束回合 · 正在复核余线";
-        return true;
-    }
-
     private static bool StartsTurn(KernelTeamSearch.Action step)=>step.TurnStartChoices is {} t &&
         (t.ToRound!=t.FromRound || t.OwnersTurnNumbers.Count!=0 || t.Choices.Count!=0);
-
-    internal static InteractiveSearch.Line? EarlyEndContinuation(InteractiveSearch.Line line,
-        KernelSession previous,KernelSession now,ulong seat)
-    {
-        var actor=previous.Party.FirstOrDefault(p=>p.NetId==seat);
-        if(actor==null || previous.TurnNumber!=now.TurnNumber || previous.IsReady(actor) || !now.IsReady(actor))
-            return null;
-        int at=Array.FindIndex(line.Steps,s=>s.Player.NetId==seat || StartsTurn(s));
-        if(at<0 || line.Ending is not {Verified:true} || !line.Steps[at].EndTurn || line.Steps[at].Player.NetId!=seat)
-            return null;
-        var steps=line.Steps.Where((_,i)=>i!=at).ToArray();
-        var recipes=Enumerable.Range(0,line.Steps.Length).Where(i=>i!=at).Select(i=>line.Recipes.ElementAtOrDefault(i)).ToArray();
-        if(StartsTurn(line.Steps[at]))
-        {
-            // Advancing the side now belongs to the last other end-turn input.
-            // Its existing no-transition receipt cannot be replayed as-is.
-            if(at==0 || !steps[at-1].EndTurn || StartsTurn(steps[at-1]))return null;
-            steps[at-1]=steps[at-1] with {TurnStartChoices=line.Steps[at].TurnStartChoices};
-            recipes[at-1]=null;
-        }
-        var observed=new KernelTeamSearch.Action(actor,null,null,EndTurn:true);
-        return line with {Steps=steps,Recipes=recipes,Trail=Array.Empty<KernelPlanningState>(),
-            Kills=null,Rounds=null,FirstHp=null,BridgeAfter=0,JoinProof=null,
-            OrderProof=new(previous,new[]{observed},new TreeStep?[1]),RequireJoin=false,RequireSameEnding=true};
-    }
 
     private void RecordDrift(string directory,string? difference)
     {
@@ -768,6 +786,11 @@ internal sealed partial class Advisor
         }
         RememberRecommendation(value);RememberOpeningGuide(value);
         ReuseConfirmedRound(model,value);
+        if(preparedNextPlan is {} prepared && root!=null && root.TurnNumber>=preparedNextRound)
+        {
+            owner!.dependencyGraphs.ReusePreparedRound(model,prepared,root.TurnNumber);
+            ClearPreparedRound();
+        }
         bool reconciled=pendingCheckVisible && lastTrim.Length>0;
         orderedMove=null;transitionPlan=null;routeDiverged=pendingCheckVisible=pendingInputMatched=false;
         shownLine=value;(owner??this).nextHud=0;
@@ -777,12 +800,13 @@ internal sealed partial class Advisor
 
     private void ReuseConfirmedRound(HudPlan model,InteractiveSearch.Line value)
     {
-        if(ConfirmedOrder is {} confirmed && root!=null && value.Steps.Length==confirmed.Tail.Steps.Length &&
+        if(ConfirmedOrder is {Turn:{} turn} confirmed && root!=null && value.Steps.Length==confirmed.Tail.Steps.Length &&
             value.Steps.Zip(confirmed.Tail.Steps,AnytimeSearch.Edge.SameAction).All(same=>same))
         {
             var removed=confirmed.Consumed.ToHashSet();
             var retained=Enumerable.Range(0,confirmed.Original.Steps.Length).Where(i=>!removed.Contains(i)).ToArray();
-            (owner??this).dependencyGraphs.ReuseRound(model,root,value,confirmed.Turn,retained);
+            if(value.Steps.Zip(retained,(step,index)=>AnytimeSearch.Edge.SameAction(step,confirmed.Original.Steps[index])).All(same=>same))
+                (owner??this).dependencyGraphs.ReuseRound(model,root,value,turn,retained);
         }
     }
 
