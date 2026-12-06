@@ -272,5 +272,13 @@
   "target.left": "Sol{0}",
   "target.right": "Sağ{0}",
   "target.row": " · {0}",
-  "target.named": "{0} ({1})"
+  "target.named": "{0} ({1})",
+  "choice.to_hand": "Ele al ",
+  "choice.draw_top": "Çekme destesinin üstüne koy ",
+  "choice.upgrade": "Geliştir ",
+  "choice.transform": "Dönüştür ",
+  "choice.copy": "Kopyala ",
+  "choice.play": "Oynamak için seç ",
+  "choice.free": "Bedelsiz yap ",
+  "choice.add_keyword": "{0} ekle "
 }

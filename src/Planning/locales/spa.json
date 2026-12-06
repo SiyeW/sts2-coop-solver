@@ -272,5 +272,13 @@
   "target.left": "I{0}",
   "target.right": "D{0}",
   "target.row": " · {0}",
-  "target.named": "{0} ({1})"
+  "target.named": "{0} ({1})",
+  "choice.to_hand": "Añadir a la mano ",
+  "choice.draw_top": "Poner encima de la pila de robo ",
+  "choice.upgrade": "Mejorar ",
+  "choice.transform": "Transformar ",
+  "choice.copy": "Copiar ",
+  "choice.play": "Elegir para jugar ",
+  "choice.free": "Hacer gratis ",
+  "choice.add_keyword": "Añadir {0} a "
 }

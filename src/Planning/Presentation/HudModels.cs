@@ -202,7 +202,8 @@ internal sealed record HudPotionPrompt(ulong Actor,ulong Chooser,HudName? Potion
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     bool BeforeCombatActions=false,uint? NativeChoiceId=null)
 {
-    internal string? Text()=>Cards==null?null:HudPick.Selection(Cards,Discard);
+    internal string? Text()=>Cards==null?null:HudPick.Selection(Cards,
+        Discard?HudChoiceIntent.Discard:HudPick.Describe(Contract));
 
     internal bool Matches(HudMove? move,HudSeat[] party)=>move!=null &&
         (Potion!=null?move.IsPotion && move.Potion==Potion && (move.PotionSlot==null || move.PotionSlot==Slot+1):

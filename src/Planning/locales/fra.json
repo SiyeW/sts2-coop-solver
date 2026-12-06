@@ -272,5 +272,13 @@
   "target.left": "G{0}",
   "target.right": "D{0}",
   "target.row": " · {0}",
-  "target.named": "{0} ({1})"
+  "target.named": "{0} ({1})",
+  "choice.to_hand": "Ajouter à la main ",
+  "choice.draw_top": "Placer sur la pioche ",
+  "choice.upgrade": "Améliorer ",
+  "choice.transform": "Transformer ",
+  "choice.copy": "Copier ",
+  "choice.play": "Choisir de jouer ",
+  "choice.free": "Rendre gratuite ",
+  "choice.add_keyword": "Ajouter {0} à "
 }

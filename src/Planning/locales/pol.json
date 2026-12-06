@@ -272,5 +272,13 @@
   "target.left": "L{0}",
   "target.right": "P{0}",
   "target.row": " · {0}",
-  "target.named": "{0} ({1})"
+  "target.named": "{0} ({1})",
+  "choice.to_hand": "Dodaj do ręki ",
+  "choice.draw_top": "Połóż na wierzchu stosu dobierania ",
+  "choice.upgrade": "Ulepsz ",
+  "choice.transform": "Zmień ",
+  "choice.copy": "Skopiuj ",
+  "choice.play": "Wybierz do zagrania ",
+  "choice.free": "Uczyń darmową ",
+  "choice.add_keyword": "Dodaj {0} do "
 }

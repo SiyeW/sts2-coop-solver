@@ -44,15 +44,17 @@ internal static class LocalRouteSlots
     private static OpeningResult? RestoreChoiceCaptions(OpeningResult? result)
     {
         if(result is not {Hud:{Moves:{} original} plan,Seed:{Steps:{} steps}} ||
-            original.Length!=steps.Length || !steps.Any(step=>step.Menus.Any(HudPick.IsDiscard)))return result;
+            original.Length!=steps.Length || !steps.Any(step=>step.Menus.Any(choice=>HudPick.Describe(choice)!=HudChoiceIntent.Choose)))return result;
 
         HudPick[]? Restore(HudPick[]? picks,IEnumerable<KernelChoice> choices)
         {
             if(picks is not {Length:>0})return picks;
-            var discard=choices.Select(HudPick.IsDiscard).ToArray();
-            if(picks.Length!=discard.Length || !picks.Where((pick,index)=>pick.Discard!=discard[index]).Any())
+            var intents=choices.Select(HudPick.Describe).ToArray();
+            if(picks.Length!=intents.Length || !picks.Where((pick,index)=>pick.Intent!=intents[index]).Any())
                 return picks;
-            return picks.Select((pick,index)=>pick with {Discard=discard[index]}).ToArray();
+            return picks.Select((pick,index)=>pick with {
+                Intent=intents[index],Discard=intents[index]==HudChoiceIntent.Discard
+            }).ToArray();
         }
 
         var starts=new Dictionary<int,int>{{plan.Start,0}};

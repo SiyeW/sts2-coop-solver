@@ -73154,10 +73154,10 @@ index 0000000..0550a9f
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs
 new file mode 100644
-index 0000000..e1cb87d
+index 0000000..50b5d3c
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs
-@@ -0,0 +1,4332 @@
+@@ -0,0 +1,4342 @@
 +using System.Numerics;
 +using System.Runtime.CompilerServices;
 +using MegaCrit.Sts2.Core.Entities.Cards;
@@ -73465,6 +73465,14 @@ index 0000000..e1cb87d
 +            or HotRelicId.ToastyMittens
 +            or HotRelicId.VexingPuzzlebox;
 +
++    internal static void DispatchEnemyTurnEndHooks(ref CombatHotState s, ref HotColdSidecar? cold,
++        HotRules rules, HotExecScratch scratch, HotHookMask hook, ref HotHookArgs args, bool shared)
++        => DispatchHooksCore(ref s, ref cold, rules, scratch, hook, ref args,
++            skipPlayerTurnStartListeners: false, phaseMask: shared ? (byte)2 : (byte)3,
++            scope: shared ? TurnEndHookScope.Shared : TurnEndHookScope.PlayerAndPets);
++
++    private enum TurnEndHookScope { All, PlayerAndPets, Shared }
++
 +    private static void DispatchHooksCore(
 +        ref CombatHotState s,
 +        ref HotColdSidecar? cold,
@@ -73474,7 +73482,8 @@ index 0000000..e1cb87d
 +        ref HotHookArgs args,
 +        bool skipPlayerTurnStartListeners,
 +        byte phaseMask,
-+        ImitatedPlay? imitation = null)
++        ImitatedPlay? imitation = null,
++        TurnEndHookScope scope = TurnEndHookScope.All)
 +    {
 +        ulong bitMask = (ulong)hook;
 +        if (bitMask == 0)
@@ -73482,7 +73491,7 @@ index 0000000..e1cb87d
 +
 +        bool runPlayerPhase = (phaseMask & 1) != 0;
 +        bool runNonPlayerPhase = (phaseMask & 2) != 0;
-+        bool omitEnemyListeners = args.Side == HotCombatSide.Player &&
++        bool omitEnemyListeners = scope == TurnEndHookScope.PlayerAndPets || args.Side == HotCombatSide.Player &&
 +            (scratch.OmitEnemyPlayerEndListeners && hook is HotHookMask.BeforeTurnEnd or HotHookMask.AfterTurnEnd ||
 +             scratch.OmitEnemyPlayerStartListeners && hook is HotHookMask.BeforeSideTurnStart or HotHookMask.AfterSideTurnStart);
 +        bool hasMask = (s.ActiveHookMask & bitMask) != 0;
@@ -73570,7 +73579,8 @@ index 0000000..e1cb87d
 +                            continue;
 +                        if (p.OwnerSlot == 0 ? !runPlayerPhase : !runNonPlayerPhase)
 +                            continue;
-+                        if (omitEnemyListeners && (uint)(p.OwnerSlot - 3) < HotLimits.MaxEnemies)
++                        bool enemy = (uint)(p.OwnerSlot - 3) < HotLimits.MaxEnemies;
++                        if (enemy ? omitEnemyListeners : scope == TurnEndHookScope.Shared)
 +                            continue;
 +
 +                        if (((ulong)rules.Powers[p.PowerDefId].HookMask & bitMask) == 0)
@@ -73720,7 +73730,7 @@ index 0000000..e1cb87d
 +        }
 +
 +        // 4. Active Dread Dominion
-+        if (runNonPlayerPhase && rules.Dominion != HotDominionId.None)
++        if (runNonPlayerPhase && scope != TurnEndHookScope.PlayerAndPets && rules.Dominion != HotDominionId.None)
 +        {
 +            if (args.CardUid != 0)
 +                RefreshHookCardIdx(in s, ref args);
@@ -77492,10 +77502,10 @@ index 0000000..e1cb87d
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Turn.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Turn.cs
 new file mode 100644
-index 0000000..a8d2cf3
+index 0000000..fb1d052
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Turn.cs
-@@ -0,0 +1,1917 @@
+@@ -0,0 +1,1929 @@
 +using MegaCrit.Sts2.Core.Combat;
 +
 +namespace CoopBots.Kernel.ReferenceHot;
@@ -78140,14 +78150,20 @@ index 0000000..a8d2cf3
 +        }
 +
 +        // Enemy BeforeTurnEnd powers (Plating, Metallicize, Regen, Doom kill)
-+        if ((s.ActiveHookMask & (ulong)HotHookMask.BeforeTurnEnd) != 0 || rules.Dominion != HotDominionId.None)
++        if (scratch.TeamEnemyTurn != null || (s.ActiveHookMask & (ulong)HotHookMask.BeforeTurnEnd) != 0 || rules.Dominion != HotDominionId.None)
 +        {
 +            HotHookArgs enemyPreEnd = new()
 +            {
 +                Side = HotCombatSide.Enemy,
 +                ActorSlot = 0xFF,
 +            };
-+            DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.BeforeTurnEnd, ref enemyPreEnd);
++            if (scratch.TeamEnemyTurn is {} teamBeforeEnd)
++            {
++                if (!teamBeforeEnd.DispatchSideEndHooks(ref s, ref cold, rules, HotHookMask.BeforeTurnEnd, ref enemyPreEnd))
++                    return false;
++            }
++            else
++                DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.BeforeTurnEnd, ref enemyPreEnd);
 +            if (scratch.NeedsChoice)
 +                return false;
 +        }
@@ -78159,7 +78175,7 @@ index 0000000..a8d2cf3
 +            return false;
 +
 +        // Enemy AfterTurnEnd powers (Ritual, Nemesis, Tender, Asleep, etc.)
-+        if ((s.ActiveHookMask & (ulong)HotHookMask.AfterTurnEnd) != 0 || rules.Dominion != HotDominionId.None)
++        if (scratch.TeamEnemyTurn != null || (s.ActiveHookMask & (ulong)HotHookMask.AfterTurnEnd) != 0 || rules.Dominion != HotDominionId.None)
 +        {
 +            HotHookArgs enemyAfterEnd = new()
 +            {
@@ -78167,7 +78183,13 @@ index 0000000..a8d2cf3
 +                ActorSlot = 0xFF,
 +                EnemyParticipantMask = enemyEndParticipantMask,
 +            };
-+            DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.AfterTurnEnd, ref enemyAfterEnd);
++            if (scratch.TeamEnemyTurn is {} teamAfterEnd)
++            {
++                if (!teamAfterEnd.DispatchSideEndHooks(ref s, ref cold, rules, HotHookMask.AfterTurnEnd, ref enemyAfterEnd))
++                    return false;
++            }
++            else
++                DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.AfterTurnEnd, ref enemyAfterEnd);
 +            if (scratch.NeedsChoice)
 +                return false;
 +        }
@@ -84136,10 +84158,10 @@ index 0000000..5536cc4
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs
 new file mode 100644
-index 0000000..d3b12f1
+index 0000000..aca148b
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs
-@@ -0,0 +1,471 @@
+@@ -0,0 +1,507 @@
 +using System;
 +using MegaCrit.Sts2.Core.Combat;
 +
@@ -84567,6 +84589,42 @@ index 0000000..d3b12f1
 +
 +            state.Read(DriverSeat,ref active,out cold);
 +            active.Enemies[slot].AiRegs[0] = counter+1;
++        }
++
++        internal bool DispatchSideEndHooks(ref CombatHotState active, ref HotColdSidecar? cold,
++            HotRules rules, HotHookMask hook, ref HotHookArgs args)
++        {
++            if (!Update(DriverSeat, rules, ref active, cold))
++                return Reject();
++
++            // The side lifecycle is shared. Player and pet listeners belong
++            // to their own views and must all run before the enemy listeners.
++            CombatHotState player = default;
++            for (int seat = 0; seat < state.PlayerCount; seat++)
++            {
++                var localRules = state.Read(seat, ref player, out var localCold);
++                if ((player.ActiveHookMask & (ulong)hook) == 0)
++                    continue;
++                HotCombatEngine.DispatchEnemyTurnEndHooks(ref player, ref localCold, localRules, actionScratch,
++                    hook, ref args, shared: false);
++                if (actionScratch.NeedsChoice)
++                {
++                    actionScratch.SaveTeamChoice(in player, localCold, localRules, PlanChoiceTiming.EnemyTurn);
++                    return false;
++                }
++                if (!Update(seat, localRules, ref player, localCold))
++                    return Reject();
++                if (state.outcome != HotCombatOutcome.Ongoing)
++                {
++                    state.Read(DriverSeat, ref active, out cold);
++                    return false;
++                }
++            }
++
++            state.Read(DriverSeat, ref active, out cold);
++            HotCombatEngine.DispatchEnemyTurnEndHooks(ref active, ref cold, rules, actionScratch,
++                hook, ref args, shared: true);
++            return !actionScratch.NeedsChoice;
 +        }
 +
 +        internal bool CleanupOtherPlayers(ref CombatHotState active, ref HotColdSidecar? cold, HotRules rules)

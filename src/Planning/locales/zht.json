@@ -272,5 +272,13 @@
   "target.left": "左{0}",
   "target.right": "右{0}",
   "target.row": "上{0}",
-  "target.named": "{0}（{1}）"
+  "target.named": "{0}（{1}）",
+  "choice.to_hand": "放入手牌 ",
+  "choice.draw_top": "放到抽牌堆頂 ",
+  "choice.upgrade": "升級 ",
+  "choice.transform": "轉化 ",
+  "choice.copy": "複製 ",
+  "choice.play": "選來打出 ",
+  "choice.free": "設為免費 ",
+  "choice.add_keyword": "添加{0} "
 }

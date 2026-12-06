@@ -272,5 +272,13 @@
   "target.left": "L{0}",
   "target.right": "R{0}",
   "target.row": " · {0}",
-  "target.named": "{0} ({1})"
+  "target.named": "{0} ({1})",
+  "choice.to_hand": "Put into hand ",
+  "choice.draw_top": "Put on top of draw pile ",
+  "choice.upgrade": "Upgrade ",
+  "choice.transform": "Transform ",
+  "choice.copy": "Copy ",
+  "choice.play": "Choose to play ",
+  "choice.free": "Make free ",
+  "choice.add_keyword": "Add {0} to "
 }

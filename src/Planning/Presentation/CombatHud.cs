@@ -1002,8 +1002,6 @@ internal sealed class CombatHud
                 ReferenceEquals(control,route.Scroll)?route.ContentHeight:ReferenceEquals(control,progress.Panel)?
                 SearchProgressView.PreferredHeight:control.GetCombinedMinimumSize().Y)
                 +Math.Max(0,items.Length-1)*col.GetThemeConstant("separation")+panelStyle.GetMinimumSize().Y;
-            if(waitForGraph && details && !overview && !endedTurn)
-                desired=Math.Max(desired,pop.Size.Y);
             if(graph.Panel.Visible)graph.SetScrollOverflow(desired>available);
             if(route.Scroll.Visible)route.Scroll.VerticalScrollMode=desired>available?
                 ScrollContainer.ScrollMode.Reserve:ScrollContainer.ScrollMode.Disabled;

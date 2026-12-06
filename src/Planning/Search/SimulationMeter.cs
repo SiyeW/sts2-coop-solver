@@ -20,6 +20,7 @@ internal sealed class SimulationMeter
     [ThreadStatic] internal static long ThreadActions;
     private long sampleAt,sampleCount,rate;
     private long PackedTransitions=>currentBook is {} book?Interlocked.Read(ref book.PackedTransitions):0;
+    internal long NewActions=>Fresh.Total+PackedTransitions;
     private long PackedInherited=>currentBook is {} book?Interlocked.Read(ref book.PackedInherited):0;
     internal void SetPackedTransitions(KernelSession root,long count,long inherited=0)
     {

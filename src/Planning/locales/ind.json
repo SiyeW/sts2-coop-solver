@@ -272,5 +272,13 @@
   "target.left": "Ki{0}",
   "target.right": "Ka{0}",
   "target.row": " · {0}",
-  "target.named": "{0} ({1})"
+  "target.named": "{0} ({1})",
+  "choice.to_hand": "Masukkan ke tangan ",
+  "choice.draw_top": "Letakkan di atas tumpukan ambil ",
+  "choice.upgrade": "Tingkatkan ",
+  "choice.transform": "Transformasikan ",
+  "choice.copy": "Salin ",
+  "choice.play": "Pilih untuk dimainkan ",
+  "choice.free": "Jadikan gratis ",
+  "choice.add_keyword": "Tambahkan {0} ke "
 }

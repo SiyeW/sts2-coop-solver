@@ -272,5 +272,13 @@
   "target.left": "ซ้าย{0}",
   "target.right": "ขวา{0}",
   "target.row": " · {0}",
-  "target.named": "{0} ({1})"
+  "target.named": "{0} ({1})",
+  "choice.to_hand": "นำขึ้นมือ ",
+  "choice.draw_top": "วางบนสุดของกองจั่ว ",
+  "choice.upgrade": "พัฒนา ",
+  "choice.transform": "แปรสภาพ ",
+  "choice.copy": "คัดลอก ",
+  "choice.play": "เลือกเพื่อเล่น ",
+  "choice.free": "ทำให้เล่นฟรี ",
+  "choice.add_keyword": "เพิ่ม {0} ให้กับ "
 }
