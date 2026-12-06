@@ -200,6 +200,8 @@ internal sealed class InteractiveSearch
     private void Work()
     {
         var request=Volatile.Read(ref wanted);
+        bool waitingForFrame=false;
+        long nativeStart=0;
         try
         {
             if(request==null){TearDown();return;}
@@ -232,6 +234,12 @@ internal sealed class InteractiveSearch
                 RunPacked(request,input);
                 return;
             }
+            if(!SearchFramePacing.TryStart())
+            {
+                waitingForFrame=true;
+                return;
+            }
+            nativeStart=Stopwatch.GetTimestamp();
             if(request.Follow)request.Exchange?.Prepare(request.Position);
             if(request!=owned ||
                 !continued && request.Follow && planner?.InSharedTree==false && request.Position?.Anchor!=null && !attachmentChecked)
@@ -391,9 +399,10 @@ internal sealed class InteractiveSearch
         }
         finally
         {
+            if(nativeStart!=0)SearchFramePacing.Finish(nativeStart);
             Interlocked.Exchange(ref scheduled,0);
             var next=Volatile.Read(ref wanted);
-            if(next==null?owned!=null:!paused && (next.Packed==null
+            if(next==null?owned!=null:!waitingForFrame && !paused && (next.Packed==null
                 || ReferenceEquals(next,packedFinished) || !ReferenceEquals(next,request)))Schedule();
         }
     }

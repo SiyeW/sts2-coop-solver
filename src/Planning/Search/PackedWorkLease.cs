@@ -56,14 +56,21 @@ internal sealed class PackedWorkLease(bool follow, Func<bool> canRun, SearchTree
         slice.Queued=true;
         InteractiveSearch.Dispatcher.Post(()=>
         {
+            long start;
             lock(gate)
             {
                 slice.Queued=false;
                 if(!ReferenceEquals(waiting,slice) || !canRun())return;
                 int capacity=SearchCapacity.ReservePackedWave();
                 if(capacity==0)return;
-                Volatile.Write(ref workers,capacity);
+                if(!SearchFramePacing.TryStart())
+                {
+                    SearchCapacity.ReleasePackedWave();
+                    return;
+                }
+                Volatile.Write(ref workers,SearchFramePacing.UnderPressure?1:capacity);
                 waiting=null;
+                start=Stopwatch.GetTimestamp();
                 slice.Granted.TrySetResult();
             }
             try
@@ -72,6 +79,7 @@ internal sealed class PackedWorkLease(bool follow, Func<bool> canRun, SearchTree
             }
             finally
             {
+                SearchFramePacing.Finish(start);
                 SearchCapacity.ReleasePackedWave();
             }
         },follow);
