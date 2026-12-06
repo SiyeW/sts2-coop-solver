@@ -7,7 +7,7 @@ namespace CoopSolver;
 
 // A background packed wave owns the same serial simulation lane as native
 // search and graph replay. The dispatcher stays on its usual weighted queue.
-internal sealed class PackedWorkLease(bool follow, Func<bool> canRun)
+internal sealed class PackedWorkLease(bool follow, Func<bool> canRun, SearchTreeMemory memory)
 {
     private sealed class Slice
     {
@@ -77,7 +77,13 @@ internal sealed class PackedWorkLease(bool follow, Func<bool> canRun)
         },follow);
     }
 
-    internal void Release()
+    internal void Finish()
+    {
+        Release();
+        memory.WorkerReleased();
+    }
+
+    private void Release()
     {
         Slice? ended;
         lock(gate)

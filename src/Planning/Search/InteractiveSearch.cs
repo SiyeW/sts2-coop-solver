@@ -144,7 +144,6 @@ internal sealed class InteractiveSearch
     private bool attachmentChecked;
     private long lastSnapshot;
     private readonly SearchMemoryBudget fallbackMemory=new();
-    internal bool IsRecovering=>Volatile.Read(ref planner)?.Recovering==true;
     private Line? line;
     private int[]? passHp,defendedHp;
     internal Output? Latest=>Volatile.Read(ref output);
@@ -205,6 +204,9 @@ internal sealed class InteractiveSearch
         {
             if(request==null){TearDown();return;}
             if(paused || ReferenceEquals(request,Volatile.Read(ref exhausted)))return;
+            // The previous packed worker cannot resume once its request is obsolete.
+            // Retire it before testing the shared memory limit for the new root.
+            if(owned!=request && packed!=null)TearDown();
             if(request.Memory.Waiting(active:true))
             {
                 // Complete an already-started ownership transfer before a
@@ -416,7 +418,7 @@ internal sealed class InteractiveSearch
                     line = line with { PackedResult = continuation };
             }
             var lease=new PackedWorkLease(request.Follow,
-                ()=>!paused && ReferenceEquals(request,Volatile.Read(ref wanted)) && !request.Memory.Waiting(active:true));
+                ()=>!paused && ReferenceEquals(request,Volatile.Read(ref wanted)) && !request.Memory.Waiting(active:true),request.Memory.Trees);
             packed=new PackedGameplaySearch(input,request.Root,request.Meter,captureAlternatives:true,lease:lease);
         }
         var work=packed!;

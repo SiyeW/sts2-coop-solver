@@ -113,7 +113,7 @@ internal sealed class PackedGameplaySearch
                     if (retainedOnly)
                         return null;
                     retained=new RetainedBattle(room,new Hot.HotExecutionGraph(rules,
-                        SearchCapacity.MemoryLimitMb is >0 and var limit ? limit*1_000_000L : long.MaxValue),rules,team);
+                        static ()=>SearchCapacity.MemoryLimitMb is >0 and var limit ? limit*1_000_000L : long.MaxValue),rules,team);
                     rebound=false;
                 }
                 graph=retained!.Graph;
@@ -236,7 +236,7 @@ internal sealed class PackedGameplaySearch
             }
             finally
             {
-                lease?.Release();
+                lease?.Finish();
             }
         },token);
     }

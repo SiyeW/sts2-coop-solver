@@ -691,16 +691,12 @@ internal sealed partial class Advisor
             if(Follow && owner?.searchEnabled==false)UpdatePausedRoute();
             return;
         }
-        if(Follow && owner?.Memory.Waiting(active:true)==true)
-        {
-            engine?.Pump(engine.IsRecovering);
-            UpdatePausedRoute();
-            return;
-        }
+        bool memoryWaiting=Follow && owner?.Memory.Waiting(active:true)==true;
+        if(memoryWaiting)UpdatePausedRoute();
         if(CurrentWorkerError!=null)return;
         if(failedWorkerRoot!=null)ClearWorkerError();
         var resumedInput=pausedRoute is {} paused && ReferenceEquals(paused.Root,root)?paused.Packed:null;
-        CancelPausedRoute();pausedInputs.Clear();pausedOrigin=null;
+        if(!memoryWaiting){CancelPausedRoute();pausedInputs.Clear();pausedOrigin=null;}
         if(!ReferenceEquals(boundRoot,root))
         {
             boundRoot=root;generation++;lastPublication=null;presentedSearch=null;

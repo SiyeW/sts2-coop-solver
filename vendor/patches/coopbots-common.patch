@@ -30067,28 +30067,30 @@ index 0000000..340aa19
 +}
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotExecutionGraph.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotExecutionGraph.cs
 new file mode 100644
-index 0000000..46c0e7f
+index 0000000..6dcc2d3
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotExecutionGraph.cs
-@@ -0,0 +1,330 @@
+@@ -0,0 +1,391 @@
 +namespace CoopBots.Kernel.ReferenceHot;
 +
 +/// <summary>
 +/// Retains the completed transitions accepted into search nodes. A later
 +/// search still chooses, evaluates and admits its own candidates.
 +/// </summary>
-+internal sealed class HotExecutionGraph(HotRules rules, long byteLimit)
++internal sealed class HotExecutionGraph(HotRules rules, Func<long> byteLimit)
 +{
 +    private readonly object gate = new();
 +    private readonly Dictionary<HotHash128, List<Parent>> parents = [];
 +    private readonly LinkedList<Parent> retentionOrder = [];
 +    private readonly Dictionary<HotTeamState.ContinuationKey,List<Parent>> continuationParents = [];
++    private readonly HashSet<Reader> activeFrontiers = [];
 +    private long bytes,activeFrontierBytes;
 +    private long nextSearch,nextEdge;
 +    private Parent? liveRoot;
 +
 +    internal long PackedBytes => Interlocked.Read(ref bytes)+Interlocked.Read(ref activeFrontierBytes);
-+    private long ByteLimit => byteLimit;
++
++    private long ByteLimit => byteLimit();
 +    internal Reader Open(bool record = true) => Open([],record);
 +    internal Reader Open(long[] retainedRootWork, bool record = true)
 +        => new(this,Interlocked.Increment(ref nextSearch),record,retainedRootWork);
@@ -30180,6 +30182,20 @@ index 0000000..46c0e7f
 +        }
 +    }
 +
++    internal long ReclaimFrontiers(long target)
++    {
++        if (target<=0)return 0;
++        Reader[] readers;
++        lock (gate)readers=[..activeFrontiers];
++        long freed=0;
++        foreach(var reader in readers)
++        {
++            freed+=reader.ReclaimFrontier();
++            if(freed>=target)break;
++        }
++        return freed;
++    }
++
 +    private void PrioritizeLiveHandoff()
 +    {
 +        if (liveRoot is not { Retention: not null } root)
@@ -30226,9 +30242,54 @@ index 0000000..46c0e7f
 +    internal sealed class Reader(HotExecutionGraph graph,long search,bool record,long[] retainedRootWork)
 +    {
 +        private readonly HashSet<long> inherited = new(retainedRootWork);
++        private readonly object frontierGate=new();
++        private Func<long>? trimFrontier;
++        private bool betweenWaves;
 +        private long reused,frontierBytes;
 +        internal long MemoryLimit => graph.ByteLimit;
-+        internal void ReportFrontierBytes(long current)
++
++        internal void TrackFrontier(Func<long> reclaim)
++        {
++            trimFrontier=reclaim;
++            lock(graph.gate)graph.activeFrontiers.Add(this);
++        }
++
++        internal void ReleaseFrontier()
++        {
++            lock(graph.gate)graph.activeFrontiers.Remove(this);
++            lock(frontierGate)
++            {
++                trimFrontier=null;
++                ReportFrontierBytes(0);
++            }
++        }
++
++        internal void WaitForFrontierWave(long bytes,Action? wait)
++        {
++            lock(frontierGate)
++            {
++                ReportFrontierBytes(bytes);
++                betweenWaves=wait!=null;
++            }
++            if(wait==null)return;
++            try {wait();}
++            finally {lock(frontierGate)betweenWaves=false;}
++        }
++
++        // While the worker waits for a new wave, its state slabs and path
++        // arena can be compacted without racing expansion.
++        internal long ReclaimFrontier()
++        {
++            lock(frontierGate)
++            {
++                if(!betweenWaves || trimFrontier==null)return 0;
++                long before=frontierBytes;
++                ReportFrontierBytes(trimFrontier());
++                return Math.Max(0,before-frontierBytes);
++            }
++        }
++
++        private void ReportFrontierBytes(long current)
 +        {
 +            long previous=Interlocked.Exchange(ref frontierBytes,current);
 +            if(previous!=current)Interlocked.Add(ref graph.activeFrontierBytes,current-previous);
@@ -30333,7 +30394,7 @@ index 0000000..46c0e7f
 +            long charge=childPacked.Length+120+choices.Length*16L+EstimateColdBytes(childCold,teamBeforeCosts);
 +            if (parent==null)
 +                charge+=parentPacked.Length+264+EstimateColdBytes(parentCold);
-+            if (charge>byteLimit-bytes)
++            if (charge>ByteLimit-bytes)
 +                return;
 +
 +            if (parent==null)
@@ -88451,10 +88512,10 @@ index d5e4392..94d396f 100644
              () => new PanachePredictionState(ordinarySentinel));
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotDeferredFrontier.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotDeferredFrontier.cs
 new file mode 100644
-index 0000000..1aa6155
+index 0000000..8703de4
 --- /dev/null
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotDeferredFrontier.cs
-@@ -0,0 +1,286 @@
+@@ -0,0 +1,301 @@
 +using System.Buffers;
 +using System.Diagnostics;
 +using System.Runtime.InteropServices;
@@ -88551,28 +88612,43 @@ index 0000000..1aa6155
 +        int rootTurn=root.StartTurnNumber;
 +        long nextProgress=0;
 +        var reader=policy.RetainedExecution;
-+        long memoryLimit=reader?.MemoryLimit??long.MaxValue;
 +        int cacheStart=arena.Count;
 +        bool disableTt=(policy.TranspositionPruningDisabledMask&1)!=0;
 +        long cachedColdBytes=0;
++        (int Nodes,int Pending) compacted=(-1,-1);
++        var requestWave=policy.RequestWave;
++        Action? wait=requestWave==null?null:()=>requestWave(clock,token);
 +
++        long FrontierBytes()=>arena.RetainedPathBytes+deferred.Bytes+states.TotalCommittedBytes+cachedColdBytes;
++
++        long TrimFrontier()
++        {
++            if(cacheStart!=arena.Count || states.TotalCommittedBytes>0)
++            {
++                arena.ReleaseStates(cacheStart);
++                cacheStart=arena.Count;cachedColdBytes=0;
++                states.Reset();table.ResetForNextPass();
++            }
++            if (compacted!=(arena.Count,deferred.Count))
++            {
++                deferred.CompactPaths(arena);
++                cacheStart=arena.Count;
++                compacted=(arena.Count,deferred.Count);
++            }
++            return FrontierBytes();
++        }
++
++        reader?.TrackFrontier(TrimFrontier);
 +        try
 +        {
 +            while(deferred.Count>0)
 +            {
-+                if(arena.RetainedPathBytes+deferred.Bytes+states.TotalCommittedBytes+cachedColdBytes>memoryLimit)
++                if(reader==null)wait?.Invoke();
++                else
 +                {
-+                    arena.ReleaseStates(cacheStart);
-+                    cacheStart=arena.Count;cachedColdBytes=0;
-+                    states.Reset();table.ResetForNextPass();
-+                    if(arena.RetainedPathBytes+deferred.Bytes>memoryLimit)
-+                    {
-+                        deferred.CompactPaths(arena);
-+                        cacheStart=arena.Count;
-+                    }
++                    if(wait==null && FrontierBytes()>reader.MemoryLimit)TrimFrontier();
++                    reader.WaitForFrontierWave(FrontierBytes(),wait);
 +                }
-+                reader?.ReportFrontierBytes(arena.RetainedPathBytes+deferred.Bytes+states.TotalCommittedBytes+cachedColdBytes);
-+                policy.RequestWave?.Invoke(clock,token);
 +                token.ThrowIfCancellationRequested();
 +                deferred.Pop(parents,Stage1AdaptiveWidth);
 +                int write=0;
@@ -88664,7 +88740,7 @@ index 0000000..1aa6155
 +        }
 +        finally
 +        {
-+            reader?.ReportFrontierBytes(0);
++            reader?.ReleaseFrontier();
 +            ArrayPool<byte>.Shared.Return(buffer);
 +        }
 +

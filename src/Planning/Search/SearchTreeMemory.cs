@@ -95,6 +95,7 @@ internal sealed class SearchTreeMemory
         AnytimeSearch.Node? root;
         BattleExchange? exchange=null;
         long before;
+        int version;
         lock(planners)
         {
             before=bytes;
@@ -106,6 +107,7 @@ internal sealed class SearchTreeMemory
             root=battleRoot;battle?.TryGetTarget(out exchange);
             // A paused census can still retain the old graph in its stack.
             Invalidate(false);
+            version=generation;
         }
 
         bool freed=false,canRetry=false;
@@ -122,6 +124,17 @@ internal sealed class SearchTreeMemory
             {
                 optionalFreed+=graph.Graph.Reclaim(target-optionalFreed);
                 if(optionalFreed>=target)break;
+            }
+            foreach(var graph in packed)
+            {
+                if(optionalFreed>=target)break;
+                optionalFreed+=graph.Graph.ReclaimFrontiers(target-optionalFreed);
+            }
+            if(optionalFreed>=target)
+            {
+                freed=true;
+                Interlocked.Increment(ref reclaimPasses);
+                return;
             }
             var trim=new TreeReclamation(target-optionalFreed);
             if(root!=null)trim.PreserveRoot(root);
@@ -153,9 +166,10 @@ internal sealed class SearchTreeMemory
             lock(planners)
             {
                 reclaimScheduled=false;
-                recountAfterReclaim=freed;
-                nextReclaim=Environment.TickCount64+(freed?250:2000);
-                blockedLimit=!freed && !canRetry?limit:0;
+                bool changed=version!=generation;
+                recountAfterReclaim=freed || changed;
+                nextReclaim=Environment.TickCount64+(recountAfterReclaim?250:2000);
+                blockedLimit=!recountAfterReclaim && !canRetry?limit:0;
                 blockedBytes=bytes;blockedGeneration=generation;
             }
         }
