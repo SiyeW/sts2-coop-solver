@@ -207,7 +207,7 @@
   "route.card_stolen": "Carte rubate",
   "route.gold_lost": "Oro totale -{0}",
   "route.max_hp_lost": "PV max totali -{0}",
-  "route.training_timeout": "Tempo scaduto, nessuna ricompensa",
+  "route.training_passed": "Superato",
   "route.loss_value": "Perdita PV {0}",
   "route.wait_for": "Attendi {0}",
   "route.end_turn": "Fine turno",

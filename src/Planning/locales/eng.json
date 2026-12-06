@@ -207,7 +207,7 @@
   "route.card_stolen": "Cards stolen",
   "route.gold_lost": "Total gold -{0}",
   "route.max_hp_lost": "Total max HP -{0}",
-  "route.training_timeout": "Timed out, no reward",
+  "route.training_passed": "Passed",
   "route.loss_value": "HP loss {0}",
   "route.wait_for": "Wait {0}",
   "route.end_turn": "End turn",

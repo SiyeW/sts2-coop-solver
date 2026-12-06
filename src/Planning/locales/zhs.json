@@ -207,7 +207,7 @@
   "route.card_stolen": "卡牌被偷",
   "route.gold_lost": "总金钱-{0}",
   "route.max_hp_lost": "总最大生命-{0}",
-  "route.training_timeout": "超时，无奖励",
+  "route.training_passed": "通过",
   "route.loss_value": "扣{0}血",
   "route.wait_for": "等{0}",
   "route.end_turn": "结束回合",

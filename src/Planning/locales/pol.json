@@ -207,7 +207,7 @@
   "route.card_stolen": "Skradziono karty",
   "route.gold_lost": "Łączne złoto -{0}",
   "route.max_hp_lost": "Łączne maks. PŻ -{0}",
-  "route.training_timeout": "Czas minął, bez nagrody",
+  "route.training_passed": "Zaliczone",
   "route.loss_value": "Utrata PŻ {0}",
   "route.wait_for": "Czekaj na {0}",
   "route.end_turn": "Zakończ turę",

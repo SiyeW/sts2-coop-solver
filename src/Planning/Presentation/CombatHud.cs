@@ -628,7 +628,9 @@ internal sealed class CombatHud
                     drugs.Add(Chip(text,owner));
                 }
                 if(drugs.Count==0)drugs.Add(new(Ui.Text("ui.045")));
-                if(Ui.RouteConsequence(o.Goal) is {} consequence)
+                if(Ui.TrainingResult(o.Goal) is {} training)
+                    drugs.Add(new(training,Ink:o.Goal is {TimedOut:true}?HudTypography.Loss:null));
+                else if(Ui.RouteConsequence(o.Goal) is {} consequence)
                     drugs.Add(new(consequence,Ink:HudTypography.Loss));
                 if(o.VictoryReturn>0)drugs.Add(new(Ui.Text("ui.046",o.VictoryReturn)));
                 return new InlineMenus.Item(i,"",Key:o.Key,Left:losses.ToArray(),Right:drugs.ToArray());
@@ -643,7 +645,7 @@ internal sealed class CombatHud
         row[2].Text=party.Length==0?Ui.Text("ui.051"):Ui.Text("ui.052");
         SetSeatValues(row[2],party,true);
         string turn=Ui.Text("route.turn_ratio",round??currentCombatRound,best?.End?.ToString(Ui.Culture)??Ui.Missing);
-        string result=best?.Goal is {TimedOut:true}?Ui.Text("ui.054"):Ui.Outcome(best?.Outcome);
+        string result=Ui.TrainingResult(best?.Goal)??Ui.Outcome(best?.Outcome);
         row[3].Text=turn+Ui.CaptionSuffix(turn,result);
     }
     private void SetSeatValues(Label heading,HudSeat[] party,bool potions)
@@ -690,7 +692,8 @@ internal sealed class CombatHud
     }
     private void Format(HudFrame f)
     {
-        var single=f.State=="等待房主共享"?null:new HudBest(f.Visits,f.Pv,f.Rate,f.Round,f.Plan?.End,f.Plan?.Party??Array.Empty<HudSeat>(),f.Plan?.Outcome??"");
+        var single=f.State=="等待房主共享"?null:new HudBest(f.Visits,f.Pv,f.Rate,f.Round,f.Plan?.End,f.Plan?.Party??Array.Empty<HudSeat>(),f.Plan?.Outcome??"",
+            Goal:f.Plan?.BattleGoal??f.Plan?.Goal);
         FormatRow(openingNumbers,f.Hidden?single:f.Opening??(!f.Live?single:null),f.Hidden?Ui.Text("ui.055"):Ui.Text("ui.056"),f.Hidden);
         int percent=f.OpeningShare??SearchCapacity.OpeningPercent;
         openingRow.Visible=f.Hidden || percent!=0;

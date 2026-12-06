@@ -207,7 +207,7 @@
   "route.card_stolen": "Kartlar çalındı",
   "route.gold_lost": "Toplam altın -{0}",
   "route.max_hp_lost": "Toplam azami CP -{0}",
-  "route.training_timeout": "Süre doldu, ödül yok",
+  "route.training_passed": "Başarılı",
   "route.loss_value": "CP kaybı {0}",
   "route.wait_for": "{0} bekleniyor",
   "route.end_turn": "Turu bitir",
