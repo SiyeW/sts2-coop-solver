@@ -207,7 +207,7 @@
   "route.card_stolen": "Kartu dicuri",
   "route.gold_lost": "Total emas -{0}",
   "route.max_hp_lost": "Total HP maks. -{0}",
-  "route.training_timeout": "Waktu habis, tanpa hadiah",
+  "route.training_passed": "Lulus",
   "route.loss_value": "HP hilang {0}",
   "route.wait_for": "Tunggu {0}",
   "route.end_turn": "Akhiri Giliran",

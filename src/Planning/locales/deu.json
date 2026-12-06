@@ -207,7 +207,7 @@
   "route.card_stolen": "Karten gestohlen",
   "route.gold_lost": "Gold gesamt -{0}",
   "route.max_hp_lost": "Max. LP gesamt -{0}",
-  "route.training_timeout": "Zeit abgelaufen, keine Belohnung",
+  "route.training_passed": "Bestanden",
   "route.loss_value": "LP-Verlust {0}",
   "route.wait_for": "Warte auf {0}",
   "route.end_turn": "Zug beenden",

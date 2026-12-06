@@ -207,7 +207,7 @@
   "route.card_stolen": "Карты украдены",
   "route.gold_lost": "Всего золота -{0}",
   "route.max_hp_lost": "Суммарный макс. запас ОЗ -{0}",
-  "route.training_timeout": "Время вышло, без награды",
+  "route.training_passed": "Пройдено",
   "route.loss_value": "Потеря ОЗ {0}",
   "route.wait_for": "Ждать {0}",
   "route.end_turn": "Завершить ход",

@@ -207,7 +207,7 @@
   "route.card_stolen": "การ์ดถูกขโมย",
   "route.gold_lost": "ทองรวม -{0}",
   "route.max_hp_lost": "HP สูงสุดรวม -{0}",
-  "route.training_timeout": "หมดเวลา ไม่มีรางวัล",
+  "route.training_passed": "ผ่าน",
   "route.loss_value": "เสีย HP {0}",
   "route.wait_for": "รอ {0}",
   "route.end_turn": "จบเทิร์น",

@@ -207,7 +207,7 @@
   "route.card_stolen": "カード盗難",
   "route.gold_lost": "合計ゴールド-{0}",
   "route.max_hp_lost": "合計最大HP-{0}",
-  "route.training_timeout": "時間切れ、報酬なし",
+  "route.training_passed": "クリア",
   "route.loss_value": "HP損失{0}",
   "route.wait_for": "{0}待ち",
   "route.end_turn": "ターン終了",

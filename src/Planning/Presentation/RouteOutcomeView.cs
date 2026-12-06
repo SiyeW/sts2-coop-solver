@@ -70,13 +70,11 @@ internal sealed class RouteOutcomeView
         }
         bool won=plan?.Outcome=="胜";
         var goal=state.Length==0 && won?(plan?.BattleGoal??plan?.Goal):null;
-        string? consequenceText=Ui.RouteConsequence(goal);
-        bool timedOut=goal is {TimedOut:true};
-        result.Text=state.Length>0?state:timedOut?consequenceText!:won?Ui.Text("ui.103"):
-            plan?.Outcome=="败"?Ui.Text("ui.104"):Ui.Text("ui.105",plan?.End);
-        consequence.Text=timedOut?"":consequenceText??"";
+        result.Text=state.Length>0?state:Ui.TrainingResult(goal)??(won?Ui.Text("ui.103"):
+            plan?.Outcome=="败"?Ui.Text("ui.104"):Ui.Text("ui.105",plan?.End));
+        consequence.Text=Ui.RouteConsequence(goal)??"";
         consequence.Visible=consequence.Text.Length>0;
-        result.Modulate=timedOut?HudTypography.Loss:state.Length!=0?Colors.White:plan?.Outcome switch
+        result.Modulate=goal is {TimedOut:true}?HudTypography.Loss:state.Length!=0?Colors.White:plan?.Outcome switch
         {
             "胜"=>new Color("#a6edbd"),
             "败"=>HudTypography.Loss,
