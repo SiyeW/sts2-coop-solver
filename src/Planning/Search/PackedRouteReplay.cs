@@ -278,21 +278,25 @@ internal static class PackedRouteReplay
             return new Move(action.PlayerSeat,MoveKind.Potion,action.PotionSlot,action.PotionId,targetId);
         }
 
-        var all = ActionFrontier.LegalMoves(board, _=>{},includePotions:false).Where(move => move.Seat == action.PlayerSeat);
         if (action.Kind == Hot.PlanActionKind.EndTurn)
-            return all.Single(move=>move.Kind==MoveKind.End);
+            return new Move(action.PlayerSeat,MoveKind.End,-1,"",null);
         if (action.Kind != Hot.PlanActionKind.PlayCard)
             throw new InvalidOperationException("Unsupported packed route action "+action.Kind);
 
         var hand = board.SimulatedHand(player);
         int slot = Enumerable.Range(0, hand.Count)
-            .Where(index=>PackedKey(hand[index]) == action.CardStateKey && hand[index].Preview.Id.Entry==action.CardId)
+            .Where(index=>hand[index].Preview.Id.Entry==action.CardId && PackedKey(hand[index])==action.CardStateKey)
             .Skip(action.CardStateOccurrence).DefaultIfEmpty(-1).First();
         if (slot<0)
             throw new InvalidOperationException("No exact card identity in hand for " + action.CardId);
-        var matchingCard=all.Where(move=>move.Kind==MoveKind.Card && move.Slot==slot);
-        if(implicitTarget)targetId=OnlyTarget(matchingCard.Select(move=>move.Target));
-        return matchingCard.Single(move=>move.Target==targetId);
+        var card = hand[slot];
+        if(implicitTarget)targetId=OnlyTarget(board.Targets(card).Select(target=>target?.CombatId));
+        int matches = 0;
+        foreach (var target in board.CardTargets(card))
+            if (target?.CombatId==targetId) matches++;
+        if (matches!=1)
+            throw new InvalidOperationException("Packed card target is missing or ambiguous for " + action.CardId);
+        return new Move(action.PlayerSeat,MoveKind.Card,slot,CardChoiceSupport.ChoiceCardKey(card),targetId);
     }
 
     private static uint? OnlyTarget(IEnumerable<uint?> allowed)=>
