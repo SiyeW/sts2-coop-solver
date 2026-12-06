@@ -1,0 +1,2 @@
+# Kernel patches are applied to the repository's LF blobs with git apply --cached.
+vendor/patches/*.patch text eol=lf
