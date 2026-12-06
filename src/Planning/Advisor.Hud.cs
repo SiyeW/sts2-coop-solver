@@ -732,7 +732,7 @@ internal sealed partial class Advisor
             {
                 detached.SetPlayback(solo,playback!=null,available);
                 detached.Update(hudFrame,net.NetId,localSolver,canSolve || root!=null && SearchCapacity.OpeningPercent>0,routeTurn,
-                    guestClient,net.Type==NetGameType.Host?broadcastRoutes:null,targetNames,(nativeAction,nativeRevision));
+                    guestClient,net.Type==NetGameType.Host?broadcastRoutes:null,targetLabels,(nativeAction,nativeRevision));
             }
             if(NCapstoneContainer.Instance?.CurrentCapstoneScreen is NCapstoneSubmenuStack)
                 hud?.HideOverlay();
@@ -741,7 +741,7 @@ internal sealed partial class Advisor
                 hud??=CreateHud(null);
                 hud.SetPlayback(solo,playback!=null,available);
                 hud.Update(hudFrame,net.NetId,localSolver,canSolve || root!=null && SearchCapacity.OpeningPercent>0,
-                    routeTurn,guestClient,net.Type==NetGameType.Host?broadcastRoutes:null,targetNames,(nativeAction,nativeRevision));
+                    routeTurn,guestClient,net.Type==NetGameType.Host?broadcastRoutes:null,targetLabels,(nativeAction,nativeRevision));
             }
         }
         else if(hud?.Visible==true)hud.Hide();

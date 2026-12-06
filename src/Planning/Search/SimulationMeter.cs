@@ -18,29 +18,45 @@ internal sealed class SimulationMeter
 {
     private static readonly AsyncLocal<SimulationMeter?> owner=new();
     [ThreadStatic] internal static long ThreadActions;
-    private long sampleAt,sampleFresh,samplePacked,rate;
+    private const int RateWindowMs=2000,RateSampleMs=200,MinimumRateMs=1000;
+    private readonly Queue<(long At,long Count)> rateSamples=new();
+    private long sampleAt,samplePacked,rate;
     private Book? sampleBook;
     private long PackedTransitions=>currentBook is {} book?Interlocked.Read(ref book.PackedTransitions):0;
     internal long NewActions=>Fresh.Total+PackedTransitions;
     private long PackedInherited=>currentBook is {} book?Interlocked.Read(ref book.PackedInherited):0;
     internal void SetPackedTransitions(KernelSession root,long count,long inherited=0)
     {
-        if(tags.TryGetValue(root,out var tag))
-        {
-            Interlocked.Exchange(ref tag.Book.PackedTransitions,count);
-            Interlocked.Exchange(ref tag.Book.PackedInherited,inherited);
-        }
+        if(tags.TryGetValue(root,out var tag))tag.Book.PublishPacked(count,inherited);
+    }
+    internal (Action<long,long> Publish,Action<int> CountLookahead) TrackPacked(KernelSession root)
+    {
+        if(!tags.TryGetValue(root,out var tag))throw new InvalidOperationException("Search meter has no root sample.");
+        var book=tag.Book;
+        return (book.PublishPacked,book.CountLookahead);
     }
     internal long Rate(long now,bool running)
     {
         var book=currentBook;
-        long fresh=Fresh.Total,packed=book==null?0:Interlocked.Read(ref book.PackedTransitions);
-        long elapsed=now-sampleAt;
+        long packed=book==null?0:Interlocked.Read(ref book.PackedTransitions);
+        long lookahead=book==null?0:Interlocked.Read(ref book.PackedLookahead);
+        long count=Fresh.Total+packed+lookahead;
+
         // A restored or restarted branch can publish a different cumulative count.
-        bool reset=!running || sampleAt==0 || !ReferenceEquals(book,sampleBook) || packed<samplePacked;
-        if(!reset && elapsed<1000)return rate;
-        rate=reset?0:((fresh-sampleFresh)+(packed-samplePacked))*1000/elapsed;
-        sampleAt=now;sampleBook=book;sampleFresh=fresh;samplePacked=packed;
+        if(!running || !ReferenceEquals(book,sampleBook) || packed<samplePacked)
+        {
+            rateSamples.Clear();
+            rate=0;
+        }
+        if(rateSamples.Count!=0 && now-sampleAt<RateSampleMs)return rate;
+
+        rateSamples.Enqueue((now,count));
+        sampleAt=now;sampleBook=book;samplePacked=packed;
+        while(rateSamples.Count>1 && now-rateSamples.Peek().At>RateWindowMs)
+            rateSamples.Dequeue();
+        var oldest=rateSamples.Peek();
+        long elapsed=now-oldest.At;
+        rate=elapsed>=MinimumRateMs?(count-oldest.Count)*1000/elapsed:0;
         return rate;
     }
     private long retained,matchedWork,verifiedReadyWork;
@@ -74,7 +90,16 @@ internal sealed class SimulationMeter
     private sealed class Book
     {
         internal ulong[] Players=Array.Empty<ulong>();
-        internal long PackedTransitions,PackedInherited;
+        internal long PackedTransitions,PackedInherited,PackedLookahead;
+        internal void PublishPacked(long count,long inherited)
+        {
+            Interlocked.Exchange(ref PackedTransitions,count);
+            Interlocked.Exchange(ref PackedInherited,inherited);
+        }
+        internal void CountLookahead(int steps)
+        {
+            if(steps>0)Interlocked.Add(ref PackedLookahead,steps);
+        }
         internal readonly ConcurrentDictionary<FirstMove,Bucket> Branches=new();
         internal readonly Dictionary<CardModel,int> Cards=new();
         internal readonly Dictionary<PotionModel,int> Potions=new();

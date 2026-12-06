@@ -1,15 +1,16 @@
 using System;
 using System.Globalization;
+using System.Linq;
 using System.Text.RegularExpressions;
 
 namespace CoopSolver;
 
-internal readonly record struct HudTargetLabel(string? Prefix,string Name,int Seat=0)
+internal sealed record HudTargetLabel(string? Prefix,string Name,int Seat=0)
 {
     private static readonly Regex player=new(@"^P(?<seat>\d+)(?:\s|$)",RegexOptions.Compiled);
     internal bool HasParenthesizedName=>Prefix!=null && Name.Length>0;
 
-    internal static HudTargetLabel? For(HudTarget? target,string? legacy,HudPlan? plan,string? live=null,HudSeat[]? party=null)
+    internal static HudTargetLabel? For(HudTarget? target,string? legacy,HudPlan? plan,HudSeat[]? party=null)
     {
         int seat=target?.Seat??0;
         if(target==null && legacy!=null)
@@ -17,18 +18,21 @@ internal readonly record struct HudTargetLabel(string? Prefix,string Name,int Se
         if(seat>0)
         {
             var players=party??plan?.Party;
-            return new($"P{seat}",players!=null && seat<=players.Length?players[seat-1].Name:"",seat);
+            string playerName=players?.ElementAtOrDefault(seat-1)?.Name??"";
+            return new($"P{seat}",playerName,seat);
         }
+
+        if(target is { } known)
+            return new(known.Position?.Label(),known.Name?.Read()??known.UnknownName??Ui.Missing);
+        return legacy is {Length:>0} caption?FromCaption(caption,plan):null;
+    }
+
+    private static HudTargetLabel FromCaption(string caption,HudPlan? plan)
+    {
         const string unconfirmed="（站位待确认）";
-        bool observed=live!=null &&
-            (target?.PositionAtAction!=true || !live.EndsWith(unconfirmed,StringComparison.Ordinal));
-        if(observed || target==null && legacy!=null)
-        {
-            var position=HudPosition.Read(observed?live!:legacy!,out string name);
-            if(name.EndsWith(unconfirmed,StringComparison.Ordinal))name=name[..^unconfirmed.Length];
-            return new(position?.Label(),Ui.Route(name,observed?null:plan));
-        }
-        return target==null?null:new(target.Position?.Label(),target.Name?.Read()??target.UnknownName??Ui.Missing);
+        var position=HudPosition.Read(caption,out string name);
+        if(name.EndsWith(unconfirmed,StringComparison.Ordinal))name=name[..^unconfirmed.Length];
+        return new(position?.Label(),plan==null?name:Ui.Route(name,plan));
     }
 
     private string Format(string name)=>Ui.Punctuation(Prefix==null?name:

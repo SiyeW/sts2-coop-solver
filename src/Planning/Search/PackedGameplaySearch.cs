@@ -175,6 +175,7 @@ internal sealed class PackedGameplaySearch
     private readonly ConditionalWeakTable<Hot.SolverResult,Work> publishedWork=new();
     internal sealed record Work(long NewTransitions,long ReusedTransitions,long InheritedTransitions);
     private Work? latestWork;
+    private long lastWorkReport;
     private Hot.SolverResult? partial;
     private readonly ConcurrentQueue<Func<Hot.SolverResult>> alternatives=new();
     internal bool HasAlternatives=>!alternatives.IsEmpty;
@@ -190,11 +191,14 @@ internal sealed class PackedGameplaySearch
     }
     private long expanded;
     private readonly PackedWorkLease? workLease;
+    private readonly Action<long,long> publishPacked;
 
     internal long Expanded=>Interlocked.Read(ref expanded);
 
-    internal PackedGameplaySearch(Input input,bool captureAlternatives=false,PackedWorkLease? lease=null)
+    internal PackedGameplaySearch(Input input,KernelSession origin,SimulationMeter meter,bool captureAlternatives=false,PackedWorkLease? lease=null)
     {
+        var tracking=meter.TrackPacked(origin);
+        publishPacked=tracking.Publish;
         workLease=lease;
         searchBudget=TimeSpan.FromSeconds(input.Policy.MaxCombatSolveSeconds);
         reader=input.Graph?.Open(input.RetainedRootWork);
@@ -203,6 +207,8 @@ internal sealed class PackedGameplaySearch
             RetainedExecution=reader??input.Policy.RetainedExecution,
             ObservePhaseRoute=captureAlternatives?alternatives.Enqueue:input.Policy.ObservePhaseRoute,
             RequestWave=lease is null ? null : lease.EnterWave,
+            ObserveTransitions=ObserveWork,
+            ObserveRolloutSteps=tracking.CountLookahead,
             AvailableWorkers=lease is null ? null : ()=>lease.Workers,
             MaxDegreeOfParallelism=lease is null ? input.Policy.MaxDegreeOfParallelism : SearchCapacity.Available,
         };
@@ -218,7 +224,7 @@ internal sealed class PackedGameplaySearch
                     progressCallback:progress=>
                     {
                         Interlocked.Exchange(ref expanded,progress.ReviewedWorldlines);
-                        Volatile.Write(ref latestWork,ReadWork(progress.TotalTransitions));
+                        ObserveWork(progress.TotalTransitions);
                     },
                     onPreliminaryResult:result=>
                     {
@@ -239,19 +245,36 @@ internal sealed class PackedGameplaySearch
     {
         var work=ReadWork(result.TotalTransitionCount);
         publishedWork.AddOrUpdate(result,work);
+        PublishWork(work);
+    }
+
+    private void ObserveWork(long transitions)
+    {
+        long now=Stopwatch.GetTimestamp();
+        if(lastWorkReport!=0 && Stopwatch.GetElapsedTime(lastWorkReport,now).TotalMilliseconds<100)return;
+        lastWorkReport=now;
+        PublishWork(ReadWork(transitions));
+    }
+
+    private void PublishWork(Work work)
+    {
+        // Result announcements can describe an earlier point in the search.
+        // Keep those counts on the result, rather than rewinding the live meter.
+        var previous=Volatile.Read(ref latestWork);
+        if(previous!=null)
+            work=work with {
+                NewTransitions=Math.Max(work.NewTransitions,previous.NewTransitions),
+                ReusedTransitions=Math.Max(work.ReusedTransitions,previous.ReusedTransitions),
+                InheritedTransitions=Math.Max(work.InheritedTransitions,previous.InheritedTransitions)
+            };
         Volatile.Write(ref latestWork,work);
+        publishPacked(work.NewTransitions,work.InheritedTransitions);
     }
 
     private Work ReadWork(long transitions)
     {
         long reused=reader?.ReusedCalls??0;
         return new(Math.Max(0,transitions-reused),reused,reader?.InheritedTransitions??0);
-    }
-
-    internal void ReportWork(KernelSession root,SimulationMeter meter)
-    {
-        if(Volatile.Read(ref latestWork) is {} work)
-            meter.SetPackedTransitions(root,work.NewTransitions,work.InheritedTransitions);
     }
 
     internal Work CountWork(Hot.SolverResult result)

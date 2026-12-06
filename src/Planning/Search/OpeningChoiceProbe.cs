@@ -111,9 +111,9 @@ internal sealed class OpeningChoiceProbe
     private IEnumerable<bool> RunPacked(KernelSession root,PackedGameplaySearch.Input input,FightEvaluation evaluation,
         IReadOnlyList<Resolved> alreadyChosen,((ulong Owner,string Source) Key,NativeAutoMenu.Offer Offer)? localOffer)
     {
-        var search = new PackedGameplaySearch(input,lease:new PackedWorkLease(true,
-            ()=>!cancelled && !memory.Waiting(active:true)));
         Meter.BeginRoot(root);
+        var search = new PackedGameplaySearch(input,root,Meter,lease:new PackedWorkLease(true,
+            ()=>!cancelled && !memory.Waiting(active:true)));
         var players=root.Party.Select(player=>player.NetId).ToArray();
         var priorCards=root.PlanningState(players).CardIdentities();
         Hot.SolverResult? inspected = null;
@@ -122,7 +122,6 @@ internal sealed class OpeningChoiceProbe
             while (!cancelled)
             {
                 bool done = search.Read(out var result);
-                search.ReportWork(root,Meter);
                 if (result is { } candidate && !ReferenceEquals(candidate,inspected))
                 {
                     inspected = candidate;

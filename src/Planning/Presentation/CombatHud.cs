@@ -783,7 +783,7 @@ internal sealed class CombatHud
         HideOverlay();previousController=null;ResetLiveDisplay();
     }
     internal void Update(HudFrame f,ulong me,bool host,bool canStart,int combatRound,bool guest=false,bool? broadcasting=null,
-        IReadOnlyDictionary<uint,string>? enemyNames=null,(uint Action,long Revision)? inputRevision=null)
+        IReadOnlyDictionary<uint,HudTargetLabel>? enemyNames=null,(uint Action,long Revision)? inputRevision=null)
     {
         root.Show();localId=me;
         if(opacity!=HudSurface.Opacity){opacity=HudSurface.Opacity;opacitySlider.SetValueNoSignal(Math.Round(opacity*100));ApplyOpacity();}

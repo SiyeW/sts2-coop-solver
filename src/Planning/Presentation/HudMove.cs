@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
-using System.Text.RegularExpressions;
 using CoopBots.Kernel;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
@@ -16,20 +15,38 @@ internal enum HudOutcome { Unknown, Win, Loss }
 internal sealed record HudName(string Table,string Key)
 {
     internal static HudName? From(LocString? value)=>value==null?null:new(value.LocTable,value.LocEntryKey);
-    internal string Read()=>LocString.GetIfExists(Table,Key)?.GetFormattedText()??Key.Split('.')[0];
+    internal string Read()
+    {
+        if(string.IsNullOrEmpty(Key))return Ui.Missing;
+        if(!string.IsNullOrEmpty(Table) && LocManager.Instance!=null &&
+            LocString.GetIfExists(Table,Key) is {} text)
+            return text.GetFormattedText();
+        return Key.Split('.')[0];
+    }
 }
 
 internal sealed record HudPosition(bool Left,int Column,int? Row)
 {
-    private static readonly Regex suffix=new(@"（(?<side>[左右])(?<column>\d+)(?:上(?<row>\d+))?）$",RegexOptions.Compiled);
     internal static HudPosition? From(string? label)=>Read(label??"",out _);
     internal static HudPosition? Read(string label,out string name)
     {
-        var match=suffix.Match(label);
-        name=match.Success?label[..match.Index]:label;
-        return match.Success && int.TryParse(match.Groups["column"].Value,NumberStyles.None,CultureInfo.InvariantCulture,out int column)?
-            new(match.Groups["side"].Value=="左",column,
-            int.TryParse(match.Groups["row"].Value,CultureInfo.InvariantCulture,out int row)?row:null):null;
+        name=label;
+        int open=label.LastIndexOf('（');
+        if(open<0 || label.Length-open<4 || label[^1]!='）')return null;
+        char side=label[open+1];
+        if(side is not ('左' or '右'))return null;
+        var position=label.AsSpan(open+2,label.Length-open-3);
+        int separator=position.IndexOf('上');
+        if(!int.TryParse(separator<0?position:position[..separator],NumberStyles.None,CultureInfo.InvariantCulture,out int column))
+            return null;
+        int? row=null;
+        if(separator>=0)
+        {
+            if(!int.TryParse(position[(separator+1)..],NumberStyles.None,CultureInfo.InvariantCulture,out int n))return null;
+            row=n;
+        }
+        name=label[..open];
+        return new(side=='左',column,row);
     }
     internal string Label()=>Ui.Text(Left?"target.left":"target.right",Column)+
         (Row is int row?Ui.Text("target.row",row):"");

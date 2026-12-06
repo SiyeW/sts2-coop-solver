@@ -122,10 +122,10 @@ internal sealed class HudRouteView
         return HudSurface.Box(new Color(color,.30f).ToHtml(),lethal?"#ffe0a5":"",x,y);
     }
     internal void Reset(){CloseOverview();manual=false;selected=-1;Set(null,0);}
-    private IReadOnlyDictionary<uint,string>? targetNames;
+    private IReadOnlyDictionary<uint,HudTargetLabel>? targetNames;
     private int targetRound;
-    private IReadOnlyDictionary<uint,string>? CurrentTargetNames=>selected==targetRound?targetNames:null;
-    internal void SetTargetNames(IReadOnlyDictionary<uint,string>? names,int round)
+    private IReadOnlyDictionary<uint,HudTargetLabel>? CurrentTargetNames=>selected==targetRound?targetNames:null;
+    internal void SetTargetNames(IReadOnlyDictionary<uint,HudTargetLabel>? names,int round)
     {
         if(targetRound==round && Ui.SameTargetNames(targetNames,names))return;
         bool affectsSelection=selected==targetRound || selected==round;
@@ -515,9 +515,9 @@ internal sealed class HudRouteView
             name=Ui.Route(original.StartsWith("用药 ",StringComparison.Ordinal)?original[3..]:original,lastPlan,cardCaption:!potion);
             if(move.Length>1)legacyTarget=move[1];
         }
-        string? liveTarget=lastPlan?.EnemyTargets?.TryGetValue(step,out uint id)==true && CurrentTargetNames?.TryGetValue(id,out var label)==true?
+        HudTargetLabel? liveTarget=lastPlan?.EnemyTargets?.TryGetValue(step,out uint id)==true && CurrentTargetNames?.TryGetValue(id,out var label)==true?
             label:null;
-        var targetModel=HudTargetLabel.For(typed?.Target,legacyTarget,lastPlan,liveTarget);
+        var targetModel=liveTarget??HudTargetLabel.For(typed?.Target,legacyTarget,lastPlan);
         if(solo && targetModel?.Seat==1)targetModel=null;
         string? targetText=targetModel?.Text();
         var (line,badge)=AddSeatRow(seats,seat,alternate);

@@ -10,8 +10,9 @@ internal enum TurnKillEffect { None, Orb, Poison, Doom }
 internal sealed record HudKill(int Step,string Name,bool IsTarget,ulong? CreditedSeat=null,TurnKillEffect Effect=TurnKillEffect.None,
     uint? EnemyId=null,HudTarget? Target=null)
 {
-    internal string Caption(HudPlan? plan,IReadOnlyDictionary<uint,string>? names=null)=>
-        HudTargetLabel.For(Target,Name,plan,EnemyId is uint id && names?.TryGetValue(id,out var live)==true?live:null)?.Text()??"";
+    internal string Caption(HudPlan? plan,IReadOnlyDictionary<uint,HudTargetLabel>? names=null)=>
+        (EnemyId is uint id && names?.TryGetValue(id,out var live)==true?live:
+            HudTargetLabel.For(Target,Name,plan))?.Text()??"";
 }
 internal sealed record HudRoundHp(int Round,int[] Loss,int[] EndHp,int[]? Damage=null,Dictionary<int,int>? CardDamage=null,int? EnemyHp=null,Dictionary<int,int>? EnergyAfter=null,Dictionary<int,int[]>? StepDamage=null,Dictionary<int,string>? DamageNotes=null,Dictionary<int,int>? UnassignedDamage=null,Dictionary<int,int[]>? EndLoss=null,Dictionary<int,Revival[]>? Revives=null,int[]? Recovered=null,int[]? Potions=null,bool IncludesBlockDamage=false)
 {
