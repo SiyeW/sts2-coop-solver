@@ -102,7 +102,7 @@ internal static class SearchCapacity
     internal static bool TryRun(Action<int> job)
     {
         int count=Limit-1;
-        if(count==0)return false;
+        if(count==0 || SearchFramePacing.UnderPressure)return false;
         lock(lanes)
         {
             if(packedWave)return false;
