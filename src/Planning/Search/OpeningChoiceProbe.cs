@@ -113,7 +113,7 @@ internal sealed class OpeningChoiceProbe
     {
         Meter.BeginRoot(root);
         var search = new PackedGameplaySearch(input,root,Meter,lease:new PackedWorkLease(true,
-            ()=>!cancelled && !memory.Waiting(active:true)));
+            ()=>!cancelled && !memory.Waiting(active:true),memory.Trees));
         var players=root.Party.Select(player=>player.NetId).ToArray();
         var priorCards=root.PlanningState(players).CardIdentities();
         Hot.SolverResult? inspected = null;
