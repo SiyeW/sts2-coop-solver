@@ -84,11 +84,48 @@ index 914bf0b..efba2b1 100644
 +        AppendStolenDeckCards(text, cards);
 +        return new(liveRoot, text.ToString(), cards.ToArray(), permanentReferencesStart,
              Qualify(mechanismsAvailable, "facts-unavailable", ref reuseFailure)
+diff --git a/src/CoopBots.Kernel/KernelSession.cs b/src/CoopBots.Kernel/KernelSession.cs
+index 8b83483..b5f8396 100644
+--- a/src/CoopBots.Kernel/KernelSession.cs
++++ b/src/CoopBots.Kernel/KernelSession.cs
+@@ -787,2 +787,6 @@ public sealed partial class KernelSession
+             return false;
++        if (Combat.CurrentSide == CombatSide.Player && simulator.IsInProgress)
++            foreach (var player in Combat.Players)
++                if (Hp(player.Creature) <= 0)
++                    MarkDefeatedPlayerReady(player);
+         foreach (var player in players)
 diff --git a/src/CoopBots.Kernel/KernelTurns.cs b/src/CoopBots.Kernel/KernelTurns.cs
-index ac42fd5..68d43e6 100644
+index ac42fd5..d4aa93f 100644
 --- a/src/CoopBots.Kernel/KernelTurns.cs
 +++ b/src/CoopBots.Kernel/KernelTurns.cs
-@@ -425,3 +425,8 @@ public sealed partial class KernelSession
+@@ -52,2 +52,12 @@ public sealed partial class KernelSession
+ 
++    private void MarkDefeatedPlayerReady(Player player)
++    {
++        Combat.ClearReopenedPlayerTurn(player);
++        ready.Add(player.NetId);
++#if !COOPSOLVER_GAME_STABLE
++        if (Combat.Players.Count > 1)
++            Combat.PreventTurnReopening(player);
++#endif
++    }
++
+     // Readiness is per player; lifecycle hooks belong to the shared side boundary.
+@@ -220,5 +230,9 @@ public sealed partial class KernelSession
+             // a seat, and its captured live object must not decide future readiness.
+-            foreach (var seat in Combat.Players.Where(p => Hp(p.Creature) <= 0
+-                || extraTurnParticipants.Count > 0 && !extraTurnParticipants.Contains(p.NetId)))
+-                ready.Add(seat.NetId);
++            foreach (var seat in Combat.Players)
++            {
++                if (Hp(seat.Creature) <= 0)
++                    MarkDefeatedPlayerReady(seat);
++                else if (extraTurnParticipants.Count > 0 && !extraTurnParticipants.Contains(seat.NetId))
++                    ready.Add(seat.NetId);
++            }
+         }
+@@ -425,3 +439,8 @@ public sealed partial class KernelSession
          simulator.CheckWinCondition(Combat.GetPlayerTurnNumber(players[0]));
 -        return !Combat.HasPendingChoice;
 +        if (Combat.HasPendingChoice) return false;
@@ -228,6 +265,19 @@ index 5f451fd..18c3e0f 100644
 +    public void CompletePlayerSideTurnStart() => _rampartGrantedRound = null;
 +
      public bool ShouldClearBlock(Creature owner)
+diff --git a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.Damage.cs b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.Damage.cs
+index 6bc96b7..c2a5aa0 100644
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.Damage.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.Damage.cs
+@@ -379,8 +379,6 @@ internal sealed partial class CombatPredictionSimulator
+         {
+             LoseCombat();
+         }
+-
+-        // Vanilla ends a player's turn when the player is killed, which is not simulated here.
+         return !HasPendingChoice;
+     }
+ 
 diff --git a/src/CoopBots.Kernel/Vendor/Prediction/CardPileOnPlaySupport.cs b/src/CoopBots.Kernel/Vendor/Prediction/CardPileOnPlaySupport.cs
 index 0c745e0..b440e75 100644
 --- a/src/CoopBots.Kernel/Vendor/Prediction/CardPileOnPlaySupport.cs
@@ -1371,7 +1421,7 @@ index acee8ef..46cb29d 100644
                      {
                          s.Growth[0]++;
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
-index b41474b..26f9c03 100644
+index b41474b..dcb1333 100644
 --- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
 @@ -324,11 +324,12 @@ internal static partial class HotCombatEngine
@@ -1502,6 +1552,33 @@ index b41474b..26f9c03 100644
      internal static int DamageAllEnemies(
          ref CombatHotState s,
          ref HotColdSidecar? cold,
+@@ -2148,12 +2227,8 @@ internal static partial class HotCombatEngine
+             s.Player.Flags &= ~HotCreatureFlags.Alive;
+             if (s.TeamSize>1)
+             {
+-                // Native death hooks see the player and any still-living Osty
+-                // sent through forced death by the owner's cleanup.
++                // Osty's own death path publishes its death separately.
+                 scratch.PartyFatalDeaths++;
+-                if ((s.CombatFlags & HotCombatFlags.HasOsty)!=0 &&
+-                    (s.Osty.Flags & HotCreatureFlags.Alive)!=0)
+-                    scratch.PartyFatalDeaths++;
+                 if ((s.CombatFlags & HotCombatFlags.OtherPlayerAlive)!=0)
+                 {
+                     s.Energy=0;
+@@ -2164,11 +2239,7 @@ internal static partial class HotCombatEngine
+                 RemoveAllPowersForOwner(ref s, 0);
+             s.OrbCount = 0;
+             if ((s.CombatFlags & HotCombatFlags.HasOsty) != 0 && (s.Osty.Flags & HotCreatureFlags.Alive) != 0)
+-            {
+-                s.Osty.CurrentHp = 0;
+-                s.Osty.Flags &= ~HotCreatureFlags.Alive;
+-                RemoveAllPowersForOwner(ref s, 1);
+-            }
++                KillCreature(ref s, ref cold, rules, scratch, targetSlot: 1, force: force);
+             if (!deferPlayerCleanup)
+                 s.CombatFlags &= ~HotCombatFlags.PlayerHooksActive;
+             else
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Imitation.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Imitation.cs
 index 44a56f0..eb2c486 100644
 --- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Imitation.cs
@@ -1707,7 +1784,7 @@ index 11c3d77..1ee3de7 100644
      public byte PendingChoiceMax;
      public ushort ActiveChoiceGroupSeq;
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs
-index aca148b..f7cb443 100644
+index aca148b..c25dd02 100644
 --- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs
 @@ -24,8 +24,6 @@ internal sealed partial class HotTeamState
@@ -1719,6 +1796,15 @@ index aca148b..f7cb443 100644
  
              // The original selector resolves the relic before the power within
              // each player. Any selected player keeps the current shared round.
+@@ -68,7 +66,7 @@ internal sealed partial class HotTeamState
+             var player = advanced.seats[seat];
+             bool participates = player.Alive && (!extraTurn || extraSeats[seat]);
+             advanced.seats[seat] = player with
+-                { Participates = participates, Ready = player.Alive && !participates, CanUndo = false };
++                { Participates = participates, Ready = !player.Alive || !participates, CanUndo = false };
+         }
+         scratch.ChoiceCursor = consumed;
+         advanced.searchTurn = searchTurn + 1;
 @@ -200,11 +198,6 @@ internal sealed partial class HotTeamState
          return true;
      }
@@ -1786,7 +1872,7 @@ index eb75214..8b69770 100644
          ushort groupOffset = 0;
          if (!TryStartParty(scratch, this, false, default, choices, ref consumed, ref groupOffset, out next,
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
-index 9c0ebd8..a897287 100644
+index 9c0ebd8..867b97d 100644
 --- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
 @@ -12,7 +12,7 @@ internal sealed partial class HotTeamState
@@ -1820,6 +1906,15 @@ index 9c0ebd8..a897287 100644
                  throw new HotUnsupportedEffectException(string.Join(", ", coverage.UnsupportedReasons));
              if (!root.Rules.Monsters.Select(def => (def.Entry, def.StateKind, def.MachineIndex))
                  .SequenceEqual(first.Rules.Monsters.Select(def => (def.Entry, def.StateKind, def.MachineIndex))))
+@@ -185,7 +182,7 @@ internal sealed partial class HotTeamState
+ #if COOPSOLVER_GAME_STABLE
+             // Stable clears readiness directly. The common team phase gate still
+             // rejects undo once everybody's end turn has settled.
+-            bool canUndo = ready;
++            bool canUndo = ready && livePlayer.Creature.IsAlive;
+ #else
+             bool canUndo = ready && manager.CanUnEndTurn(livePlayer);
+ #endif
 @@ -294,9 +291,7 @@ internal sealed partial class HotTeamState
              return false;
          }
@@ -1873,7 +1968,20 @@ index 9c0ebd8..a897287 100644
  
                  scratch.UnresolvedPowerOrigin = false;
                  // Player and pet listeners run in their own views; the shared
-@@ -830,6 +833,10 @@ internal sealed partial class HotTeamState
+@@ -686,8 +689,11 @@ internal sealed partial class HotTeamState
+             for (int card = state.TotalCardCount - 1; card >= 0; card--)
+                 HotPiles.RemoveCard(ref state,card);
+         }
++        bool defeatedInPlayerPhase = actorDied && state.CurrentSide == HotCombatSide.Player &&
++            (state.CombatFlags & HotCombatFlags.OtherPlayerAlive) != 0;
+         updated[seatIndex] = StoreSeat(rules, ref state, cold,
+-            actor.Participates, actor.Ready, actor.CanUndo, roundWorkspace, actor);
++            actor.Participates, actor.Ready || defeatedInPlayerPhase, actor.CanUndo,
++            roundWorkspace, actor);
+         scratch?.PossessedRefunds?.Clear();
+         scratch?.AlliedPowerGrants?.Clear();
+         if (scratch != null)
+@@ -830,6 +836,10 @@ internal sealed partial class HotTeamState
              }
          }
          ulong watchedSeats = 0;
@@ -1884,7 +1992,13 @@ index 9c0ebd8..a897287 100644
          if ((state.ActiveHookMask & (ulong)HotHookMask.AlliedCardPlayed) != 0)
          {
              ushort imitation = rules.GetPowerDefId(HotPowerId.ImitationLearningPower);
-@@ -868,7 +875,7 @@ internal sealed partial class HotTeamState
+@@ -863,12 +873,12 @@ internal sealed partial class HotTeamState
+                 filledPotions++;
+         bool alive = (state.Player.Flags & HotCreatureFlags.Alive) != 0;
+         return new Seat(rules, bytes, localCold, poweredHits, alive, HotCombatEngine.HasPendingTurnSetup(in state), participates && alive,
+-            ready && alive, canUndo && alive, filledPotions,
++            ready, canUndo && alive, filledPotions,
+             RootPotionsUsed: previousSeat?.RootPotionsUsed ?? 0,
              ExplicitPotionsUsed: previousSeat?.ExplicitPotionsUsed ?? 0,
              OptionalPotionCost: previousSeat?.OptionalPotionCost ?? 0,
              OptionalPotionsUsed: previousSeat?.OptionalPotionsUsed ?? 0,
