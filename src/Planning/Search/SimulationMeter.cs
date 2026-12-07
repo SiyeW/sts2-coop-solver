@@ -114,8 +114,13 @@ internal sealed class SimulationMeter
         if(currentBook is {} b && survey.Include(b,64))
             survey.Owned(96+64L*b.Branches.Count+32L*b.Cards.EnsureCapacity(0)+32L*b.Potions.EnsureCapacity(0));
     }
-    internal void BeginRoot(KernelSession root)
+    internal void BeginRoot(KernelSession root,KernelSession? samePosition=null)
     {
+        if(samePosition!=null && tags.TryGetValue(samePosition,out var existing) && ReferenceEquals(currentBook,existing.Book))
+        {
+            tags.AddOrUpdate(root,new(existing.Book,null));
+            return;
+        }
         var book=new Book{Players=root.Party.Select(p=>p.NetId).ToArray()};
         foreach(var p in root.Party)
         {

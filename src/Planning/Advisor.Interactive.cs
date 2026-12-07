@@ -744,7 +744,7 @@ internal sealed partial class Advisor
         engine.Pump(true);
     }
 
-    private void BindInteractive(KernelSession current,PackedGameplaySearch.Input? packedInput)
+    private void BindInteractive(KernelSession current,PackedGameplaySearch.Input? packedInput,KernelSession? samePosition=null)
     {
         boundRoot=current;generation++;lastPublication=null;presentedSearch=null;
         engine??=new InteractiveSearch();
@@ -755,7 +755,7 @@ internal sealed partial class Advisor
         if(packedInput?.Battle is {} retained)first.packedBattle=retained;
         var seed=atOpening?(first.savedResult?.Seed??first.archivedSeed):first.localRoutes?.ForPosition(capturedWitness)?.Seed;
         engine.Bind(generation,current,actors,Follow,meter,pendingSuffix,atOpening?first.SeedDirectory:null,
-            first.attempt,seed,first.exchange,livePosition,first.Memory,packedInput);
+            first.attempt,seed,first.exchange,livePosition,first.Memory,packedInput,samePosition);
         pendingSuffix=null;
     }
 
