@@ -167,6 +167,15 @@ internal static partial class Ui
         if(separator>=0 && legacyStatuses.TryGetValue(raw[..(separator+1)],out var keyForPrefix))
         {
             string details=raw[(separator+1)..].Trim();
+            if(details.StartsWith("compact:",StringComparison.Ordinal))
+            {
+                var parts=details.Split(':',3);
+                if(parts.Length==3)
+                {
+                    string caption=Text("compact.error."+parts[1]);
+                    return parts[2].Length==0?caption:caption+WarningPunctuation("："+parts[2]);
+                }
+            }
             if(legacyStatuses.TryGetValue(details,out var reason))
                 return Text(keyForPrefix)+Text(reason);
             if(keyForPrefix=="status.055")

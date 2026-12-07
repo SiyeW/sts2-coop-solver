@@ -1,4 +1,9 @@
 {
+  "compact.error.position": "紧凑引擎无法读取当前盘面",
+  "compact.error.capacity": "超出紧凑引擎容量",
+  "compact.error.effect": "紧凑引擎无法模拟该效果",
+  "compact.error.replay": "紧凑路线复算未通过",
+  "compact.error.action": "紧凑引擎无法接续实战动作",
   "settings.author": "作者-{0}",
   "settings.project_github": "项目GitHub",
   "settings.bug_report": "Bug反馈",

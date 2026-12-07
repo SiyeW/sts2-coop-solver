@@ -59,16 +59,7 @@ internal sealed class SimulationMeter
         rate=elapsed>=MinimumRateMs?(count-oldest.Count)*1000/elapsed:0;
         return rate;
     }
-    private long retained,matchedWork,verifiedReadyWork;
-    private int hasGraphCarry;
-    internal void InheritGraphWork(long work)
-    {
-        // A paused route check may finish before the live branch is attached.
-        // An empty result must leave the later, verified handoff eligible.
-        if(work<=0)return;
-        if(Interlocked.Exchange(ref hasGraphCarry,1)==0)
-            Interlocked.Exchange(ref matchedWork,Math.Max(work,Interlocked.Read(ref matchedWork)));
-    }
+    private long retained,verifiedReadyWork;
     internal void Retain(long count)=>Interlocked.Add(ref retained,count);
     internal sealed class Counter
     {
@@ -81,7 +72,7 @@ internal sealed class SimulationMeter
     internal long Ends=>Interlocked.Read(ref Fresh.Ends);
     internal void PreserveVerifiedReadyWork(long value)=>Interlocked.Exchange(ref verifiedReadyWork,value);
     private long SharedInherited=>Math.Max(Interlocked.Read(ref verifiedReadyWork),
-        Math.Max(Interlocked.Read(ref matchedWork),Interlocked.Read(ref retained)));
+        Interlocked.Read(ref retained));
     internal long Inherited=>Math.Max(PackedInherited,SharedInherited);
     internal long Actions=>ActionsWithPacked(PackedTransitions,PackedInherited);
     internal long ActionsWithPacked(long count,long inherited)=>Fresh.Total+count+Math.Max(inherited,SharedInherited);

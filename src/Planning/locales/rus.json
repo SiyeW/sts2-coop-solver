@@ -1,4 +1,9 @@
 {
+  "compact.error.position": "Не удалось прочитать состояние боя",
+  "compact.error.capacity": "Превышена ёмкость компактного движка",
+  "compact.error.effect": "Эффект не поддерживается",
+  "compact.error.replay": "Не удалось воспроизвести маршрут",
+  "compact.error.action": "Не удалось продолжить после выполненного действия",
   "settings.author": "Автор-{0}",
   "settings.project_github": "Проект на GitHub",
   "settings.bug_report": "Сообщить об ошибке",

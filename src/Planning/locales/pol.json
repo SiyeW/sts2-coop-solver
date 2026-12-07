@@ -1,4 +1,9 @@
 {
+  "compact.error.position": "Nie odczytano stanu walki",
+  "compact.error.capacity": "Przekroczono pojemność kompaktowego silnika",
+  "compact.error.effect": "Nieobsługiwany efekt",
+  "compact.error.replay": "Nie udało się odtworzyć trasy",
+  "compact.error.action": "Nie można kontynuować od wykonanej akcji",
   "settings.author": "Autor-{0}",
   "settings.project_github": "Projekt na GitHubie",
   "settings.bug_report": "Zgłoś błąd",

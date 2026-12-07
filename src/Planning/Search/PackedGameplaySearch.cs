@@ -16,10 +16,7 @@ namespace CoopSolver;
 internal sealed class PackedGameplaySearch
 {
 
-    internal sealed record RetainedBattle(CombatState Room,Hot.HotExecutionGraph Graph,Hot.HotRules Rules,Hot.HotTeamState? Basis)
-    {
-        internal Dictionary<string,AnytimeSearch.ProofPosition> ProofPositions { get; } = new(StringComparer.Ordinal);
-    }
+    internal sealed record RetainedBattle(CombatState Room,Hot.HotExecutionGraph Graph,Hot.HotRules Rules,Hot.HotTeamState? Basis);
 
     private static Hot.PotionStrategySnapshot CapturePotions(KernelSession native,Player player)
     {
@@ -41,7 +38,7 @@ internal sealed class PackedGameplaySearch
 
     internal static Input? Capture(CombatState? room,KernelSession native,InteractiveSearch.Line? previous,
         Player? beforeOpeningSetup = null,SearchMemoryBudget? memory = null,RetainedBattle? battle = null,
-        bool retainedOnly = false)
+        bool retainedOnly = false,Action<string>? onUnavailable=null)
     {
         try
         {
@@ -49,6 +46,7 @@ internal sealed class PackedGameplaySearch
         }
         catch (Exception error) when (CannotRepresent(error))
         {
+            onUnavailable?.Invoke(RepresentationError(error));
             return null;
         }
     }
@@ -57,6 +55,17 @@ internal sealed class PackedGameplaySearch
         => error is Hot.HotCapacityExceededException or Hot.HotUnsupportedEffectException
             || error is AggregateException nested && nested.Flatten().InnerExceptions is {Count:>0} reasons
                 && reasons.All(CannotRepresent);
+
+    private static string RepresentationError(Exception error)
+    {
+        if(error is AggregateException nested)
+        {
+            var causes=nested.Flatten().InnerExceptions;
+            var first=causes.FirstOrDefault(cause=>cause is Hot.HotCapacityExceededException)??causes[0];
+            return RepresentationError(first);
+        }
+        return (error is Hot.HotCapacityExceededException?"compact:capacity:":"compact:effect:")+error.Message;
+    }
 
     private static Input? CaptureSupported(CombatState? room,KernelSession native,InteractiveSearch.Line? previous,
         Player? beforeOpeningSetup,SearchMemoryBudget? memory,RetainedBattle? battle,bool retainedOnly)
@@ -124,8 +133,8 @@ internal sealed class PackedGameplaySearch
         }
         var root=Hot.CombatRootSnapshot.Capture(room,potionThresholds:Hot.PotionHpThresholds.Default,
             prebuiltRoot:prebuilt,actingPlayer:team!=null?room.Players[0]:null);
-        if (!root.HotRoot.Rules.CoverageManifest.IsRootFullySupported)
-            return null;
+        if (root.HotRoot.Rules.CoverageManifest is {IsRootFullySupported:false} coverage)
+            throw new Hot.HotUnsupportedEffectException(string.Join(", ",coverage.UnsupportedReasons));
         bool pendingSetup = Hot.HotCombatEngine.HasPendingTurnSetup(root.HotRoot.RootState);
         if (pendingSetup != (beforeOpeningSetup != null))
             return null;
@@ -166,11 +175,61 @@ internal sealed class PackedGameplaySearch
             rebound ? retainedRootWork : []);
     }
 
+    // Start from the state before the observed action. The compact engine
+    // expands its real choices and keeps the same retained execution graph.
+    internal static Input? RequireAction(Input input,KernelSession native,Move move,
+        Func<IReadOnlyList<KernelChoice>,bool>? accept=null)
+    {
+        var snapshot=input.Root.HotRoot;
+        var state=snapshot.RootState;
+        if((uint)move.Seat>=(uint)native.Party.Count || move.Slot>byte.MaxValue)return null;
+        if(move.Target is uint target &&
+            !native.Party.Any(player=>player.Creature.CombatId==target))
+        {
+            bool found=false;
+            for(int i=0;i<state.EnemyCount;i++)
+                if(state.Enemies[i].Vital.CombatId==target){found=true;break;}
+            if(!found)return null;
+        }
+        int slot=-1;
+        if(move.Target is uint targetId)
+        {
+            int seat=native.Party.ToList().FindIndex(player=>player.Creature.CombatId==targetId);
+            if(seat>=0)slot=Hot.HotAction.EncodePlayerTarget(checked((byte)seat));
+            else for(int i=0;i<state.EnemyCount;i++)
+                if(state.Enemies[i].Vital.CombatId==targetId){slot=i;break;}
+        }
+        byte actor=checked((byte)move.Seat);
+        var action=move.Kind switch {
+            MoveKind.Card=>Hot.HotAction.PlayCard(move.Slot,slot,actor),
+            MoveKind.Potion=>Hot.HotAction.UsePotion(move.Slot,slot,actor),
+            MoveKind.End=>Hot.HotAction.EndTurn(actor),
+            _=>throw new ArgumentOutOfRangeException(nameof(move))
+        };
+        Hot.HotRootChoiceFilter? filter=null;
+        if(accept!=null)
+        {
+            var gate=new object();
+            var checkedChoices=new List<(Hot.HotChoiceSelection[] Picks,bool Matches)>();
+            filter=(in Hot.CombatHotState parent,Hot.HotColdSidecar? cold,Hot.HotRules rules,
+                Hot.HotAction first,ReadOnlySpan<Hot.HotChoiceSelection> choices)=>{
+                lock(gate)
+                {
+                    foreach(var checkedChoice in checkedChoices)
+                        if(choices.SequenceEqual(checkedChoice.Picks))return checkedChoice.Matches;
+                    var materialized=Hot.HotPlanMaterializer.MaterializeChoicesForAction(
+                        in parent,cold,rules,input.Names,first,choices,null);
+                    bool matches=PackedRouteReplay.CheckActionChoices(native,move,materialized,accept);
+                    checkedChoices.Add((choices.ToArray(),matches));
+                    return matches;
+                }
+            };
+        }
+        return input with {Continuation=null,RetainedRootWork=[],Policy=input.Policy with {RequiredFirst=action,RootChoiceFilter=filter}};
+    }
+
     private readonly CancellationTokenSource stop=new();
     private readonly Task<Hot.SolverResult> task;
-    private readonly long started=Stopwatch.GetTimestamp();
-    private readonly TimeSpan searchBudget;
-    internal bool WithinProofBudget=>Stopwatch.GetElapsedTime(started)<searchBudget;
     private readonly Hot.HotExecutionGraph.Reader? reader;
     private readonly ConditionalWeakTable<Hot.SolverResult,Work> publishedWork=new();
     internal sealed record Work(long NewTransitions,long ReusedTransitions,long InheritedTransitions);
@@ -190,6 +249,9 @@ internal sealed class PackedGameplaySearch
         { return null; }
     }
     private long expanded;
+    private string? capacityError;
+    internal string? CapacityError=>Volatile.Read(ref capacityError);
+    internal string? TerminalError {get;private set;}
     private readonly PackedWorkLease? workLease;
     private readonly Action<long,long> publishPacked;
 
@@ -200,7 +262,6 @@ internal sealed class PackedGameplaySearch
         var tracking=meter.TrackPacked(origin);
         publishPacked=tracking.Publish;
         workLease=lease;
-        searchBudget=TimeSpan.FromSeconds(input.Policy.MaxCombatSolveSeconds);
         reader=input.Graph?.Open(input.RetainedRootWork);
         var policy=input.Policy with
         {
@@ -209,6 +270,7 @@ internal sealed class PackedGameplaySearch
             RequestWave=lease is null ? null : lease.EnterWave,
             ObserveTransitions=ObserveWork,
             ObserveRolloutSteps=tracking.CountLookahead,
+            ObserveCapacityFailure=error=>Interlocked.CompareExchange(ref capacityError,error,null),
             AvailableWorkers=lease is null ? null : ()=>lease.Workers,
             MaxDegreeOfParallelism=lease is null ? input.Policy.MaxDegreeOfParallelism : SearchCapacity.Available,
         };
@@ -296,6 +358,7 @@ internal sealed class PackedGameplaySearch
         }
         catch(Exception error) when(CannotRepresent(error))
         {
+            TerminalError=RepresentationError(error);
             result=Volatile.Read(ref partial);
         }
         return true;

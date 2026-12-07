@@ -1,4 +1,9 @@
 {
+  "compact.error.position": "Posisi saat ini tidak dapat dibaca",
+  "compact.error.capacity": "Kapasitas mesin ringkas terlampaui",
+  "compact.error.effect": "Efek tidak didukung",
+  "compact.error.replay": "Jalur gagal diputar ulang",
+  "compact.error.action": "Tidak dapat melanjutkan dari tindakan yang dilakukan",
   "settings.author": "Oleh-{0}",
   "settings.project_github": "Proyek di GitHub",
   "settings.bug_report": "Laporkan bug",

@@ -106,7 +106,7 @@ internal static class LocalRouteSlots
         JsonSerializer.SerializeToUtf8Bytes(result.Seed).AsSpan()
             .SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(previous.Seed));
 
-    internal static LocalBattleRoutes ClearRoutes(string path,LocalRouteRole role,string battle,string? runKey,double[] weights)=>
+    internal static LocalBattleRoutes ClearRoutes(string path,LocalRouteRole role,string battle,string? runKey,double[]? weights)=>
         Change(path,role,battle,runKey,entry=>entry with {
             OpeningWitness=null,Opening=null,LiveWitness=null,Live=null,Weights=weights});
 

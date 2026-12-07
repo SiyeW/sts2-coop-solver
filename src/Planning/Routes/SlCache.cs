@@ -101,156 +101,12 @@ internal static class SlCache
     }
 }
 
-internal sealed partial class AnytimeSearch
+internal sealed partial class BattleExchange
 {
-    internal int LoadedSeeds {get;private set;}
-    internal int JoinedContinuations {get;private set;}
-    internal int LoadedHumanSteps {get;private set;}
-    internal int LoadedSeedSteps {get;private set;}
-    internal int RestoreBoundaries {get;private set;}
-    private IEnumerator<bool>? seedReader;
-    internal void LoadSeeds(string? directory,string activeAttempt,SeedRoute? incumbent)
-        =>seedReader=ReadSeeds(directory,activeAttempt,incumbent).GetEnumerator();
-
-    private string[] CacheFiles(string? directory,string pattern)
+    private IEnumerable<bool> MatchGroup(KernelSession state,TapeGroup group,Action<KernelSession,List<TreeStep>> accept,Action<string>? failure=null)
     {
-        if(!Directory.Exists(directory))return Array.Empty<string>();
-        try{return Directory.GetFiles(directory,pattern).OrderByDescending(File.GetLastWriteTimeUtc).ToArray();}
-        catch(Exception error) when(error is IOException or UnauthorizedAccessException)
-        {RestoreBoundaries++;return Array.Empty<string>();}
-    }
-
-    private IEnumerable<bool> ReadSeeds(string? dir,string activeAttempt,SeedRoute? incumbent)
-    {
-        var oldId=incumbent==null?null:SlCache.FileId(incumbent);
-        if(incumbent!=null)foreach(var step in ReplaySeed(incumbent,root,top))yield return step;
-        if(!Directory.Exists(dir))yield break;
-        foreach(var step in ReplayContinuation(dir,SlCache.Witness(root),root,top))yield return step;
-        foreach(var tape in CacheFiles(dir,"*.human"))
-            if(System.IO.Path.GetFileNameWithoutExtension(tape)!=activeAttempt)
-                foreach(var step in ReplayHuman(tape))yield return step;
-        foreach(var path in CacheFiles(dir,"*.route"))
-        {
-            if(System.IO.Path.GetFileNameWithoutExtension(path)==oldId)continue;
-            SeedRoute? seed=null;
-            try{seed=JsonSerializer.Deserialize<SeedRoute>(File.ReadAllBytes(path));}
-            catch(Exception e) when(e is JsonException or IOException or UnauthorizedAccessException){RestoreBoundaries++;}
-            if(seed==null)continue;
-            foreach(var step in ReplaySeed(seed,root,top))yield return step;
-        }
-    }
-    internal IEnumerable<bool> RestoreChoice(string directory,TreeStep input,KernelSession after)
-    {
-        var node=Descend(top,new[]{new Edge(input,null)});
-        return ReplayContinuation(directory,SlCache.Witness(after),after,node);
-    }
-    private IEnumerable<bool> ReplayContinuation(string directory,string witness,KernelSession start,Node parent)
-    {
-        var file=System.IO.Path.Combine(directory,witness+".continuation");
-        if(!File.Exists(file))yield break;
-        OpeningResult? saved;
-        try{saved=JsonSerializer.Deserialize<OpeningResult>(File.ReadAllBytes(file));}
-        catch(Exception e) when(e is JsonException or IOException or UnauthorizedAccessException){RestoreBoundaries++;yield break;}
-        if(saved?.Seed==null)yield break;
-        int before=LoadedSeeds;
-        foreach(var tick in ReplaySeed(saved.Seed,start,parent))yield return tick;
-        if(parent!=top && before!=LoadedSeeds)JoinedContinuations++;
-    }
-    internal IEnumerable<bool> ReplaySeed(SeedRoute seed,KernelSession start,Node parent,Action? accepted=null,bool fromOpening=false)
-    {
-        if(seed.Steps==null || seed.Hp==null){RestoreBoundaries++;yield break;}
-        var state=start.ForkForReplay();var edges=new List<Edge>();
-        foreach(var step in seed.Steps)
-        {
-            if(step==null){RestoreBoundaries++;yield break;}
-            if(state.HasTerminal){if(fromOpening)break;RestoreBoundaries++;yield break;}
-            var recipe=step.Recipe;
-            if(recipe!=null && fromOpening)recipe=ActionFrontier.RebindEquivalent(state,recipe,step.Occurrence);
-            var portable=step;
-            var action=recipe==null?portable.Bind(state):null;
-            if(recipe==null && action==null && fromOpening && step.Occurrence>0 && step.Slot<0)
-            {
-                portable=step with {Occurrence=0};
-                action=portable.Bind(state);
-            }
-            if(recipe==null && action==null){RestoreBoundaries++;yield break;}
-            var child=recipe==null?state.ForkForReplay():state;
-            if(!ActionFrontier.ReplayRecorded(state,ref child,action,ref recipe,out _,out _,recoverKey:true))
-            {RestoreBoundaries++;yield break;}
-            state=child;
-            edges.Add(new Edge(recipe,recipe==null?action:null,recipe==null?portable:null));yield return false;
-        }
-        var enemy=state.RemainingOpposition();
-        if(!fromOpening && (state.HasTerminal!=seed.Terminal || state.HasWon!=seed.Won || state.TurnNumber!=seed.Turn ||
-            enemy!=(seed.EnemyCount,seed.EnemyHp) || !seed.Hp.SequenceEqual(party.Select(p=>state.Hp(p.Creature))) ||
-            party.Sum(state.HeldPotionCount)!=seed.Bottles)){RestoreBoundaries++;yield break;}
-        if(accepted==null){LoadedSeeds++;LoadedSeedSteps+=edges.Count;}
-        else accepted();
-        InstallSeed(parent,edges,state,fromOpening?"开局续线":accepted==null?"SL-复算路线":"本次实战续线");
-    }
-
-    private Node InstallSeed(Node parent,IEnumerable<Edge> edges,KernelSession state,string source)
-    {
-        double value=Estimate(state);
-        foreach(var edge in edges)
-        {
-            var child=FindChild(parent,edge);
-            if(child==null){child=new Node(parent,edge){Visits=1,Sum=value};parent.Children.Add(child);Nodes++;}
-            parent=child;
-        }
-        MaxDepth=Math.Max(MaxDepth,parent.Depth);
-        if(state.HasTerminal)Submit(new(Path(parent),Array.Empty<KernelTeamSearch.Action>(),WithInventory(TerminalRecord.Capture(state,party,true,""),state),source),parent);
-        else if(parent!=top)
-        {
-            // A guaranteed turn at the replayed frontier, independent of its
-            // first-round heuristic score. The root search continues alongside.
-            queuedSeedNodes.Enqueue(parent);
-        }
-        return parent;
-    }
-    internal void ReuseVerifiedLine(IReadOnlyList<KernelTeamSearch.Action> steps,IReadOnlyList<TreeStep?> recipes,KernelSession state)
-    {
-        InstallSeed(top,steps.Select((a,i)=>new Edge(recipes[i],recipes[i]==null?a:null)),state,"实战续线");
-    }
-    private readonly Queue<Node> queuedSeedNodes=new();
-    private Node? humanReplayPosition;
-    private IEnumerable<bool> ReplayHuman(string file)
-    {
-        StreamReader reader;
-        try{reader=File.OpenText(file);}
-        catch(Exception error) when(error is IOException or UnauthorizedAccessException)
-        {RestoreBoundaries++;yield break;}
-        using var input=reader;
-        var state=root.ForkForReplay();var node=top;
-        humanReplayPosition=node;
-        try
-        {
-            while(true)
-            {
-                TapeGroup? group;
-                try
-                {
-                    var row=input.ReadLine();
-                    if(row==null)yield break;
-                    group=JsonSerializer.Deserialize<TapeGroup>(row);
-                }
-                catch(Exception error) when(error is JsonException or IOException)
-                {RestoreBoundaries++;yield break;}
-                if(group?.Actions is not {Length:>0} actions || actions.Any(action=>action==null) ||
-                    string.IsNullOrEmpty(group.Witness)){RestoreBoundaries++;yield break;}
-                KernelSession? recovered=null;
-                foreach(var tick in MatchGroup(state,group,(s,edges)=>{
-                    recovered=s;humanReplayPosition=node=InstallSeed(node,edges,s,"SL-真人路径");LoadedHumanSteps+=edges.Count;}))yield return tick;
-                if(recovered==null){RestoreBoundaries++;yield break;}
-                state=recovered;
-                foreach(var tick in ReplayContinuation(System.IO.Path.GetDirectoryName(file)!,group.Witness,state,node))yield return tick;
-            }
-        }
-        finally{humanReplayPosition=null;}
-    }
-    private IEnumerable<bool> MatchGroup(KernelSession state,TapeGroup group,Action<KernelSession,List<Edge>> accept,Action<string>? failure=null)
-    {
-        KernelSession? matched=null;var chosen=new List<Edge>();
+        var party=state.Party.ToArray();
+        KernelSession? matched=null;var chosen=new List<TreeStep>();
         int farthest=-1;string reason="no matching legal action";
         IEnumerable<bool> Find(KernelSession start,int index)
         {
@@ -277,7 +133,7 @@ internal sealed partial class AnytimeSearch
                         break;
                     }
             }
-            var families=new ActionFrontier(start,Boundary,allowMove:MatchesInput).Families
+            var families=new ActionFrontier(start,_=>{},allowMove:MatchesInput).Families
                 .Where(family=>MatchesInput(family.Move));
             // Textual board witnesses can be identical after playing either
             // copy. Start with the recorded occurrence; alternate candidates
@@ -290,7 +146,7 @@ internal sealed partial class AnytimeSearch
                     var next=start.ForkForReplay();
                     if(family.Expand(next,out var step,out _,out _))
                     {
-                        chosen.Add(new(step,null));
+                        chosen.Add(step!);
                         foreach(var tick in Find(next,index+1))yield return tick;
                         if(matched!=null)yield break;
                         chosen.RemoveAt(chosen.Count-1);

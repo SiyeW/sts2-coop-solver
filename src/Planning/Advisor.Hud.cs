@@ -294,11 +294,11 @@ internal sealed partial class Advisor
                 best=result;return revision;
             }
             if(best==null){best=result;return revision;}
-            if(AnytimeSearch.Compare(result,best)<=0)return revision;
+            if(RouteComparison.Compare(result,best)<=0)return revision;
             // Even two defeats can be ordered by enemy HP or by turns survived.
             // Flash only for improved player resources, independent of route length.
             if(result.IrreversibleLoss<best.IrreversibleLoss || result.OutstandingStolenResource<best.OutstandingStolenResource ||
-                AnytimeSearch.HealthValue(result)>AnytimeSearch.HealthValue(best) ||
+                RouteComparison.HealthValue(result)>RouteComparison.HealthValue(best) ||
                 result.Victory && best.Victory && result.ResourcesConsumed<best.ResourcesConsumed)
             {Increased=false;revision++;}
             best=result;return revision;
@@ -405,7 +405,7 @@ internal sealed partial class Advisor
         bool waiting=searchEnabled && !exhausted && side.running && Memory.Waiting();
         bool sameResult=sameRoot && best is {Ending:{Verified:true} displayed} &&
             snapshot!.Result?.Ending is {Verified:true} evaluated && displayed.Victory==evaluated.Victory &&
-            AnytimeSearch.Compare(displayed,evaluated)==0;
+            RouteComparison.Compare(displayed,evaluated)==0;
         bool supportedLoss=sameResult && plan is {Risks.Length:0};
         long rate=side.meter.Rate(now,side.running && current && side.CurrentWorkerError==null && !exhausted && !waiting);
         if(preparing?.Worker is {} worker)
@@ -560,7 +560,7 @@ internal sealed partial class Advisor
                 if(a.Follow && a.liveMessage.Length!=0)state+=" · "+a.liveMessage;
                 var selected=showLive?realtime:opening;
                 hudFrame=new(selected.Visits,selected.Pv,routeTurn,state,"",showLive,
-                    UseWorker?searchEnabled:a.running,showLive?livePlan:openingPlan,Rate:selected.Rate,ViewPercent:ViewPercent);
+                    searchEnabled,showLive?livePlan:openingPlan,Rate:selected.Rate,ViewPercent:ViewPercent);
                 bool openingActive=sharedOpening || SearchCapacity.OpeningPercent>0;
                 bool liveActive=!sharedOpening && SearchCapacity.OpeningPercent<100;
                 bool allWaiting=(opening.MemoryWaiting || realtime.MemoryWaiting) &&
@@ -637,6 +637,10 @@ internal sealed partial class Advisor
                             Opening=frame.Opening is {} firstRow?firstRow with {Visits=visits,Rate=rate}:null,
                             Realtime=frame.Realtime is {} secondRow?secondRow with {Visits=visits,Rate=rate}:null};
                     }
+                    if(live && pending?.Probe?.Error is {} choiceError)
+                        frame=frame with {SearchError=choiceError};
+                    else if(choosingOpening && openingMenuProbe?.Error is {} openingError)
+                        frame=frame with {SearchError=openingError};
                     frame=PotionView(frame,live,first,second,local,pending);
                     if(!currentLive && pending==null)
                     {
@@ -758,6 +762,6 @@ internal sealed partial class Advisor
             }
         }
         else if(hud?.Visible==true)hud.Hide();
-        return !localSolver && !UseWorker;
+        return false;
     }
 }

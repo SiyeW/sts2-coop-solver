@@ -1,4 +1,9 @@
 {
+  "compact.error.position": "No se pudo leer el estado actual",
+  "compact.error.capacity": "Se superó la capacidad del motor compacto",
+  "compact.error.effect": "Efecto no admitido",
+  "compact.error.replay": "No se pudo verificar la ruta",
+  "compact.error.action": "No se pudo continuar desde la acción realizada",
   "settings.author": "Autor-{0}",
   "settings.project_github": "Proyecto en GitHub",
   "settings.bug_report": "Reportar un error",

@@ -36,7 +36,7 @@ internal sealed partial class Advisor
     private readonly PotionSelection openingPotion=new(),livePotion=new();
     private object? potionRoot,lastOffers,lastPromotions,lastSaved;
     private DisplayedPotion? displayedPotion;
-    private static int CompareDisplay(DisplayedPotion a,DisplayedPotion b)=>AnytimeSearch.ComparePlans(
+    private static int CompareDisplay(DisplayedPotion a,DisplayedPotion b)=>RouteComparison.ComparePlans(
         a.Result.Ending!,a.Result.Steps,b.Result.Ending!,b.Result.Steps,a.Result.Hud?.Rounds,b.Result.Hud?.Rounds);
 
     private static PotionCost SavedCost(OpeningResult result)
@@ -136,7 +136,7 @@ internal sealed partial class Advisor
             var reference=current && choice!=null?choice.Rendered?.Ending:source.savedResult?.Ending;
             bool comparable=picked.Cost.Goal!=null?row.Exhausted:reference is {Verified:true} &&
                 entry.Result.Ending is {Verified:true} outcome && outcome.Victory==reference.Victory &&
-                AnytimeSearch.Compare(outcome,reference)==0;
+                RouteComparison.Compare(outcome,reference)==0;
             row=row with {Outcome=hud.Outcome,Party=party,End=hud.End,Pv=same?row.Pv:entry.Line?.Steps.Length>0 && source.root!=null && choice==null?source.meter.BranchVisits(source.root,entry.Line.Steps[0]):null,Discovered=entry.Line is {FoundAt:>=0}?Compact(entry.Line.FoundAt):same?row.Discovered:null,
                 MinimumLossProven=comparable && hud is {Risks.Length:0} && row.MinimumLossProven,ZeroLossProven=HasZeroLossWin(entry.Result.Ending,hud),
                 ProofCoverage=comparable?row.ProofCoverage:null,

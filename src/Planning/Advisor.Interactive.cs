@@ -10,7 +10,6 @@ using MegaCrit.Sts2.Core.Nodes.Rooms;
 namespace CoopSolver;
 internal sealed partial class Advisor
 {
-    private bool UseWorker=>!legacyMode && caseOutput==null;
     private InteractiveSearch? engine;
     private KernelSession? boundRoot,failedWorkerRoot;
     private string? workerError;
@@ -269,7 +268,7 @@ internal sealed partial class Advisor
 
     private void ReconcileLive(KernelSession fresh,KernelSession? previousRoot,long priorWork)
     {
-        CancelPausedRoute();TrackPausedInput(fresh,previousRoot);
+        CancelPausedRoute();
         var earlierPlan=savedResult?.Hud??transitionPlan;
         if(displayedPotion?.Line is {} selected && ReferenceEquals(potionRoot,previousRoot))
         {shownLine=selected;earlierPlan=displayedPotion.Result.Hud;}
@@ -620,10 +619,9 @@ internal sealed partial class Advisor
     private void ClearSavedRoutes()
     {
         if(battleKey==null)return;
-        var weights=evaluation.Weights;
-        localRoutes=LocalRouteSlots.ClearRoutes(LocalRouteSlots.FilePath,routeRole,battleKey,runKey,weights);
+        localRoutes=LocalRouteSlots.ClearRoutes(LocalRouteSlots.FilePath,routeRole,battleKey,runKey,null);
         archiveError=null;
-        lastWrittenWeights=weights;clearSavedRoutesOnWrite=false;
+        clearSavedRoutesOnWrite=false;
     }
 
     private void RestartSearch()
@@ -662,7 +660,7 @@ internal sealed partial class Advisor
         foreach(var slot in PendingChoices)
         {
             slot.Probe?.Cancel();slot.Probe=null;slot.Rendered=slot.LastMenuLine=null;
-            slot.Display=null;slot.Incumbent=null;slot.LastOptions=null;
+            slot.Display=null;slot.LastOptions=null;
             slot.PotionRows=Array.Empty<PotionRoute<DisplayedPotion>>();
             slot.Choices=Array.Empty<KernelChoice>();
             slot.ActiveRecommendations=Array.Empty<KernelChoice>();
@@ -701,12 +699,14 @@ internal sealed partial class Advisor
         if(CurrentWorkerError!=null)return;
         if(failedWorkerRoot!=null)ClearWorkerError();
         var resumedInput=pausedRoute is {} paused && ReferenceEquals(paused.Root,root)?paused.Packed:null;
-        if(!memoryWaiting){CancelPausedRoute();pausedInputs.Clear();pausedOrigin=null;}
+        if(!memoryWaiting)CancelPausedRoute();
         if(!ReferenceEquals(boundRoot,root))
         {
             var first=owner??this;
-            BindInteractive(root,resumedInput??PackedGameplaySearch.Capture(board,root,pendingSuffix,
-                memory:first.Memory,battle:first.packedBattle));
+            string? captureError=null;
+            var packed=resumedInput??PackedGameplaySearch.Capture(board,root,pendingSuffix,
+                memory:first.Memory,battle:first.packedBattle,onUnavailable:error=>captureError=error);
+            BindInteractive(root,packed,captureError);
         }
         var update=engine!.Latest;
         if(update?.Generation==generation)
@@ -744,18 +744,14 @@ internal sealed partial class Advisor
         engine.Pump(true);
     }
 
-    private void BindInteractive(KernelSession current,PackedGameplaySearch.Input? packedInput,KernelSession? samePosition=null)
+    private void BindInteractive(KernelSession current,PackedGameplaySearch.Input? packedInput,string? captureError=null)
     {
         boundRoot=current;generation++;lastPublication=null;presentedSearch=null;
         engine??=new InteractiveSearch();
         var first=owner??this;
-        bool atOpening=!Follow || capturedWitness!=null && capturedWitness==first.openingWitness;
         if(Follow && livePosition!=null)first.exchange?.Track(livePosition,meter);
-        engine.Evaluation=first.evaluation;
         if(packedInput?.Battle is {} retained)first.packedBattle=retained;
-        var seed=atOpening?(first.savedResult?.Seed??first.archivedSeed):first.localRoutes?.ForPosition(capturedWitness)?.Seed;
-        engine.Bind(generation,current,actors,Follow,meter,pendingSuffix,atOpening?first.SeedDirectory:null,
-            first.attempt,seed,first.exchange,livePosition,first.Memory,packedInput,samePosition);
+        engine.Bind(generation,current,Follow,meter,pendingSuffix,first.Memory,packedInput,captureError);
         pendingSuffix=null;
     }
 
@@ -811,11 +807,11 @@ internal sealed partial class Advisor
     private void ReuseConfirmedRound(HudPlan model,InteractiveSearch.Line value)
     {
         if(ConfirmedOrder is {Turn:{} turn} confirmed && root!=null && value.Steps.Length==confirmed.Tail.Steps.Length &&
-            value.Steps.Zip(confirmed.Tail.Steps,AnytimeSearch.Edge.SameAction).All(same=>same))
+            value.Steps.Zip(confirmed.Tail.Steps,RouteComparison.SameAction).All(same=>same))
         {
             var removed=confirmed.Consumed.ToHashSet();
             var retained=Enumerable.Range(0,confirmed.Original.Steps.Length).Where(i=>!removed.Contains(i)).ToArray();
-            if(value.Steps.Zip(retained,(step,index)=>AnytimeSearch.Edge.SameAction(step,confirmed.Original.Steps[index])).All(same=>same))
+            if(value.Steps.Zip(retained,(step,index)=>RouteComparison.SameAction(step,confirmed.Original.Steps[index])).All(same=>same))
                 (owner??this).dependencyGraphs.ReuseRound(model,root,value,turn,retained);
         }
     }

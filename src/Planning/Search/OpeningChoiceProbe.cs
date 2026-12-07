@@ -22,10 +22,6 @@ internal sealed class OpeningChoiceProbe
     {
         internal bool Matches(KernelChoice choice)=>choice.Owner==Owner && choice.Source==Source && Answer.Matches(choice);
     }
-    private sealed record Branch(KernelChoice[] Choices,KernelSession Opening,AnytimeSearch Search)
-    {
-        internal object? ReviewedBest;
-    }
     internal readonly SimulationMeter Meter=new();
     private readonly SearchMemoryBudget memory;
     private readonly IEnumerator<bool> work;
@@ -44,14 +40,15 @@ internal sealed class OpeningChoiceProbe
     internal VerifiedOpening? VerifiedRoute=>Volatile.Read(ref publication)?.Verified;
     internal KernelChoice[]? Recommendation=>Volatile.Read(ref publication)?.Menus;
     internal bool Finished=>finished && !cancelled;
+    internal string? Error {get;private set;}
 
-    internal OpeningChoiceProbe(KernelSession root,SearchMemoryBudget memory,FightEvaluation evaluation,
+    internal OpeningChoiceProbe(KernelSession root,SearchMemoryBudget memory,
         IReadOnlyList<Resolved> alreadyChosen,((ulong Owner,string Source) Key,NativeAutoMenu.Offer Offer)? localOffer,
         PackedGameplaySearch.Input? packedInput=null)
     {
         this.memory=memory;
-        work=(packedInput is { } input ? RunPacked(root,input,evaluation,alreadyChosen,localOffer)
-            : Run(root,evaluation,alreadyChosen,localOffer)).GetEnumerator();
+        if(packedInput==null)Error="compact:action:";
+        work=(packedInput is {} input?RunPacked(root,input,alreadyChosen,localOffer):Enumerable.Empty<bool>()).GetEnumerator();
         Pump();
     }
 
@@ -71,7 +68,7 @@ internal sealed class OpeningChoiceProbe
         }
         catch(Exception error)
         {
-            finished=true;
+            finished=true;Error=error.GetBaseException().Message;
             Godot.GD.PrintErr("[CoopSolver] Opening choice: "+error.GetBaseException().Message);
         }
         finally
@@ -98,7 +95,7 @@ internal sealed class OpeningChoiceProbe
         var quality=openingQuality??ending;
         var previous=Volatile.Read(ref publication);
         if(previous!=null &&
-            AnytimeSearch.ComparePlans(quality,line.Steps.Length,previous.OpeningQuality,previous.Line.Steps.Length,
+            RouteComparison.ComparePlans(quality,line.Steps.Length,previous.OpeningQuality,previous.Line.Steps.Length,
                 line.Rounds,previous.Line.Rounds)<=0)
             return false;
         VerifiedOpening? verified=prepared?.PlanningState(players) is {Reusable:true} position
@@ -108,7 +105,7 @@ internal sealed class OpeningChoiceProbe
         return true;
     }
 
-    private IEnumerable<bool> RunPacked(KernelSession root,PackedGameplaySearch.Input input,FightEvaluation evaluation,
+    private IEnumerable<bool> RunPacked(KernelSession root,PackedGameplaySearch.Input input,
         IReadOnlyList<Resolved> alreadyChosen,((ulong Owner,string Source) Key,NativeAutoMenu.Offer Offer)? localOffer)
     {
         Meter.BeginRoot(root);
@@ -132,8 +129,12 @@ internal sealed class OpeningChoiceProbe
                     if (line is {Ending.Verified:true} && Accepts(opening,alreadyChosen,localOffer))
                         Publish(line,prepared,priorCards,opening,players);
                 }
-                if (done)
+                if(done)
+                {
+                    Error=search.TerminalError;
+                    if(Error==null && result?.HadCapacityRejection==true)Error="compact:capacity:"+search.CapacityError;
                     break;
+                }
                 yield return false;
             }
         }
@@ -141,70 +142,5 @@ internal sealed class OpeningChoiceProbe
         {
             search.Stop();
         }
-        if(cancelled)yield break;
-        long priorWork=Meter.Actions-Meter.Fresh.Total;
-        Meter.BeginRoot(root);
-        Meter.Retain(priorWork);
-        foreach(var step in Run(root,evaluation,alreadyChosen,localOffer))
-            yield return step;
-    }
-
-    private IEnumerable<bool> Run(KernelSession root,FightEvaluation evaluation,IReadOnlyList<Resolved> alreadyChosen,
-        ((ulong Owner,string Source) Key,NativeAutoMenu.Offer Offer)? localOffer)
-    {
-        var vectors=new Queue<int[]>();
-        vectors.Enqueue(Array.Empty<int>());
-        var branches=new List<Branch>();
-        var active=new Queue<Branch>();
-        var players=root.Party.Select(player=>player.NetId).ToArray();
-        var priorCards=root.PlanningState(players).CardIdentities();
-        try
-        {
-            while(true)
-            {
-                // Search the available options while the remaining setup branches are generated.
-                bool expanded=false;
-                if(vectors.TryDequeue(out var digits))
-                {
-                    var state=root.ForkForReplay();
-                    IReadOnlyList<KernelChoice> choices;
-                    bool settled;
-                    using(var menus=new ExactMenus(state,digits,opening:true))
-                    {
-                        settled=state.ForecastOpeningSetup(out choices) && menus.Consumed;
-                        foreach(var next in menus.Alternatives())vectors.Enqueue(next);
-                    }
-                    if(settled)
-                    {
-                        var openings=OpeningMenus(choices);
-                        if(Accepts(openings,alreadyChosen,localOffer))
-                        {
-                            Meter.BeginRoot(state);
-                            var search=new AnytimeSearch(state){Evaluation=evaluation,HelperMeter=Meter};
-                            search.TrackTree(memory.Trees);
-                            var branch=new Branch(openings,state,search);
-                            branches.Add(branch);
-                            active.Enqueue(branch);
-                        }
-                    }
-                    expanded=true;
-                    yield return false;
-                }
-                if(active.TryDequeue(out var candidate))
-                {
-                    candidate.Search.Advance(TimeSpan.FromMilliseconds(2));
-                    if(!candidate.Search.Finished)active.Enqueue(candidate);
-                    if(candidate.Search.Best is {} result && !ReferenceEquals(candidate.ReviewedBest,result))
-                    {
-                        candidate.ReviewedBest=result;
-                        if(InteractiveSearch.VerifiedBestLine(candidate.Search,Meter.Actions) is {} line)
-                            Publish(line,candidate.Opening,priorCards,candidate.Choices,players);
-                    }
-                    yield return false;
-                }
-                else if(!expanded)break;
-            }
-        }
-        finally{foreach(var branch in branches)branch.Search.Dispose();}
     }
 }

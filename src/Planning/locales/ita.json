@@ -1,4 +1,9 @@
 {
+  "compact.error.position": "Impossibile leggere la posizione attuale",
+  "compact.error.capacity": "Capacità del motore compatto superata",
+  "compact.error.effect": "Effetto non gestito",
+  "compact.error.replay": "Verifica del percorso fallita",
+  "compact.error.action": "Impossibile riprendere dall’azione eseguita",
   "settings.author": "Di-{0}",
   "settings.project_github": "Progetto su GitHub",
   "settings.bug_report": "Segnala un bug",

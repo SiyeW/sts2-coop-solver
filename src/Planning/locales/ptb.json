@@ -1,4 +1,9 @@
 {
+  "compact.error.position": "Não foi possível ler o estado atual",
+  "compact.error.capacity": "Capacidade do motor compacto excedida",
+  "compact.error.effect": "Efeito não suportado",
+  "compact.error.replay": "Falha ao reproduzir a rota",
+  "compact.error.action": "Não foi possível continuar após a ação realizada",
   "settings.author": "Por-{0}",
   "settings.project_github": "Projeto no GitHub",
   "settings.bug_report": "Reportar bug",

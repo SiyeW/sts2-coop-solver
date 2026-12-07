@@ -194,7 +194,7 @@ internal sealed partial class Advisor
             var packed = packedOpeningInput is {} input && packedOpeningMenus.Count>0
                 ? input with {Policy=input.Policy with {OpeningMenus=packedOpeningMenus.Values.Select(row=>row.Menu).ToArray()}}
                 : null;
-            openingMenuProbe = new(before,Memory,evaluation,openingMenuAnswers.ToArray(),openingOffer,packed);
+            openingMenuProbe = new(before,Memory,openingMenuAnswers.ToArray(),openingOffer,packed);
         }
         openingMenuProbe.Pump();
     }
@@ -319,7 +319,7 @@ internal sealed partial class Advisor
         NativeAutoMenu.ConfirmedAnswer? answer)
     {
         confirmedMenus.Remove(pending.Action);
-        if(pending.Rendered is not {Ending.Verified:true,Steps.Length:>1} line ||
+        if(pending.Rendered is not {HasVerifiedRoute:true,Steps.Length:>1} line ||
             pending.EndMenus.Contains(key))return;
         var menus=HandChoiceProbe.FirstChoices(line).Where(choice=>!IsEndChoice(choice) && choice.Options is {Count:>0}).ToArray();
         int ordinal=pending.ObservedMenus.TakeWhile(observed=>observed!=key)

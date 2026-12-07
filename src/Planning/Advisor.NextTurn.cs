@@ -8,15 +8,16 @@ namespace CoopSolver;
 
 internal sealed partial class Advisor
 {
-    private sealed class NextTurnSearch(PendingHand boundary,InteractiveSearch.Line? suffix)
+    private sealed class NextTurnSearch(PendingHand boundary,PackedGameplaySearch.Input input)
     {
         internal readonly PendingHand Boundary=boundary;
-        internal readonly InteractiveSearch.Line? Suffix=suffix;
+        internal readonly PackedGameplaySearch.Input Input=input;
         internal readonly SimulationMeter Meter=new();
         internal volatile KernelSession? Forecast;
         internal volatile bool Cancelled;
         internal InteractiveSearch? Worker;
-        internal int Generation;
+        internal InteractiveSearch.Line? Observed;
+        internal volatile InteractiveSearch.Line? Verified;
         internal InteractiveSearch.Line? PreparedLine;
         internal HudPlan? Plan;
     }
@@ -37,28 +38,21 @@ internal sealed partial class Advisor
         return state.Reusable?next:null;
     }
 
-    private void StartNextTurnSearch(PendingHand boundary,PresentedRoute? route)
+    private void StartNextTurnSearch(PendingHand boundary)
     {
         ClearNextTurnSearch();
         if(owner is not {} controller || controller.FollowingHost || !controller.searchEnabled ||
             SearchCapacity.OpeningPercent==100 || controller.Memory.Waiting(active:true) ||
-            boundary.Root is not {} source || boundary.Move is not {Kind:MoveKind.End} move)return;
-        InteractiveSearch.Line? suffix=null;
-        if(CompletesRound(route) && route is {Line:{} line,Proof:{} proof})
-        {
-            int used=proof.View.Actions.Length;
-            if(used<line.Steps.Length)
-                suffix=line with {Steps=line.Steps[used..],Recipes=line.Recipes.Skip(used).ToArray(),
-                    Trail=Array.Empty<KernelPlanningState>(),Kills=null,Rounds=null,FirstHp=null,Formations=null,
-                    BridgeAfter=0,JoinProof=null,RequireJoin=false,OrderProof=null,RequireSameEnding=false};
-        }
-        var search=new NextTurnSearch(boundary,suffix);
+            boundary.Root is not {} source || boundary.Compact is not {} input ||
+            boundary.Move is not {Kind:MoveKind.End} move ||
+            PackedGameplaySearch.RequireAction(input,source,move) is not {} constrained)return;
+        var search=new NextTurnSearch(boundary,constrained);
         nextTurnSearch=search;
         InteractiveSearch.Dispatcher.Post(()=>{
             if(search.Cancelled)return;
             try{search.Forecast=ForecastNextTurn(source,move.Seat,search.Meter);}
             catch(Exception error) when(error is not OutOfMemoryException)
-            {Godot.GD.PrintErr("[CoopSolver] Turn forecast: "+error.GetBaseException().Message);}
+            {Godot.GD.PrintErr("[CoopSolver] Turn replay: "+error.GetBaseException().Message);}
         },true);
     }
 
@@ -85,23 +79,34 @@ internal sealed partial class Advisor
             next.Worker?.Pump(false);
             return false;
         }
-        if(next.Forecast is not {} forecast)return false;
         if(next.Worker==null)
         {
-            next.Generation=generation+1;
-            var worker=new InteractiveSearch{Evaluation=controller.evaluation};
-            worker.Bind(next.Generation,forecast,forecast.Party.Where(player=>
-                forecast.Hp(player.Creature)>0 && !forecast.IsReady(player)).ToArray(),true,next.Meter,
-                next.Suffix,null,controller.attempt,null,null,null,controller.Memory);
+            var worker=new InteractiveSearch();
+            worker.Bind(generation+1,next.Boundary.Root!,true,next.Meter,null,controller.Memory,next.Input);
             next.Worker=worker;
         }
         next.Worker.Pump(true);
-        if(next.Worker.Latest is {Error:null} update &&
-            (update.Result??update.Preview) is {HasVerifiedRoute:true,Steps.Length:>0} candidate &&
-            !ReferenceEquals(candidate,next.PreparedLine))
+        if(next.Forecast is not {} forecast)return true;
+        var update=next.Worker.Latest;
+        if((update?.Result??update?.Preview) is {HasVerifiedRoute:true,Steps.Length:>1} candidate &&
+            !ReferenceEquals(candidate,next.Observed))
         {
-            next.PreparedLine=candidate;
-            next.Plan=MakeHud(candidate,FormatSteps(room,candidate.Steps,forecast.TurnNumber,forecast,targetNames),"",forecast);
+            next.Observed=candidate;
+            InteractiveSearch.Dispatcher.Post(()=>{
+                if(next.Cancelled || candidate.Steps[0].TurnStartChoices is not {StartsPlayerPhase:true,Choices.Count:0} ||
+                    candidate.Trail.Length==0 ||
+                    !candidate.Trail[0].Matches(forecast.PlanningState(forecast.Party.Select(player=>player.NetId))))return;
+                var rest=candidate with {Steps=candidate.Steps[1..],Recipes=candidate.Recipes.Skip(1).ToArray(),
+                    Kills=null,Rounds=null,Formations=null,FirstHp=null,RoundReplay=null,Trail=candidate.Trail[1..]};
+                foreach(var _ in InteractiveSearch.CheckRequestedSuffix(forecast,rest,
+                    (verified,_)=>next.Verified=verified,_=>{},()=>{}))
+                    if(next.Cancelled)break;
+            },true);
+        }
+        if(next.Verified is {} verified && !ReferenceEquals(verified,next.PreparedLine))
+        {
+            next.PreparedLine=verified;
+            next.Plan=MakeHud(verified,FormatSteps(room,verified.Steps,forecast.TurnNumber,forecast,targetNames),"",forecast);
             if(forecast.Party.Count>1)
                 controller.dependencyGraphs.Request(NextRoundGraphWorker,next.Plan,forecast.TurnNumber,out _,interactive:false);
             controller.nextHud=0;
@@ -112,50 +117,30 @@ internal sealed partial class Advisor
     private void AdoptNextTurnSearch(KernelSession actual)
     {
         if(nextTurnSearch is not {} next || owner is not {} controller)return;
-        if(!followWanted || next.Boundary.ObservedMenus.Count!=0 || next.Worker is not {} worker ||
-            worker.Latest?.Error!=null || next.Forecast is not {} forecast || forecast.TurnNumber!=actual.TurnNumber)
-        {
-            ClearNextTurnSearch();
-            return;
-        }
-        var seats=actual.Party.Select(player=>player.NetId).ToArray();
-        if(!forecast.PlanningState(seats).Matches(actual.PlanningState(seats)))
+        if(!followWanted || next.Boundary.ObservedMenus.Count!=0 ||
+            next.Forecast is not {} forecast || forecast.TurnNumber!=actual.TurnNumber ||
+            next.Worker?.Latest?.Error!=null ||
+            !forecast.PlanningState(actual.Party.Select(player=>player.NetId)).Matches(
+                actual.PlanningState(actual.Party.Select(player=>player.NetId))))
         {
             ClearNextTurnSearch();
             return;
         }
 
+        // The packed worker just searched the only legal first action in this
+        // request. Retained transitions attach to the observed child root.
+        string? captureError=null;
         var packed=PackedGameplaySearch.Capture(board,actual,pendingSuffix,memory:controller.Memory,
-            battle:controller.packedBattle);
-        if(packed==null && pendingSuffix is {} pending &&
-            (next.Suffix==null || !pending.Steps.SequenceEqual(next.Suffix.Steps)))
-        {
-            ClearNextTurnSearch();
-            return;
-        }
-
-        // Exact equality includes physical card identities. Keep the work
-        // from the transition even when the actual board can use compact search.
-        nextTurnSearch=null;
+            battle:next.Input.Battle??controller.packedBattle,onUnavailable:error=>captureError=error);
         if(next.Plan!=null){preparedNextPlan=next.Plan;preparedNextRound=forecast.TurnNumber;}
-        meter=next.Meter;
-        if(packed!=null)
-        {
-            var update=worker.Latest;
-            if(pendingSuffix==null && update?.Result is {Ending.Verified:true} result)
-                RenderLine(result);
-            pendingSuffix??=update?.Result??update?.Preview;
-            worker.Release();
-            BindInteractive(actual,packed,forecast);
-            if(update?.Preview is {VerifiedPrefix:true} preview)
-                presentedSearch=new(generation,null,update.Metrics,null){Preview=preview};
-            controller.nextHud=0;
-            return;
-        }
-        engine?.Release();
-        engine=worker;root=boundRoot=forecast;generation=next.Generation;
-        if(livePosition!=null)controller.exchange?.Track(livePosition,meter);
-        presentedSearch=null;lastPublication=null;pendingSuffix=null;
+        var verified=next.Verified;
+        meter.PreserveVerifiedReadyWork(next.Meter.Actions);
+        if(pendingSuffix==null && verified is {Ending.Verified:true})RenderLine(verified);
+        pendingSuffix??=verified;
+        ClearNextTurnSearch();
+        BindInteractive(actual,packed,captureError);
+        if(verified is {VerifiedPrefix:true})
+            presentedSearch=new(generation,null,new(0),null){Preview=verified};
         controller.nextHud=0;
     }
 }

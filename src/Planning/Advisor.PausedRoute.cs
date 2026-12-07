@@ -11,7 +11,6 @@ namespace CoopSolver;
 internal sealed partial class Advisor
 {
     private PausedRoute? pausedRoute,retainedLiveRoute;
-    private KernelSession? pausedOrigin;
 
     private void CheckRetainedLiveRoute()
     {
@@ -20,7 +19,7 @@ internal sealed partial class Advisor
         var seed=controller.localRoutes?.ForPosition(capturedWitness)?.Seed;
         if(livePosition==null && seed?.Terminal!=true)return;
         retainedLiveRoute=new PausedRoute(root,null,controller.exchange,livePosition,controller.SeedDirectory,
-            capturedWitness,false,localSeed:seed);
+            capturedWitness,localSeed:seed);
     }
 
     private void ReadRetainedLiveRoute()
@@ -33,7 +32,6 @@ internal sealed partial class Advisor
         }
         if(lookup.Done)
         {
-            meter.InheritGraphWork(lookup.BranchWork);
             retainedLiveRoute=null;
         }
         if(lookup.Result is {} result && !ReferenceEquals(result,lookup.Published))
@@ -49,14 +47,6 @@ internal sealed partial class Advisor
         retainedLiveRoute=null;
     }
 
-    private readonly List<TapeGroup> pausedInputs=new();
-    private void TrackPausedInput(KernelSession fresh,KernelSession? previous)
-    {
-        if(owner is not {} controller || !controller.manuallyPaused && !controller.Memory.Waiting() || previous==null || completedInputs.Count==0)
-        {pausedOrigin=null;pausedInputs.Clear();return;}
-        pausedOrigin??=previous;
-        pausedInputs.Add(new(completedInputs.Select(a=>new TapeAction(a.Seat,a.Kind,a.Id,a.Slot,a.Target,a.Copy)).ToArray(),SlCache.Witness(fresh)));
-    }
     private bool pausedRouteRead;
 
     private void CancelPausedRoute()
@@ -80,7 +70,6 @@ internal sealed partial class Advisor
                 owner!.nextHud=0;
             }
             pausedRoute=new PausedRoute(root,suffix,owner?.exchange,livePosition,owner?.SeedDirectory,capturedWitness,
-                owner?.livePotion.Manual!=null,engine??owner?.engine,pausedOrigin,pausedInputs.ToArray(),
                 owner?.localRoutes?.ForPosition(capturedWitness)?.Seed,packed);
         }
         var verified=pausedRoute.Result;
@@ -96,7 +85,6 @@ internal sealed partial class Advisor
         // Acquire the final publication even if the worker finished between reads.
         if(!ReferenceEquals(verified,pausedRoute.Result))return;
         pausedRouteRead=true;
-        meter.InheritGraphWork(pausedRoute.BranchWork);
         ReadRequestedSuffix(pausedRoute.RequestedSuffixVerified,pausedRoute.RequestedSuffixFailed);
         pendingReadyWork=0;pendingCheckVisible=false;
         if(verified==null)
@@ -116,15 +104,12 @@ internal sealed partial class Advisor
         internal volatile bool Cancelled,Done,OrderConfirmed,RequestedSuffixVerified,RequestedSuffixFailed;
         internal volatile InteractiveSearch.Line? Result;
         internal InteractiveSearch.Line? Published;
-        internal long BranchWork;
-        internal bool TreeHit {get;private set;}
         private readonly IEnumerator<bool> job;
         internal PausedRoute(KernelSession board,InteractiveSearch.Line? line,BattleExchange? battle,
-            BattleExchange.Position? position,string? directory,string witness,bool manual,InteractiveSearch? engine=null,
-            KernelSession? origin=null,TapeGroup[]? inputs=null,SeedRoute? localSeed=null,PackedGameplaySearch.Input? packed=null)
+            BattleExchange.Position? position,string? directory,string witness,SeedRoute? localSeed=null,PackedGameplaySearch.Input? packed=null)
         {
             Root=board;Packed=packed;
-            job=Check(board,line,battle,position,directory,witness,manual,engine,origin,inputs,localSeed).GetEnumerator();
+            job=Check(board,line,battle,position,directory,witness,localSeed).GetEnumerator();
             InteractiveSearch.Dispatcher.Post(Slice,true);
         }
         private void Slice()
@@ -143,7 +128,7 @@ internal sealed partial class Advisor
             job.Dispose();Done=true;
         }
         private IEnumerable<bool> Check(KernelSession board,InteractiveSearch.Line? line,BattleExchange? battle,
-            BattleExchange.Position? position,string? directory,string witness,bool manual,InteractiveSearch? engine=null,KernelSession? origin=null,TapeGroup[]? inputs=null,SeedRoute? localSeed=null)
+            BattleExchange.Position? position,string? directory,string witness,SeedRoute? localSeed)
         {
             void Keep(InteractiveSearch.Line value,KernelSession state)
             {
@@ -153,7 +138,7 @@ internal sealed partial class Advisor
                     return;
                 }
                 if(value.Ending is not {Verified:true})return;
-                if(Result?.Ending==null || AnytimeSearch.CompareLines(value,Result)>0)Result=value;
+                if(Result?.Ending==null || RouteComparison.CompareLines(value,Result)>0)Result=value;
             }
             if(line!=null)
             {
@@ -163,40 +148,7 @@ internal sealed partial class Advisor
                     RequestedSuffixFailed=!verified;
                 },()=>OrderConfirmed=true))yield return tick;
             }
-            var roots=new HashSet<AnytimeSearch.Node>();
-            if(origin!=null && inputs!=null && engine?.CurrentTree(origin) is {} previous)
-                foreach(var tick in BattleExchange.CachedFrom(previous,origin,inputs,n=>roots.Add(n)))yield return tick;
-            if(position!=null && battle!=null)
-                foreach(var tick in battle.CachedNodes(position,n=>roots.Add(n)))yield return tick;
-            bool keptRequested=RequestedSuffixVerified && Result?.Ending is {Verified:true};
-            foreach(var n in roots)
-            {
-                BranchWork=Math.Max(BranchWork,System.Threading.Interlocked.Read(ref n.SubtreeWork));
-                if(keptRequested || manual && Result!=null || n.BestTerminal is not {} best)continue;
-                bool matched=false;
-                IEnumerable<bool> Replay(AnytimeSearch.Node tip)
-                {
-                    var edges=AnytimeSearch.ToTerminal(n,tip);
-                    if(edges==null || edges.Length==0)yield break;
-                    foreach(var tick in InteractiveSearch.ReplayKnown(board,null,null,(v,s)=>{
-                        Keep(v,s);TreeHit=true;
-                        matched=v.Ending!.Victory==tip.ReachedEnd!.Victory &&
-                            v.Hp.SequenceEqual(tip.ReachedEnd.PostCombatHp);
-                    },edges))yield return tick;
-                }
-                foreach(var tick in Replay(best))yield return tick;
-                if(matched)continue;
-                // An observed board can invalidate the highest-ranked script.
-                // Other known leaves remain eligible, but no missing edge is generated.
-                var stack=new Stack<AnytimeSearch.Node>();stack.Push(n);
-                while(stack.TryPop(out var child))
-                {
-                    if(child!=best && child.ReachedEnd!=null)foreach(var tick in Replay(child))yield return tick;
-                    foreach(var next in child.Children)if(next.BestTerminal!=null)stack.Push(next);
-                    yield return true;
-                }
-            }
-            if(keptRequested)yield break;
+            if(RequestedSuffixVerified && Result?.Ending is {Verified:true})yield break;
             if(position!=null && battle!=null)
             {
                 int seen=0;

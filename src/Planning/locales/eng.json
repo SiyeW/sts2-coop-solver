@@ -1,4 +1,9 @@
 {
+  "compact.error.position": "The compact engine could not read the current position",
+  "compact.error.capacity": "Compact engine capacity exceeded",
+  "compact.error.effect": "Effect unsupported by the compact engine",
+  "compact.error.replay": "Compact route replay failed",
+  "compact.error.action": "The compact engine could not resume the live action",
   "settings.author": "By-{0}",
   "settings.project_github": "Project GitHub",
   "settings.bug_report": "Report a bug",

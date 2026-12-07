@@ -1,4 +1,9 @@
 {
+  "compact.error.position": "อ่านสถานะการต่อสู้ปัจจุบันไม่ได้",
+  "compact.error.capacity": "สถานะเกินความจุของเอนจิน",
+  "compact.error.effect": "ไม่รองรับเอฟเฟกต์นี้",
+  "compact.error.replay": "ตรวจสอบเส้นทางไม่สำเร็จ",
+  "compact.error.action": "คำนวณต่อจากการกระทำจริงไม่ได้",
   "settings.author": "โดย-{0}",
   "settings.project_github": "โครงการบน GitHub",
   "settings.bug_report": "แจ้งบั๊ก",

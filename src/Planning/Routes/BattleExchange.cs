@@ -17,19 +17,11 @@ internal sealed partial class BattleExchange
         // Offsets point into immutable recipes. Advancing live play never consumes the ancestor's copy.
         internal readonly List<Continuation> Continuations=new();
         internal DeathSaves.Entry? PastRevives;
-        internal int PastBottles,PastMaxHpLoss;
-        internal bool RevivalSpent,FixedPrefixPrice;
-        internal double PastRecovery;
-        internal int PrefixRounds;
+        internal int PastMaxHpLoss;
         internal bool Connected;
         internal readonly HashSet<SimulationMeter.Counter> Counters=new();
         private SeedRoute? best;
-        internal AnytimeSearch.Node? Anchor;
-        internal KernelPlanningState? ObservedState,WitnessedState;
-        internal AnytimeSearch.EvidenceScope? LocalEvidence;
-        internal long WitnessedBranchWork;
         internal TreeStep[]? IncomingSteps;
-        internal AnytimeSearch.Node? FromPreviousLive;
         internal void Offer(SeedRoute? value){lock(this)best=value;}
         internal SeedRoute? Read(SeedRoute? seen){lock(this)return best==seen?null:best;}
     }
@@ -41,31 +33,22 @@ internal sealed partial class BattleExchange
         lock(positions)
         {
             // A fresh/reset graph contains only the sentinel root.
-            if(positions.Count==1 && Tree.Children.Count==0 && confirmedLine==null && promotions.Count==0)return;
-            s.Board(Opening);s.State(LatestProof);
+            if(positions.Count==1 && confirmedLine==null && promotions.Count==0 && positions[0].Continuations.Count==0)return;
+            s.Board(Opening);
             s.Owned(SearchTreeMemory.Survey.Buffer(positions.Capacity,8)+SearchTreeMemory.Survey.Buffer(spentPotions.Capacity,8));
             foreach(var pos in positions)
             {
                 s.Owned(144+SearchTreeMemory.Survey.Buffer(pos.Continuations.Capacity,8)+32L*pos.Continuations.Count+32L*pos.Counters.Count);
-                s.Text(pos.Witness);s.State(pos.ObservedState);s.State(pos.WitnessedState);s.Seed(pos.Read(null));
+                s.Text(pos.Witness);s.Seed(pos.Read(null));
+                if(pos.IncomingSteps is {} steps)foreach(var step in steps)s.Step(step);
                 foreach(var cont in pos.Continuations)s.Seed(cont.Route);
             }
             foreach(var pending in promotions)s.Seed(pending.Route);
-            s.Line(confirmedLine);s.Line(lastDelivered);VerifiedJoins.Measure(s);
+            s.Line(confirmedLine);s.Line(lastDelivered);
             foreach(var row in openingOptions.Rows)s.Line(row.Value);
             foreach(var pair in menuSuffixes){s.Text(pair.Key);s.Line(pair.Value);}
             foreach(var pair in menuCombinations){s.Text(pair.Key.Witness);s.Text(pair.Key.Combo);s.Line(pair.Value);}
         }
-    }
-    internal void ProtectRetainedWork(TreeReclamation trim)
-    {
-        trim.PreserveRoot(Tree);trim.AddScope(Evidence);
-        lock(positions)
-            foreach(var position in positions)
-            {
-                trim.Pin(position.Anchor);trim.Pin(position.FromPreviousLive);
-                if(position.LocalEvidence!=null)trim.AddScope(position.LocalEvidence);
-            }
     }
     internal int UsedPotions(ulong seat){lock(positions)return potions.GetValueOrDefault(seat);}
     private readonly List<Position> positions;
@@ -79,7 +62,7 @@ internal sealed partial class BattleExchange
         if(suffix.Steps.Length==0)return;
         lock(positions)
             if(!menuSuffixes.TryGetValue(witness,out var previous) ||
-                AnytimeSearch.ComparePlans(suffix.Ending!,suffix.Steps.Length,previous.Ending!,previous.Steps.Length)>=0)
+                RouteComparison.ComparePlans(suffix.Ending!,suffix.Steps.Length,previous.Ending!,previous.Steps.Length)>=0)
                 menuSuffixes[witness]=suffix;
     }
     private readonly Dictionary<(string Witness,string Combo),InteractiveSearch.Line> menuCombinations=new();
@@ -108,7 +91,7 @@ internal sealed partial class BattleExchange
         {
             var candidate=line with {Steps=line.Steps[1..],Recipes=line.Recipes.Skip(1).ToArray(),Trail=Array.Empty<KernelPlanningState>(),
                 FirstHp=null,Rounds=null,Kills=null,BridgeAfter=0,JoinProof=null,RequireJoin=false};
-            if(candidate.Steps.Length!=0 && (!menuCombinations.TryGetValue(key,out var old) || AnytimeSearch.CompareLines(candidate,old)>=0))
+            if(candidate.Steps.Length!=0 && (!menuCombinations.TryGetValue(key,out var old) || RouteComparison.CompareLines(candidate,old)>=0))
                 menuCombinations[key]=candidate;
         }
     }
@@ -239,7 +222,6 @@ internal sealed partial class BattleExchange
     }
     private readonly Queue<(Position Position,SeedRoute Route)> promotions=new();
     private IEnumerator<bool>? activePromotion;
-    private (Position Position,SeedRoute Route) currentPromotion;
     private bool scheduledPromotion;
     private readonly string? logDirectory;
     internal void PumpPromotions(SimulationMeter? meter)
@@ -258,8 +240,7 @@ internal sealed partial class BattleExchange
                 {
                     (Position Position,SeedRoute Route) next;
                     lock(positions)next=promotions.Dequeue();
-                    currentPromotion=next;
-                    activePromotion=matcher.PromoteLive(this,next.Position,next.Route).GetEnumerator();
+                    activePromotion=PromoteLive(next.Position,next.Route).GetEnumerator();
                 }
                 long start=System.Diagnostics.Stopwatch.GetTimestamp();
                 do
@@ -306,8 +287,8 @@ internal sealed partial class BattleExchange
         lock(positions)
         {
             if(line.Ending is {Verified:true})
-                openingOptions.Offer(PotionCost.From(Opening,line),line,AnytimeSearch.CompareLines);
-            if(confirmedLine==null || AnytimeSearch.ComparePlans(line.Ending!,line.Steps.Length,confirmedLine.Ending!,confirmedLine.Steps.Length,line.Rounds,confirmedLine.Rounds)>0)
+                openingOptions.Offer(PotionCost.From(Opening,line),line,RouteComparison.CompareLines);
+            if(confirmedLine==null || RouteComparison.ComparePlans(line.Ending!,line.Steps.Length,confirmedLine.Ending!,confirmedLine.Steps.Length,line.Rounds,confirmedLine.Rounds)>0)
                 System.Threading.Volatile.Write(ref confirmedLine,line);
         }
     }
@@ -334,87 +315,51 @@ internal sealed partial class BattleExchange
         return null;
     }
     internal SearchMemoryBudget Memory {get;}
-    // Accessed on the search dispatcher. A settled descendant whose complete
-    // resource result attains the opening optimum needs no second exclusion pass.
-    internal TerminalRecord? OpeningOptimum {get;private set;}
-    internal void ForgetOpeningBound()=>OpeningOptimum=null;
-    internal void CertifyOpening(TerminalRecord ending)=>OpeningOptimum=ending;
-    internal readonly AnytimeSearch.EvidenceScope Evidence=new();
-    internal readonly VerifiedRouteJoins VerifiedJoins=new();
     internal readonly KernelSession Opening;
-    internal AnytimeSearch.Node Tree {get;private set;}
-    private AnytimeSearch matcher;
     private IEnumerator<bool>? matching;
     private int tapeRevision,matchingRevision;
-    internal KernelPlanningState? LatestProof;
-    internal Position? LatestMatch;
-    internal long LiveBackups;
+    private bool matchingFailed;
     internal BattleExchange(string witness,KernelSession initial,string? directory=null,BattleExchange? previous=null)
     {
         Memory=previous?.Memory??new SearchMemoryBudget();
-        logDirectory=directory;Opening=initial;Tree=new(){IsBattleRoot=true};positions=new(){new(null,witness){Anchor=Tree}};
-        Memory.Trees.BattleRoot(Tree,this);matcher=new(initial,false,false);
-        if(previous!=null)InteractiveSearch.Dispatcher.Post(()=>AdoptOpeningTree(previous));
+        logDirectory=directory;Opening=initial;positions=new(){new(null,witness)};
+        Memory.Trees.TrackBattle(this);
     }
-    private void AdoptOpeningTree(BattleExchange previous)
-    {
-        // Only the identical opening archive key and witnessed table can enter here.
-        // Native action/player objects belong to the old room. Bind portable actions
-        // at replay, and enumerate menus and verify endings against the fresh capture.
-        var tree=previous.Tree;
-        var pending=new Stack<AnytimeSearch.Node>();
-        var stamp=new object();
-        pending.Push(tree);
-        while(pending.TryPop(out var node))
-        {
-            if(ReferenceEquals(node.WalkStamp,stamp))continue;
-            node.WalkStamp=stamp;
-            if(node.Step is {Prior:{} action} edge)
-                node.Step=new(edge.Exact,null,edge.Saved??SavedStep.From(previous.Opening,action,edge.Exact));
-            node.Closed=false;node.HasFreeWin=false;node.ResetMenu();node.RecipeCursor=0;
-            foreach(var child in node.Children)pending.Push(child);
-            if(node.Observed!=null)pending.Push(node.Observed);
-            if(node.RecipeSource!=null)pending.Push(node.RecipeSource);
-        }
-        Tree=tree;Memory.Trees.BattleRoot(tree,this);
-        lock(positions)positions[0].Anchor=tree;
-    }
-    // Called on the simulation dispatcher after both old workers have been retired.
+
     internal void ReleaseSearchGraph()
     {
-        OpeningOptimum=null;matching?.Dispose();matching=null;matcher.Dispose();VerifiedJoins.Clear();
+        matching?.Dispose();matching=null;matchingFailed=false;
         lock(positions)
         {
             activePromotion?.Dispose();activePromotion=null;promotions.Clear();
             openingRoute=null;confirmedLine=lastDelivered=null;openingOptions.Clear();
-            currentPromotion=default;undoneReadyWork=0;
-            menuSuffixes.Clear();menuCombinations.Clear();Tree=new(){IsBattleRoot=true};Memory.Trees.BattleRoot(Tree,this);Memory.Trees.Reset();matcher=new(Opening,false,false);
-            LatestMatch=null;LatestProof=null;MatchingFailed=false;
+            undoneReadyWork=0;menuSuffixes.Clear();menuCombinations.Clear();
             foreach(var p in positions)
             {
-                p.Anchor=null;p.ObservedState=p.WitnessedState=null;p.LocalEvidence=null;p.FromPreviousLive=null;p.WitnessedBranchWork=0;p.Counters.Clear();p.Connected=false;
+                p.IncomingSteps=null;p.Counters.Clear();p.Connected=false;
                 p.Continuations.Clear();p.Offer(null);
             }
-            positions[0].Anchor=Tree;
         }
+        Memory.Trees.Reset();
     }
-    internal bool MatchingFailed {get;private set;}
-    internal void Prepare(Position? goal)
+
+    private void Prepare(Position goal)
     {
-        if(goal==null || goal.Anchor!=null)return;
+        if(goal.IncomingSteps!=null)return;
         int revision=System.Threading.Volatile.Read(ref tapeRevision);
         if(matchingRevision!=revision)
         {
-            matching?.Dispose();matching=null;MatchingFailed=false;matchingRevision=revision;
+            matching?.Dispose();matching=null;matchingFailed=false;matchingRevision=revision;
         }
-        matching??=matcher.MatchPositions(this).GetEnumerator();
+        matching??=MatchPositions().GetEnumerator();
         long begin=System.Diagnostics.Stopwatch.GetTimestamp();
-        while(goal.Anchor==null && !MatchingFailed)
+        while(goal.IncomingSteps==null && !matchingFailed)
         {
-            if(!matching.MoveNext()){MatchingFailed=true;break;}
+            if(!matching.MoveNext()){matchingFailed=true;break;}
             if(System.Diagnostics.Stopwatch.GetElapsedTime(begin).TotalMilliseconds>=3)break;
         }
     }
+
     internal void Append(TapeGroup group)
     {
         lock(positions)
@@ -457,173 +402,47 @@ internal sealed partial class BattleExchange
     }
     internal Position? At(int i){lock(positions)return i<positions.Count?positions[i]:null;}
     internal Position? Current(string witness){lock(positions)return positions[^1].Witness==witness?positions[^1]:null;}
-}
-
-internal sealed partial class AnytimeSearch
-{
-    private IEnumerator<bool>? bridgeReader;
-    private BattleExchange? battle;
-    private bool focusCursor;
-    private bool sameOpeningObjective;
-    private BattleExchange.Position? comparablePrefix;
-    private TerminalRecord OpeningScore(TerminalRecord ending)=>comparablePrefix is {} previous?ending with {
-        ResourcesConsumed=ending.ResourcesConsumed+previous.PastBottles,
-        ConsumablePreservationPremium=ending.ConsumablePreservationPremium+previous.PastRecovery,
-        RoundsSurvived=ending.RoundsSurvived-root.RoundsAdvanced+previous.PrefixRounds}:ending;
-    internal bool MeetsOpeningBound(TerminalRecord ending)=>comparablePrefix!=null &&
-        ending is {Victory:true,Verified:true} && battle?.OpeningOptimum is {} bound && Compare(OpeningScore(ending),bound)==0;
-    internal bool InSharedTree=>battle!=null;
-    internal long SharedBackups=>battle?.LiveBackups??0;
-    internal int SharedDepth=>focusCursor?top.Depth:0;
-    private long inheritedBranchWork;
-    internal long FocusWork=>focusCursor?Math.Max(inheritedBranchWork,System.Threading.Interlocked.Read(ref top.SubtreeWork)):0;
-    private double inheritedReviveCost;
-    private int inheritedBottlesUsed;
-    private DeathSaves.Entry? inheritedRevives;
-    private int baselineBottles,baselineEnemyHp,baselineEnemies;
-
-    internal IEnumerable<bool> MatchPositions(BattleExchange exchange)
+    private IEnumerable<bool> MatchPositions()
     {
-        var state=exchange.Opening.ForkForReplay();var node=exchange.Tree;
+        var state=Opening;
         for(int index=1;;index++)
         {
-            var next=exchange.At(index);
-            if(next?.Incoming==null || exchange.At(index-1) is not {} previous)yield break;
-            KernelSession? matched=null;string? matchFailure=null;
-            foreach(var tick in MatchGroup(state,next.Incoming,(s,edges)=>{
-                matched=s;next.IncomingSteps=edges.Select(e=>e.Exact!).ToArray();
-                var observed=previous.Anchor?.Observed??previous.FromPreviousLive;
-                if(observed!=null)next.FromPreviousLive=Descend(observed,edges);
-                node=Descend(node,edges);},reason=>matchFailure=reason))yield return tick;
-            if(!ReferenceEquals(exchange.At(index),next))yield break;
-            if(matched==null)
-            {
-                var inputs=string.Join(", ",next.Incoming.Actions.Select(a=>$"{a.Seat}/{a.Kind}/{a.Id}/slot={a.Slot}/target={a.Target}"));
-                exchange.Failure($"From turn {state.TurnNumber}, input group {index} ({inputs}): {matchFailure}; expected board {next.Witness}.");
-                yield break;
-            }
-            var priorState=state;
-            state=matched;
-            var proof=state.PlanningState(controlled);
-            next.WitnessedState=proof;
-            exchange.LatestProof=proof;exchange.LatestMatch=next;
-            next.WitnessedBranchWork=Math.Max(System.Threading.Interlocked.Read(ref node.SubtreeWork),
-                next.FromPreviousLive==null?0:System.Threading.Interlocked.Read(ref next.FromPreviousLive.SubtreeWork));
-            next.PastRevives=DeathSaves.Read(state);next.PastBottles=DeathSaves.UsedBottles(state)-DeathSaves.UsedBottles(exchange.Opening);
-            next.FixedPrefixPrice=ProofEvidence.Supported(exchange.Opening,state);
-            next.PastMaxHpLoss=exchange.Opening.Party.Sum(p=>Math.Max(0,exchange.Opening.MaxHp(p.Creature)-state.MaxHp(p.Creature)));
-            next.PastRecovery=DeathSaves.RecoverySince(exchange.Opening,state);
-            next.PrefixRounds=state.RoundsAdvanced-exchange.Opening.RoundsAdvanced;
-            next.RevivalSpent=DeathSaves.Restored(state)!=DeathSaves.Restored(exchange.Opening);
-            // A continuation can use its parent's proof when the objective has
-            // the same reference values. Evidence is still tied to exact nodes.
-            if(previous.LocalEvidence!=null && previous.PastBottles==next.PastBottles &&
-                ReferenceEquals(previous.PastRevives,next.PastRevives) && previous.PastRecovery==next.PastRecovery &&
-                previous.PastMaxHpLoss==next.PastMaxHpLoss &&
-                state.Party.All(p=>priorState.CapturedPotions(p).Where(priorState.HoldsPotion)
-                    .SequenceEqual(state.CapturedPotions(p).Where(state.HoldsPotion))))
-                next.LocalEvidence??=previous.LocalEvidence;
-            next.Anchor=node;exchange.Confirm(next);
+            if(At(index) is not {Incoming:{} group} next)yield break;
+            KernelSession? match=null;
+            TreeStep[]? steps=null;
+            foreach(var tick in MatchGroup(state,group,(after,recorded)=>{match=after;steps=recorded.ToArray();},Failure))
+                yield return tick;
+            if(match==null || steps==null || !ReferenceEquals(At(index),next))yield break;
+            state=match;
+            next.IncomingSteps=steps;
+            Observe(next,state);
+            Confirm(next);
             yield return true;
         }
     }
-    private static Node Descend(Node start,IEnumerable<Edge> path)
-    {
-        var n=start;
-        foreach(var edge in path)
-        {
-            var child=FindChild(n,edge);
-            if(child==null){child=new(n,edge){Visits=1};n.Children.Add(child);for(var a=n;a!=null && a.Closed;a=a.Parent)a.Closed=false;}
-            n=child;
-        }
-        return n;
-    }
-    private static Node? FindChild(Node parent,Edge edge)=>parent.Children.FirstOrDefault(c=>edge.Matches(c.Step));
 
-    internal int OpeningContinuations {get;private set;}
-    internal int LiveInputs {get;private set;}
-    internal int LivePlans {get;private set;}
-    internal int LiveBranches {get;private set;}
-    internal void Connect(BattleExchange? exchange,BattleExchange.Position? origin,bool follow)
+    internal void Observe(Position? position,KernelSession state)
     {
-        SetJoinScope(exchange,origin,follow);
-        if(exchange==null)return;
-        if(follow)
-        {
-            if(origin?.Anchor is {} anchor)
-            {
-                var actual=root.PlanningState(controlled);
-                var proof=origin.Incoming==null?exchange.Opening.PlanningState(controlled):origin.WitnessedState;
-                if(Environment.GetEnvironmentVariable("STS2_TURN_WORK")!=null)
-                    Godot.GD.Print($"[RoundCarry] path={anchor.Depth}, subtree={anchor.SubtreeWork}, previous-focus={origin.FromPreviousLive?.SubtreeWork}, {proof?.FirstMismatch(actual)}");
-                if(proof?.Matches(actual)==true)
-                {
-                    top=anchor;
-                    if(origin.FixedPrefixPrice && root.Party.All(p=>root.CapturedPotions(p).All(exchange.Opening.CapturedPotions(p).Contains)))
-                        comparablePrefix=origin;
-                    sameOpeningObjective=origin.PastRecovery==0 && origin.PastBottles==0 && !origin.RevivalSpent && origin.PastRevives==null &&
-                        root.Party.All(p=>exchange.Opening.CapturedPotions(p).SequenceEqual(root.CapturedPotions(p)));
-                }
-                else
-                {
-                    // Same witnessed real prefix, different hidden evidence. The observed
-                    // state gets its own expansion cursor. Its evaluations still back up
-                    // to the witnessed ancestor. Recipes cross this boundary by replay.
-                    if(anchor.Observed==null || origin.ObservedState?.Matches(actual)!=true)
-                    {
-                        var hints=anchor.Observed??origin.FromPreviousLive??anchor;
-                        anchor.Observed=new Node(anchor){Depth=anchor.Depth,Visits=1,RecipeSource=hints};
-                        origin.ObservedState=actual;origin.LocalEvidence=null;
-                    }
-                    top=anchor.Observed;
-                    for(Node? a=anchor;a!=null;a=a.Parent)a.Closed=false;
-                }
-                // Count the work under the reproduced action path exactly once. An
-                // observation cursor still rechecks recipes before adopting their state.
-                inheritedBottlesUsed=origin.PastBottles;inheritedRevives=origin.PastRevives;inheritedReviveCost=origin.PastRecovery;
-                inheritedBranchWork=origin.WitnessedBranchWork;focusCursor=true;
-            }
-            if(origin!=null)bridgeReader=AcceptOpening(exchange,origin).GetEnumerator();
-        }
-        else {top=exchange.Tree;bridgeReader=AcceptLive(exchange).GetEnumerator();}
-        if(!follow || sameOpeningObjective){scope=exchange.Evidence;scopeRound=follow?origin!.PrefixRounds:0;}
-        else if(focusCursor)
-        {
-            scope=origin!.LocalEvidence??=new(){BasisRounds=origin.PrefixRounds};
-            scopeRound=origin.PrefixRounds-scope.BasisRounds;
-        }
-        if(!follow || focusCursor)
-        {
-            battle=exchange;
-            var initial=exchange.Opening;
-            baselineBottles=initial.Party.Sum(initial.HeldPotionCount);
-            baselineEnemyHp=Math.Max(1,initial.RemainingOpposition().Hp);baselineEnemies=Math.Max(1,initial.Enemies.Count);
-        }
+        if(position==null)return;
+        position.PastRevives=DeathSaves.Read(state);
+        position.PastMaxHpLoss=Opening.Party.Sum(p=>Math.Max(0,Opening.MaxHp(p.Creature)-state.MaxHp(p.Creature)));
     }
-    internal void AdvanceBridge()
+
+    internal IEnumerable<bool> PromoteLive(Position position,SeedRoute seed)
     {
-        if(bridgeReader==null)return;
-        long start=System.Diagnostics.Stopwatch.GetTimestamp();
-        do
-        {
-            if(!bridgeReader.MoveNext()){bridgeReader.Dispose();bridgeReader=null;return;}
-        }while(bridgeReader.Current && System.Diagnostics.Stopwatch.GetElapsedTime(start).TotalMilliseconds<2);
-    }
-    internal IEnumerable<bool> PromoteLive(BattleExchange exchange,BattleExchange.Position position,SeedRoute seed)
-    {
-        while(position.Anchor==null && !exchange.MatchingFailed)
-        {exchange.Prepare(position);yield return true;}
-        var prefix=exchange.Prefix(position);
+        while(position.Incoming!=null && position.IncomingSteps==null && !matchingFailed)
+        {Prepare(position);yield return true;}
+        var prefix=Prefix(position);
         if(prefix==null)yield break;
-        var state=exchange.Opening.ForkForReplay();
+        var state=Opening.ForkForReplay();
         var events=new RouteDeaths(state);var risks=new HashSet<string>();
         var actions=new List<KernelTeamSearch.Action>();var recipes=new List<TreeStep?>();
         var trail=new List<KernelPlanningState>();int[]? firstHp=null;
         for(int i=0;i<prefix.Length+seed.Steps.Length;i++)
         {
-            if(state.HasTerminal){exchange.Failure($"Turn {state.TurnNumber}, step {i+1}: combat ended before the recorded route.");yield break;}
+            if(state.HasTerminal){Failure($"Turn {state.TurnNumber}, step {i+1}: combat ended before the recorded route.");yield break;}
             if(i==prefix.Length && SlCache.Witness(state)!=position.Witness)
-            {exchange.Failure($"Turn {state.TurnNumber}, step {i+1}: actual board {SlCache.Witness(state)}, expected {position.Witness}.");yield break;}
+            {Failure($"Turn {state.TurnNumber}, step {i+1}: actual board {SlCache.Witness(state)}, expected {position.Witness}.");yield break;}
             var saved=i>=prefix.Length?seed.Steps[i-prefix.Length]:null;
             var recipe=i<prefix.Length?prefix[i]:saved!.Recipe;
             KernelTeamSearch.Action? actual=null;
@@ -633,84 +452,24 @@ internal sealed partial class AnytimeSearch
             bool ok=ActionFrontier.ReplayRecorded(state,ref child,input,ref recipe,out actual,out var reason);
             ReplayCoverage.Collect(child,risks);
             state=child;
-            if(!ok){exchange.Failure($"Turn {state.TurnNumber}, step {i+1} ({saved?.Id??recipe?.Move.Key}): {reason}");yield break;}
+            if(!ok){Failure($"Turn {state.TurnNumber}, step {i+1} ({saved?.Id??recipe?.Move.Key}): {reason}");yield break;}
             actions.Add(actual!);recipes.Add(recipe);events.Observe(state,i,actual);
-            trail.Add(state.PlanningState(controlled));
-            if(firstHp==null && (state.HasTerminal || state.TurnNumber!=exchange.Opening.TurnNumber))
-                firstHp=party.Select(p=>state.Hp(p.Creature)).ToArray();
+            trail.Add(state.PlanningState(Opening.Party.Select(player=>player.NetId)));
+            if(firstHp==null && (state.HasTerminal || state.TurnNumber!=Opening.TurnNumber))
+                firstHp=Opening.Party.Select(p=>state.Hp(p.Creature)).ToArray();
             yield return true;
         }
-        var bottles=party.Sum(state.HeldPotionCount);
-        var hp=party.Select(p=>state.Hp(p.Creature)).ToArray();
+        var bottles=Opening.Party.Sum(state.HeldPotionCount);
+        var hp=Opening.Party.Select(p=>state.Hp(p.Creature)).ToArray();
         if(!state.HasTerminal || !state.HasWon || state.TurnNumber!=seed.Turn || !hp.SequenceEqual(seed.Hp) ||
             bottles!=seed.Bottles || state.RemainingOpposition()!=(seed.EnemyCount,seed.EnemyHp))
         {
-            exchange.Failure($"End after {actions.Count} steps: turn {state.TurnNumber}/{seed.Turn}, win {state.HasWon}/{seed.Won}, HP {string.Join(",",hp)}/{string.Join(",",seed.Hp)}, bottles {bottles}/{seed.Bottles}, enemies {state.RemainingOpposition()}/({seed.EnemyCount},{seed.EnemyHp}).");
+            Failure($"End after {actions.Count} steps: turn {state.TurnNumber}/{seed.Turn}, win {state.HasWon}/{seed.Won}, HP {string.Join(",",hp)}/{string.Join(",",seed.Hp)}, bottles {bottles}/{seed.Bottles}, enemies {state.RemainingOpposition()}/({seed.EnemyCount},{seed.EnemyHp}).");
             yield break;
         }
-        Descend(exchange.Tree,actions.Select((a,i)=>new Edge(recipes[i],recipes[i]==null?a:null)));
-        var ending=DeathSaves.WithInventory(TerminalRecord.Capture(state,party,true,""),exchange.Opening,state);
-        exchange.PublishLine(new(actions.ToArray(),trail.ToArray(),ending,state.TurnNumber,
+        var ending=DeathSaves.WithInventory(TerminalRecord.Capture(state,Opening.Party,true,""),Opening,state);
+        PublishLine(new(actions.ToArray(),trail.ToArray(),ending,state.TurnNumber,
             ending.PostCombatHp.ToArray(),ending.RemainingEnemies,ending.RemainingEnemyHp,bottles,ReplayCoverage.RouteDetails(risks.ToArray(),actions),0,
-            exchange.ConnectedWork,Nodes,firstHp,recipes.ToArray(),Kills:events.Freeze(),Rounds:events.Rounds(),Formations:events.Formations()));
-    }
-    private IEnumerable<bool> AcceptOpening(BattleExchange exchange,BattleExchange.Position position)
-    {
-        SeedRoute? checkedRoute=null;
-        int seen=0;
-        while(true)
-        {
-            foreach(var continuation in exchange.NewContinuations(position,ref seen))
-            {
-                // A recipe match only makes the suffix a candidate. Replay resolves actual choices,
-                // hidden state, and the terminal result before exposing it as a recommendation.
-                var saved=continuation.Route;
-                var suffix=continuation.Used==0?saved:saved with {Steps=saved.Steps[continuation.Used..]};
-                foreach(var tick in ReplaySeed(suffix,root,top,()=>OpeningContinuations++,fromOpening:true))yield return true;
-            }
-            var route=exchange.OpeningRoute;
-            if(route!=null && !ReferenceEquals(route,checkedRoute))
-            {
-                checkedRoute=route;
-                int used=exchange.MatchedPrefix(position,route);
-                var suffix=used<0?exchange.AfterEarlierCard(position,route):
-                    !route.Terminal && used<route.Steps.Length?route with {Steps=route.Steps[used..]}:null;
-                if(suffix!=null)
-                    foreach(var tick in ReplaySeed(suffix,root,top,()=>OpeningContinuations++,fromOpening:true))yield return true;
-            }
-            yield return false;
-        }
-    }
-    private IEnumerable<bool> AcceptLive(BattleExchange exchange)
-    {
-        var state=root.ForkForReplay();var node=top;int index=0;
-        var position=exchange.At(0)!;
-        if(SlCache.Witness(state)!=position.Witness)yield break;
-        exchange.Confirm(position);
-        SeedRoute? seen=null;
-        while(true)
-        {
-            var best=position.Read(seen);
-            if(best!=null)
-            {
-                seen=best;
-                foreach(var tick in ReplaySeed(best,state,node,()=>{if(index>0)LivePlans++;}))yield return true;
-            }
-            var next=exchange.At(index+1);
-            exchange.Prepare(next);
-            if(next!=null)
-            {
-                if(next.IncomingSteps==null || next.Anchor==null){yield return false;continue;}
-                foreach(var step in next.IncomingSteps)
-                {
-                    if(!ActionFrontier.Replay(state,step,out _,out _))yield break;
-                    yield return true;
-                }
-                if(SlCache.Witness(state)!=next.Witness)yield break;
-                node=next.Anchor;LiveInputs+=next.IncomingSteps.Length;
-                position=next;index++;seen=null;
-            }
-            yield return false;
-        }
+            ConnectedWork,0,firstHp,recipes.ToArray(),Kills:events.Freeze(),Rounds:events.Rounds(),Formations:events.Formations()));
     }
 }

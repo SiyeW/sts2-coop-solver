@@ -38,6 +38,7 @@ if ($CompatibilityPatch) {
 
 $patches = @(Join-Path $patchDirectory 'coopbots-common.patch')
 if ($Profile -eq 'beta') { $patches += $betaPatch }
+$patches += Join-Path $patchDirectory 'coopbots-compact-only.patch'
 if ($extraPatch) { $patches += $extraPatch }
 
 $kernelProject = 'src/CoopBots.Kernel/CoopBots.Kernel.csproj'

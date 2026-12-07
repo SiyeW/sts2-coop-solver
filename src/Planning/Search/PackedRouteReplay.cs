@@ -110,7 +110,12 @@ internal static class PackedRouteReplay
             route.EnemyHp != (partySurvived ? 0 : result.Snapshot.EnemyHp) ||
             !ending.PostCombatHp.SequenceEqual(result.PartyCombatEndHp))
         {
-            failure = replayFailure ?? "CoopSolver route ending differs from the packed search.";
+            int expectedEnemies=partySurvived?0:result.Snapshot.EnemyHp;
+            string predicted=$"{result.CombatOutcome}, steps={stepIndices.Length}, party HP=[{string.Join(",",result.PartyCombatEndHp)}], enemy HP={expectedEnemies}";
+            var replayed=route?.Ending;
+            string observed=replayed==null?"route ended before native combat settled":
+                $"{(replayed.Victory?"victory":replayed.TrainingTimedOut?"timeout":"defeat")}, steps={route!.Steps.Length}, party HP=[{string.Join(",",replayed.PostCombatHp)}], enemy HP={route.EnemyHp}";
+            failure=replayFailure??$"Packed: {predicted}. Replay: {observed}.";
             return null;
         }
 
@@ -231,6 +236,21 @@ internal static class PackedRouteReplay
                 ReplayCoverage.End(played);
             }
         }
+    }
+
+    internal static bool CheckActionChoices(KernelSession root,Move move,IEnumerable<Hot.PlanCardChoice> choices,
+        Func<IReadOnlyList<KernelChoice>,bool> accept)
+    {
+        try
+        {
+            var fork=root.ForkForReplay();
+            var pending=new Queue<Hot.PlanCardChoice>(choices);
+            var guide=Guide(root,pending);
+            return ActionFrontier.Apply(fork,move,[],out var action,out _,null,out _,guide:guide) &&
+                pending.Count==0 && action!=null && accept(HandChoiceProbe.Choices(action));
+        }
+        catch(Exception error) when(error is InvalidOperationException or ArgumentException or NotSupportedException)
+        {return false;}
     }
 
     private static NativeMenuPlan Guide(KernelSession ownerRoot,Queue<Hot.PlanCardChoice> pending)

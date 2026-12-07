@@ -15,32 +15,14 @@ internal sealed partial class Advisor
 {
     private CombatState? observedBoard;
     private bool openingChecked,waitingForStable;
-    private int rootRound,rotations;
-    private long nextStampCheck,nextRotation,finishedNodes,finishedSettled,finishedReplays;
+    private int rootRound;
+    private long nextStampCheck;
     internal string? ReplayDirectory {get;set;}
     private bool reuseSavedSearch=true,clearSavedRoutesOnWrite;
     private string? SeedDirectory=>reuseSavedSearch?ReplayDirectory:null;
     private string? openingKey,battleKey;
     private LocalRouteRole routeRole;
-    private FightEvaluation evaluation=new();
     private string? runKey;
-    private double[]? lastWrittenWeights;
-    private long nextWeightSave;
-    private void SaveLearnedWeights(bool force=false)
-    {
-        var weights=evaluation.Weights;
-        if(runKey==null || battleKey==null || ReferenceEquals(lastWrittenWeights,weights))return;
-        long now=Environment.TickCount64;
-        if(!force && now<nextWeightSave)return;
-        nextWeightSave=now+5000;
-        try
-        {
-            LocalRouteSlots.SaveWeights(LocalRouteSlots.FilePath,routeRole,battleKey,runKey,weights);
-            lastWrittenWeights=weights;
-        }
-        catch(Exception e) when(e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
-        {RecordArchiveError("本机权重未写入：",e);}
-    }
     private LocalBattleRoutes? localRoutes;
     private static readonly System.Reflection.FieldInfo? runStart=HarmonyLib.AccessTools.Field(typeof(RunManager),"_startTime");
     private void OpenLocalSlot(CombatState live)
@@ -56,11 +38,9 @@ internal sealed partial class Advisor
         {
             var slot=LocalRouteSlots.Last(LocalRouteSlots.FilePath,routeRole);
             localRoutes=slot?.Battle==battleKey?slot:null;
-            evaluation=FightEvaluation.Restore(slot,runKey);
         }
         catch(Exception e) when(e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
-        {evaluation=new();RecordArchiveError("本机路线读取失败：",e);}
-        lastWrittenWeights=evaluation.Weights;nextWeightSave=0;
+        {RecordArchiveError("本机路线读取失败：",e);}
     }
     private BattleExchange? exchange;
     private sealed record RetainedOpening(string Key,string Witness,BattleExchange Battle,long Visits);
@@ -80,7 +60,6 @@ internal sealed partial class Advisor
     }
     private OpeningResult? savedResult;
     private SeedRoute? archivedSeed;
-    private AnytimeSearch? reuseSource;
     private SimulationMeter meter=new();
 
     private static string BoardStamp(CombatState state)=>KernelSession.CaptureLiveStamp(state)+"|ready:"+
@@ -90,16 +69,13 @@ internal sealed partial class Advisor
     {
         if(!ReferenceEquals(live,observedBoard))
         {
-            SaveLearnedWeights(force:true);runKey=null;
+            runKey=null;
             CancelArchivedRoute();reuseSavedSearch=true;clearSavedRoutesOnWrite=false;
-            if(UseWorker && exchange!=null && openingKey!=null && openingWitness!=null)
+            if(exchange!=null && openingKey!=null && openingWitness!=null)
                 retainedOpening=new(openingKey,openingWitness,exchange,meter.Actions+exchange.ConnectedWork);
             WatchHealth(live);ClearTree();sharedOpening=false;localMemory=new();
-            if(UseWorker)
-            {
-                liveAdvisor?.DropInactiveBattle(live);
-                liveAdvisor?.completedInputs.Clear();
-            }
+            liveAdvisor?.DropInactiveBattle(live);
+            liveAdvisor?.completedInputs.Clear();
             if (!ReferenceEquals(packedBattle?.Room,live))packedBattle=null;
             observedBoard=live;savedResult=null;archivedSeed=null;openingKey=null;openingChecked=false;battleKey=null;localRoutes=null;exchange=null;openingWitness=null;tapeInputs.Clear();attempt=Guid.NewGuid().ToString("N");
             if(live==null)return;
@@ -123,14 +99,12 @@ internal sealed partial class Advisor
             nextHud=0;return;
         }
         if(!Capture(live)){root=null;board=null;openingChecked=false;return;}
-        // Capture itself must not consume the automatic test's start request.
-        if(caseOutput!=null && !openingWanted)caseStarted=false;
         string key=OpeningArchive.Key(live,stamp);
         openingWitness=SlCache.Witness(live);
         var retained=retainedOpening;
         if(retained?.Key!=key || retained.Witness!=openingWitness)retained=null;
         retainedOpening=null;
-        exchange=new(openingWitness,root!,ReplayDirectory,retained?.Battle);sharedOpening=UseWorker;
+        exchange=new(openingWitness,root!,ReplayDirectory,retained?.Battle);sharedOpening=true;
         if(key!=openingKey){savedResult=null;openingKey=key;}
         try
         {
@@ -148,7 +122,7 @@ internal sealed partial class Advisor
                 if(disk.Seed!=null)
                 {
                     if(root!.Party.Count>1 && disk.Hud!=null)
-                        archivedRoute=new(disk,root,new PausedRoute(root,null,null,null,null,openingWitness,false,localSeed:disk.Seed));
+                        archivedRoute=new(disk,root,new PausedRoute(root,null,null,null,null,openingWitness,localSeed:disk.Seed));
                     else archiveChoices=RecoverArchivedChoices(disk,root!).GetEnumerator();
                 }
             }
@@ -158,7 +132,6 @@ internal sealed partial class Advisor
         exchange?.PublishOpening(savedResult?.Seed);
         pendingSuffix=TakeOpeningRoute(live,root!);
         meter=new();if(retained!=null)meter.Retain(retained.Visits);
-        rotations=0;finishedNodes=finishedSettled=finishedReplays=0;
         nextHud=0;
     }
 
@@ -251,7 +224,7 @@ internal sealed partial class Advisor
     {
         if(!ReferenceEquals(board,live) && live!=null || live==null && board!=null)
         {
-            ClearTree();reuseSource?.Dispose();reuseSource=null;savedResult=null;meter=new();rotations=0;finishedNodes=finishedSettled=finishedReplays=0;
+            ClearTree();savedResult=null;meter=new();
             board=live;
         }
         if(!stable || live==null)
@@ -293,31 +266,17 @@ internal sealed partial class Advisor
             string next=BoardStamp(live);
             if(root==null || next!=stamp)
             {
-                if(UseWorker)
-                {
-                    engine?.Pump(false);
-                    if(!CaptureLivePosition(live))
-                    {waitingForStable=true;if(!captureDeferred)root=null;return;}
-                    if(followWanted && !start){running=true;activeTime.Start();}
-                }
-                else
-                {
-                var old=planner;planner=null;
-                // A second native action can arrive while the previous transfer
-                // is only half indexed. Do not chain superseded snapshots.
-                if(old?.Recovering==true){old.Dispose();old=null;}
-                reuseSource?.Dispose();reuseSource=null;
-                ClearTree();savedResult=null;
-                if(!Capture(live)){old?.Dispose();root=null;return;}
-                reuseSource=old;
-                }
+                engine?.Pump(false);
+                if(!CaptureLivePosition(live))
+                {waitingForStable=true;if(!captureDeferred)root=null;return;}
+                if(followWanted && !start){running=true;activeTime.Start();}
             }
             completedInputs.Clear();initialActionId=actionId;revision=KernelSession.LiveRevision;
         }
         bool wasWaiting=waitingForStable;waitingForStable=false;
         if(running && (wasWaiting || switched))activeTime.Start();
-        bool begin=followWanted && !running && (planner==null || switched);
-        UpdateTree(live,true,start || begin);
+        bool begin=followWanted && !running;
+        UpdateTree(true,start || begin);
     }
 
     private bool CaptureLivePosition(CombatState live)
@@ -349,6 +308,7 @@ internal sealed partial class Advisor
         }
         meter=new SimulationMeter();
         capturedWitness=SlCache.Witness(live);livePosition=owner?.exchange?.Current(capturedWitness);
+        owner?.exchange?.Observe(livePosition,root!);
         CancelRetainedLiveRoute();
         ReconcileLive(root!,previousRoot,priorWork);boundRoot=null;
         AdoptNextTurnSearch(root!);
@@ -382,7 +342,7 @@ internal sealed partial class Advisor
     private void DropInactiveBattle(CombatState? current)
     {
         if(board==null || ReferenceEquals(board,current))return;
-        ClearTree();reuseSource?.Dispose();reuseSource=null;savedResult=null;
+        ClearTree();savedResult=null;
     }
 
     private void Publish(OpeningResult result)
@@ -447,21 +407,4 @@ internal sealed partial class Advisor
         {local.RecordArchiveError("本机路线未写入：",e);}
     }
 
-    private bool RotateIfNeeded()
-    {
-        var p=planner!;
-        if(p.Recovering || Environment.TickCount64<nextRotation)return false;
-        var gc=GC.GetGCMemoryInfo();
-        bool pressure=gc.HighMemoryLoadThresholdBytes>0 && gc.MemoryLoadBytes>=gc.HighMemoryLoadThresholdBytes &&
-            gc.HeapSizeBytes-initialHeap>192L*1024*1024;
-        if(p.Nodes<24000 && p.RoundFileBytes<48L*1024*1024 && !(pressure && p.Nodes>=4000))return false;
-        finishedNodes+=p.Nodes;finishedSettled+=p.SettledPlans;finishedReplays+=p.Replays;
-        p.Dispose();rotations++;nextRotation=Environment.TickCount64+5000;
-        planner=new AnytimeSearch(root!,roundSeed:171+rotations){Evaluation=(owner??this).evaluation,FollowEnabled=Follow};
-        planner.IncumbentChanged+=PublishBest;
-        if(caseOutput!=null)planner.IncumbentChanged+=RecordIncumbent;
-        planner.KeepBestFromSameRoot(p);
-        if(pressure)GC.Collect(2,GCCollectionMode.Optimized,blocking:false,compacting:false);
-        return true;
-    }
 }

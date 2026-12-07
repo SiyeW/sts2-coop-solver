@@ -64,8 +64,8 @@ internal sealed record MenuReceipt(IReadOnlyList<KernelChoice> Answers,IReadOnly
     internal bool Matches(MenuReceipt other)
     {
         if (ReferenceEquals(this, other)) return true;
-        bool same = AnytimeSearch.Edge.SameChoices(Answers, other.Answers)
-            && AnytimeSearch.Edge.SameChoices(Choices, other.Choices)
+        bool same = RouteComparison.SameChoices(Answers, other.Answers)
+            && RouteComparison.SameChoices(Choices, other.Choices)
             && SameOrderedTurn(TurnStartChoices, other.TurnStartChoices);
         return same;
     }
@@ -76,94 +76,24 @@ internal sealed record MenuReceipt(IReadOnlyList<KernelChoice> Answers,IReadOnly
             // The old writer emitted this map in iteration order. Preserve that
             // part of the strict route evidence at the in-memory boundary too.
             && left.OwnersTurnNumbers.SequenceEqual(right.OwnersTurnNumbers)
-            && AnytimeSearch.Edge.SameChoices(left.Choices, right.Choices);
+            && RouteComparison.SameChoices(left.Choices, right.Choices);
 }
 
 internal sealed class MoveFamily(Move move)
 {
     private readonly Queue<int[]> pending=new(new[]{Array.Empty<int>()});
-    private long digitBytes;
-    private KernelSession? turnStartPrefix;
-    private bool triedTurnStartPrefix;
-    internal double ChoiceShare { get; set; }=1;
-    internal void Enqueue(int[] digits)
-    {
-        pending.Enqueue(digits);digitBytes+=SearchTreeMemory.Survey.Buffer(digits.Length,4);
-    }
-    internal long RetainedBytes=>80+SearchTreeMemory.Survey.Buffer(pending.EnsureCapacity(0),8)+digitBytes;
-    internal void Measure(SearchTreeMemory.Survey size)
-    {
-        size.Owned(RetainedBytes);
-        size.Move(move);
-        if (turnStartPrefix != null) size.Board(turnStartPrefix);
-    }
+    internal void Enqueue(int[] digits)=>pending.Enqueue(digits);
     internal Move Move=>move;
     internal bool Finished=>pending.Count==0;
-    internal void Save(BinaryWriter writer)
+    internal bool Expand(KernelSession state,out TreeStep? step,out KernelTeamSearch.Action? shown,out string reason)
     {
-        RoundAgenda.WriteMove(writer,Move);
-        writer.Write(pending.Count);
-        foreach(var digits in pending)RoundAgenda.WriteDigits(writer,digits);
-    }
-    internal static MoveFamily Load(BinaryReader reader)
-    {
-        var family=new MoveFamily(RoundAgenda.ReadMove(reader));
-        family.pending.Clear();
-        int count=reader.ReadInt32();
-        for(int i=0;i<count;i++)family.Enqueue(RoundAgenda.ReadDigits(reader));
-        return family;
-    }
-    internal bool Expand(KernelSession state,out TreeStep? step,out KernelTeamSearch.Action? shown,out string reason,ActionFrontier? proof=null)
-    {
-        var digits = TakeDigits();
-        bool ok=ActionFrontier.Apply(state,move,digits,out shown,out var receipt,this,out reason,proof);
+        var digits=pending.Dequeue();
+        bool ok=ActionFrontier.Apply(state,move,digits,out shown,out var receipt,this,out reason);
         step=ok?new TreeStep(move,digits,receipt):null;
         return ok;
     }
 
-    internal bool ExpandSearchBranch(KernelSession parent, out KernelSession state,
-        out TreeStep? step, out KernelTeamSearch.Action? shown, out string reason)
-    {
-        var digits = TakeDigits();
-        bool continuing = turnStartPrefix != null;
-        state=(turnStartPrefix??parent).ForkForReplay();
-        bool applied=ActionFrontier.Apply(state,move,digits,out shown,out var receipt,
-            this,out reason,continueTurnStart:continuing);
-        if (!applied && continuing)
-        {
-            turnStartPrefix = null;
-            state = parent.ForkForReplay();
-            applied=ActionFrontier.Apply(state,move,digits,out shown,out receipt,this,out reason);
-        }
-        step=applied?new(move,digits,receipt):null;
-        if (applied && !Finished && !triedTurnStartPrefix && move.Kind == MoveKind.End
-            && shown?.TurnStartChoices is { Complete: true, Choices.Count: > 0 } full
-            && full.Choices.All(choice => choice.Timing == nameof(PlanChoiceTiming.PlayerTurnStart)))
-        {
-            // Only branch over the next player setup. A menu that occurs any
-            // earlier still needs the complete action to be replayed.
-            triedTurnStartPrefix = true;
-            var prefix = parent.ForkForReplay();
-            using var menus = new ExactMenus(prefix, []);
-            var end = new KernelTeamSearch.Action(parent.Party[move.Seat], null, null, EndTurn: true);
-            if (prefix.ForecastCausal(end, parent.RoundsAdvanced + 1, out _, out var settled)
-                && prefix.HorizonClosed && prefix.CanFork && !prefix.LastActionHadEnvironmentalRisk
-                && prefix.ProjectionDifferences.Count == 0 && menus.Observed.Count == 0
-                && settled.TurnStartChoices is { Complete: true, Choices.Count: 0, OwnersTurnNumbers.Count: 0 } before
-                && before.ToRound == full.FromRound)
-            {
-                turnStartPrefix = prefix;
-            }
-        }
-        return applied;
-    }
 
-    private int[] TakeDigits()
-    {
-        var digits = pending.Dequeue();
-        digitBytes -= SearchTreeMemory.Survey.Buffer(digits.Length, 4);
-        return digits;
-    }
 }
 
 // One queue entry per physical action/target. Taking one branch rotates that
@@ -171,62 +101,11 @@ internal sealed class MoveFamily(Move move)
 internal sealed class ActionFrontier
 {
     private readonly Queue<MoveFamily> queue = new();
-    private readonly bool measureCoverage;
-    private readonly Func<IReadOnlyList<KernelChoice>,bool>? accept;
-    private AnytimeSearch? owner;
-    private AnytimeSearch.Node? node;
-    private int readIndex;
-    private bool bookmark;
-    internal int ReadIndex=>readIndex;
-    internal ActionFrontier(AnytimeSearch owner,AnytimeSearch.Node node,int index)
-    {this.owner=owner;this.node=node;readIndex=index;}
-    internal int FamilyCount=>node?.Families??queue.Count;
-    internal double ChoiceShare {get;private set;}
-    internal bool Finished => node!=null?readIndex>=node.Legal!.Count && node.Frontier!.Finished:queue.Count==0;
     internal IEnumerable<MoveFamily> Families => queue;
 
-    internal long RetainedBytes=>80+SearchTreeMemory.Survey.Buffer(queue.EnsureCapacity(0),8)+
-        System.Linq.Enumerable.Sum(queue,family=>family.RetainedBytes);
-    internal void Measure(SearchTreeMemory.Survey size)
-    {
-        size.Owned(80+SearchTreeMemory.Survey.Buffer(queue.EnsureCapacity(0),8));
-        foreach(var family in queue)family.Measure(size);
-    }
-    private ActionFrontier() {}
-    internal static ActionFrontier Completed()=>new();
-    internal ActionFrontier(KernelSession state,Move forced,Func<IReadOnlyList<KernelChoice>,bool>? accept=null)
-    {
-        this.accept=accept;
-        if(forced.Kind==MoveKind.Potion && forced.PotionChoice<0 &&
-            CapturedBelt.At(state,state.Party[forced.Seat],forced.Slot) is {} bottle && KernelSession.RequiresPotionChoiceContract(bottle))
-        {
-            var targets=state.PotionTargets(bottle);
-            if(!TryTarget(targets,forced.Target,out var target))return;
-            int count=state.PotionActions(bottle,target,int.MaxValue,state.Party).Count;
-            for(int i=0;i<count;i++)queue.Enqueue(new MoveFamily(forced with {PotionChoice=i}));
-        }
-        else queue.Enqueue(new MoveFamily(forced));
-    }
-    internal void Save(BinaryWriter writer)
-    {
-        if(node!=null || bookmark){writer.Write(-1);writer.Write(readIndex);return;}
-        writer.Write(queue.Count);
-        foreach(var family in queue)family.Save(writer);
-    }
-    internal static ActionFrontier Load(BinaryReader reader)
-    {
-        var frontier=new ActionFrontier();
-        int count=reader.ReadInt32();
-        if(count==-1){frontier.bookmark=true;frontier.readIndex=reader.ReadInt32();return frontier;}
-        for(int i=0;i<count;i++)frontier.queue.Enqueue(MoveFamily.Load(reader));
-        return frontier;
-    }
-
-
-    internal ActionFrontier(KernelSession state, Action<string> unsupported,bool measureCoverage=false,
+    internal ActionFrontier(KernelSession state, Action<string> unsupported,
         Func<Move,bool>? allowMove=null,bool preferEnd=false)
     {
-        this.measureCoverage=measureCoverage;
         var moves=LegalMoves(state,unsupported,allowMove);
         if(preferEnd)moves=moves.OrderBy(move=>move.Kind==MoveKind.End?0:1);
         foreach(var move in moves)
@@ -299,33 +178,6 @@ internal sealed class ActionFrontier
         return potions;
     }
 
-    internal bool Expand(KernelSession state,out TreeStep? step,out KernelTeamSearch.Action? shown,out string reason)
-    {
-        if(node!=null)
-        {
-            AnytimeSearch.Node? child;
-            if(readIndex<node.Legal!.Count)
-            {
-                child=node.Legal[readIndex++];
-                step=child.Step!.Exact!;
-                if(!Replay(state,step,out shown,out reason)){owner!.RejectState(child);return false;}
-                owner!.ReadState(child,state);
-            }
-            else
-            {
-                if(!owner!.ExpandMenu(node,state,out child,out step,out shown,out reason))return false;
-                readIndex++;
-            }
-            ChoiceShare=child!.Share*node.Families;
-            return true;
-        }
-        var family=queue.Dequeue();
-        bool ok=family.Expand(state,out step,out shown,out reason,measureCoverage?this:null);
-        if(!family.Finished) queue.Enqueue(family);
-        if(ok && accept!=null && !accept(HandChoiceProbe.Choices(shown)))
-        {step=null;shown=null;return false;}
-        return ok;
-    }
     internal static bool Replay(KernelSession state,TreeStep step,out KernelTeamSearch.Action? shown,out string reason)
     {
         if(step.Move is not {} move || (uint)move.Seat>=(uint)state.Party.Count || step.Digits==null ||
@@ -361,7 +213,7 @@ internal sealed class ActionFrontier
         try
         {
             if(!Apply(native,move,digits,out played,out var receipt,null,out _) ||
-                !AnytimeSearch.Edge.SameAction(input,played) || !SameLayouts(input!,played!))return ok;
+                !RouteComparison.SameAction(input,played) || !SameLayouts(input!,played!))return ok;
             if(ok)
             {
                 var seats=parent.Party.Select(p=>p.NetId).ToArray();
@@ -495,7 +347,7 @@ internal sealed class ActionFrontier
     }
 
     internal static bool Apply(KernelSession state,Move move,int[] digits,out KernelTeamSearch.Action? shown,
-        out MenuReceipt? receipt,MoveFamily? pending,out string reason,ActionFrontier? proof=null,NativeMenuPlan? guide=null,
+        out MenuReceipt? receipt,MoveFamily? pending,out string reason,NativeMenuPlan? guide=null,
         bool recordEvidence=true,bool continueTurnStart=false)
     {
         shown=null; receipt=null; reason="";
@@ -520,8 +372,6 @@ internal sealed class ActionFrontier
                 if(!applied)return false;
             }
             if(!menus.Consumed){reason="选牌步骤消失";return false;}
-            if(proof!=null)proof.ChoiceShare=menus.ChoiceShare;
-            if(pending!=null)pending.ChoiceShare=menus.ChoiceShare;
             if(move.PotionChoice<0 && resolved.Potion is {} potion && KernelSession.SupportsPotionSelection(potion))
                 resolved=resolved with {Choices=menus.Observed.ToArray(),ChoiceOrdinals=guide?.Digits()??digits};
             shown=resolved;
