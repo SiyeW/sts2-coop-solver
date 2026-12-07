@@ -135,6 +135,37 @@ index ac42fd5..d4aa93f 100644
 +        Combat.CompletePlayerSideTurnStart();
 +        return true;
      }
+diff --git a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardOnPlayMirrors.cs b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardOnPlayMirrors.cs
+index 76ea65b..58dec0c 100644
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardOnPlayMirrors.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardOnPlayMirrors.cs
+@@ -120,2 +120,7 @@ internal static partial class CardOnPlayMirrors
+         registry.Register<Adrenaline>(CardDrawCardMirrors.AdrenalineOnPlay);
++        registry.Register<BrightestFlame>((card, context) =>
++        {
++            context.Simulator.GainEnergy(card.Owner, card.DynamicVars.Energy.IntValue);
++            context.Simulator.Draw(card.Owner, card.DynamicVars.Cards.BaseValue);
++        });
+         registry.Register<Offering>(CardDrawCardMirrors.OfferingOnPlay);
+diff --git a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.Block.cs b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.Block.cs
+index b1cf66c..dcfa1eb 100644
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.Block.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.Block.cs
+@@ -79,2 +79,5 @@ internal sealed partial class CombatPredictionSimulator
+                 bool powered = props.IsCardOrMonsterMove();
++#if !COOPSOLVER_GAME_STABLE
++                powered &= previous.PoweredEvents == 0;
++#endif
+                 _blockGainedByCardPlay[cardPlay] = (previous.Amount + modifiedBlock,
+diff --git a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.Damage.cs b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.Damage.cs
+index 6bc96b7..c2a5aa0 100644
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.Damage.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.Damage.cs
+@@ -381,4 +381,2 @@ internal sealed partial class CombatPredictionSimulator
+         }
+-
+-        // Vanilla ends a player's turn when the player is killed, which is not simulated here.
+         return !HasPendingChoice;
 diff --git a/src/CoopBots.Kernel/Vendor/Prediction/BranchMonsterAi.cs b/src/CoopBots.Kernel/Vendor/Prediction/BranchMonsterAi.cs
 index 494ff15..6e691ef 100644
 --- a/src/CoopBots.Kernel/Vendor/Prediction/BranchMonsterAi.cs
@@ -168,8 +199,59 @@ index 494ff15..6e691ef 100644
 +            }
 +        }
          return new ForecastMove(state.Monster.Creature, state.Current, hits);
+diff --git a/src/CoopBots.Kernel/Vendor/Prediction/CardEffectSpecRegistry.cs b/src/CoopBots.Kernel/Vendor/Prediction/CardEffectSpecRegistry.cs
+index e430708..b5f6727 100644
+--- a/src/CoopBots.Kernel/Vendor/Prediction/CardEffectSpecRegistry.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/CardEffectSpecRegistry.cs
+@@ -360,5 +360,4 @@ internal static class CardEffectSpecRegistry
+                 combat.RecordBrightestFlameMaxHpLoss(card.DynamicVars.MaxHp.IntValue);
+-                simulator.GainEnergy(card.Owner, card.DynamicVars.Energy.IntValue);
+                 SimCreatureState ownerState = simulator.State.GetCreature(card.Owner.Creature);
+-                int newMaxHp = Math.Max(1, ownerState.MaxHp - card.DynamicVars.MaxHp.IntValue);
++                int newMaxHp = ownerState.MaxHp - card.DynamicVars.MaxHp.IntValue;
+                 if (ownerState.CurrentHp > newMaxHp)
+@@ -366,6 +365,12 @@ internal static class CardEffectSpecRegistry
+                     simulator.Damage(
+-                        card.Owner.Creature,
++                        [card.Owner.Creature],
+                         ownerState.CurrentHp - newMaxHp,
+                         ValueProp.Unblockable | ValueProp.Unpowered | ValueProp.Move,
+-                        null);
++                        dealer: null,
++#if COOPSOLVER_GAME_STABLE
++                        cardSource: null,
++#else
++                        cardSource: playedCard,
++#endif
++                        cardPlay: null);
+                     if (simulator.HasPendingChoice)
+@@ -373,3 +378,3 @@ internal static class CardEffectSpecRegistry
+                 }
+-                ownerState.SetMaxHp(newMaxHp);
++                ownerState.SetMaxHp(Math.Max(1, newMaxHp));
+                 applied = true;
+diff --git a/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.StaticValues.cs b/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.StaticValues.cs
+index 387a9fb..7c7db81 100644
+--- a/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.StaticValues.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.StaticValues.cs
+@@ -31,3 +31,7 @@ internal static partial class MonsterMoveEffects
+             ["SkulkingColony"] = ["InertiaStrengthGain"],
++#if COOPSOLVER_GAME_STABLE
+             ["TheInsatiable"] = ["SalivateStrength"],
++#else
++            ["TheInsatiable"] = ["SalivateStrength", "SandpitAmount"],
++#endif
+             ["TheObscura"] = ["HardeningStrikeBlock"],
+@@ -43,3 +47,7 @@ internal static partial class MonsterMoveEffects
+             ["DevotedSculptor"] = ["_ritualGain"],
++#if COOPSOLVER_GAME_STABLE
+             ["WaterfallGiant"] = ["PressurizeAmount", "SiphonHeal", "PressureGunIncrease"],
++#else
++            ["WaterfallGiant"] = ["PressurizeAmount", "SiphonHeal", "PressureGunIncrease", "SteamBoostAmount"],
++#endif
+         };
 diff --git a/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs b/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs
-index 4e5a004..436fc68 100644
+index 4e5a004..a00ae84 100644
 --- a/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs
 +++ b/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs
 @@ -22,4 +22,8 @@ internal static partial class MonsterMoveEffects
@@ -189,65 +271,305 @@ index 4e5a004..436fc68 100644
          combat.ResolveReviveMove(simulator, move.Owner, id);
 +        if (IsKnownNoOp(monster, id)) return true;
          if (id == "STUNNED")
+@@ -971,3 +977,3 @@ internal static partial class MonsterMoveEffects
+                     Debuff<WeakPower>(combat, partyTarget, 1, move.Owner);
+-                combat.Apply<SteamEruptionPower>(move.Owner, 3, move.Owner);
++                ApplySteamBoost(combat, move.Owner);
+                 return true;
+@@ -975,3 +981,3 @@ internal static partial class MonsterMoveEffects
+             case ("WaterfallGiant", "PRESSURE_UP_MOVE"):
+-                combat.Apply<SteamEruptionPower>(move.Owner, 3, move.Owner);
++                ApplySteamBoost(combat, move.Owner);
+                 return true;
+@@ -979,3 +985,3 @@ internal static partial class MonsterMoveEffects
+                 simulator.Heal(move.Owner, combat.GetMonsterStaticInt(move.Owner, "SiphonHeal") * combat.Players.Count);
+-                combat.Apply<SteamEruptionPower>(move.Owner, 3, move.Owner);
++                ApplySteamBoost(combat, move.Owner);
+                 return true;
+@@ -983,3 +989,3 @@ internal static partial class MonsterMoveEffects
+                 combat.IncreasePressureGun(move.Owner, combat.GetMonsterStaticInt(move.Owner, "PressureGunIncrease"));
+-                combat.Apply<SteamEruptionPower>(move.Owner, 3, move.Owner);
++                ApplySteamBoost(combat, move.Owner);
+                 return true;
+@@ -1034,4 +1040,9 @@ internal static partial class MonsterMoveEffects
+             case ("TheInsatiable", "LIQUIFY_GROUND_MOVE"):
++#if COOPSOLVER_GAME_STABLE
++                const int sandpitAmount = 4;
++#else
++                int sandpitAmount = combat.GetMonsterStaticInt(move.Owner, "SandpitAmount");
++#endif
+                 foreach (var partyTarget in targets)
+-                    combat.ApplyTargeted<SandpitPower>(move.Owner, partyTarget, 4, move.Owner);
++                    combat.ApplyTargeted<SandpitPower>(move.Owner, partyTarget, sandpitAmount, move.Owner);
+                 // Native Liquify creates/inserts each card immediately, and completes
+@@ -1056,2 +1067,12 @@ internal static partial class MonsterMoveEffects
+ 
++    private static void ApplySteamBoost(SimulatedCombatState combat, Creature owner)
++    {
++#if COOPSOLVER_GAME_STABLE
++        const int amount = 3;
++#else
++        int amount = combat.GetMonsterStaticInt(owner, "SteamBoostAmount");
++#endif
++        combat.Apply<SteamEruptionPower>(owner, amount, owner);
++    }
++
+     private static void SpawnFabricatorBot(
 diff --git a/src/CoopBots.Kernel/Vendor/Prediction/ReviewedMonsterAttacks.cs b/src/CoopBots.Kernel/Vendor/Prediction/ReviewedMonsterAttacks.cs
-index 8ba8f3f..6cc5e3a 100644
+index 8ba8f3f..e666307 100644
 --- a/src/CoopBots.Kernel/Vendor/Prediction/ReviewedMonsterAttacks.cs
 +++ b/src/CoopBots.Kernel/Vendor/Prediction/ReviewedMonsterAttacks.cs
-@@ -21,2 +21,3 @@ internal static class ReviewedMonsterAttacks
+@@ -21,4 +21,8 @@ internal static class ReviewedMonsterAttacks
              ("Byrdonis", "PECK_MOVE" or "SWOOP_MOVE") or
++            ("BygoneEffigy", "SLASHES_MOVE") or
 +            ("CalcifiedCultist" or "DampCultist", "DARK_STRIKE_MOVE") or
              ("Chomper", "CLAMP_MOVE") or
-@@ -78,17 +79,25 @@ internal static class ReviewedMonsterAttacks
+             ("CorpseSlug", "GLOMP_MOVE" or "WHIP_SLAP_MOVE") or
++            ("CrossbowRubyRaider", "FIRE_MOVE") or
++            ("CubexConstruct", "EXPEL_MOVE") or
+             ("DecimillipedeSegmentBack", "WRITHE_MOVE") or
+@@ -26,3 +30,4 @@ internal static class ReviewedMonsterAttacks
+             ("DecimillipedeSegmentMiddle", "WRITHE_MOVE") or
+-            ("Entomancer", "BEES_MOVE") or
++            ("DevotedSculptor", "SAVAGE_MOVE") or
++            ("Entomancer", "BEES_MOVE" or "SPEAR_MOVE") or
+             ("Exoskeleton", "MANDIBLES_MOVE" or "SKITTER_MOVE") or
+@@ -39,4 +44,6 @@ internal static class ReviewedMonsterAttacks
+             ("Inklet", "JAB_MOVE" or "PIERCING_GAZE_MOVE" or "WHIRLWIND_MOVE") or
+-            ("KinFollower", "QUICK_SLASH_MOVE") or
+-            ("KnowledgeDemon", "SLAP_MOVE") or
++            ("KinFollower", "QUICK_SLASH_MOVE" or "BOOMERANG_MOVE") or
++            ("KinPriest", "BEAM_MOVE") or
++            ("KnowledgeDemon", "SLAP_MOVE" or "KNOWLEDGE_OVERWHELMING_MOVE") or
++            ("LagavulinMatriarch", "DISEMBOWEL_MOVE") or
+             ("LeafSlimeM", "CLUMP_SHOT") or
+@@ -44,3 +51,5 @@ internal static class ReviewedMonsterAttacks
+             ("LivingShield", "SHIELD_SLAM_MOVE") or
+-            ("MagiKnight", "RAM_MOVE") or
++            ("LivingFog", "SUPER_GAS_BLAST_MOVE") or
++            ("LouseProgenitor", "POUNCE_MOVE") or
++            ("MagiKnight", "RAM_MOVE" or "MAGIC_BOMB") or
+             ("Mawler", "CLAW_MOVE" or "RIP_AND_TEAR_MOVE") or
+@@ -52,2 +61,3 @@ internal static class ReviewedMonsterAttacks
+             ("Parafright", "SLAM_MOVE") or
++            ("PhrogParasite", "LASH_MOVE") or
+             ("PunchConstruct", "STRONG_PUNCH_MOVE") or
+@@ -58,3 +68,3 @@ internal static class ReviewedMonsterAttacks
+             ("SkulkingColony", "PIERCING_STABS_MOVE" or "ZOOM_MOVE" or "ZOOM_MOVE_2") or
+-            ("SlimedBerserker", "SMOTHER_MOVE") or
++            ("SlimedBerserker", "SMOTHER_MOVE" or "FURIOUS_PUMMELING_MOVE") or
+             ("SlitheringStrangler", "LASH") or
+@@ -74,3 +84,7 @@ internal static class ReviewedMonsterAttacks
+             ("Toadpole", "WHIRL_MOVE") or
+-            ("TorchHeadAmalgam", "STRONG_TACKLE_MOVE" or "TACKLE_2_MOVE" or "TACKLE_3_MOVE" or "TACKLE_4_MOVE") or
++            ("TheForgotten", "DREAD") or
++            ("TheLost", "EYE_LASERS") or
++            ("TorchHeadAmalgam", "BEAM_MOVE" or "STRONG_TACKLE_MOVE" or "TACKLE_2_MOVE" or "TACKLE_3_MOVE" or "TACKLE_4_MOVE") or
++            ("ToughEgg", "NIBBLE_MOVE") or
++            ("TrackerRubyRaider", "HOUNDS_MOVE") or
+             ("TurretOperator", "UNLOAD_MOVE" or "UNLOAD_MOVE_2") or
+@@ -78,42 +92,25 @@ internal static class ReviewedMonsterAttacks
              ("TwigSlimeS", "TACKLE_MOVE") or
 +            ("Wriggler", "NASTY_BITE_MOVE") or
              ("VineShambler", "CHOMP_MOVE" or "SWIPE_MOVE") or
 +            ("Crusher", "THRASH_MOVE" or "ENLARGING_STRIKE_MOVE") or
-+            ("FakeMerchantMonster", "SWIPE_MOVE") or
++            ("FakeMerchantMonster", "SWIPE_MOVE" or "SPEW_COINS_MOVE") or
 +            ("FuzzyWurmCrawler", "ACID_GOOP" or "FIRST_ACID_GOOP") or
-+            ("MechaKnight", "CHARGE_MOVE") or
++            ("MechaKnight", "CHARGE_MOVE" or "HEAVY_CLEAVE_MOVE") or
 +            ("PhantasmalGardener", "BITE_MOVE" or "FLAIL_MOVE" or "LASH_MOVE") or
 +            ("SewerClam", "JET_MOVE") or
-+            ("Tunneler", "BITE_MOVE" or "FROM_BELOW_MOVE") or
++            ("Tunneler", "BITE_MOVE" or "BELOW_MOVE" or "FROM_BELOW_MOVE") or
 +            ("TwoTailedRat", "SCRATCH_MOVE" or "DISEASE_BITE_MOVE") or
 +            ("Vantom", "INKY_LANCE_MOVE" or "INK_BLOT_MOVE") or
              ("Zapbot", "ZAP")
 -#if !COOPSOLVER_GAME_STABLE
 +#if COOPSOLVER_GAME_STABLE
-+            or ("Rocket", "TARGETING_RETICLE_MOVE" or "PRECISION_BEAM_MOVE")
++            or ("Rocket", "TARGETING_RETICLE_MOVE" or "PRECISION_BEAM_MOVE" or "LASER_MOVE")
 +#else
              or
-             ("BygoneEffigy", "SLASHES_MOVE") or
+-            ("BygoneEffigy", "SLASHES_MOVE") or
 -            ("CalcifiedCultist", "DARK_STRIKE_MOVE") or
              ("CeremonialBeast", "STOMP_MOVE") or
-             ("CrossbowRubyRaider", "FIRE_MOVE") or
+-            ("CrossbowRubyRaider", "FIRE_MOVE") or
 -            ("Crusher", "ENLARGING_STRIKE_MOVE" or "THRASH_MOVE") or
-             ("CubexConstruct", "EXPEL_MOVE") or
+-            ("CubexConstruct", "EXPEL_MOVE") or
 -            ("DampCultist", "DARK_STRIKE_MOVE") or
-             ("DevotedSculptor", "SAVAGE_MOVE") or
-             ("Entomancer", "SPEAR_MOVE") or
+-            ("DevotedSculptor", "SAVAGE_MOVE") or
+-            ("Entomancer", "SPEAR_MOVE") or
 -            ("FakeMerchantMonster", "SPEW_COINS_MOVE" or "SWIPE_MOVE") or
 -            ("FuzzyWurmCrawler", "ACID_GOOP" or "FIRST_ACID_GOOP") or
-+            ("FakeMerchantMonster", "SPEW_COINS_MOVE") or
              ("InfestedPrism", "JAB_MOVE_2") or
-@@ -101,8 +110,6 @@ internal static class ReviewedMonsterAttacks
-             ("MagiKnight", "MAGIC_BOMB") or
+-            ("KinFollower", "BOOMERANG_MOVE") or
+-            ("KinPriest", "BEAM_MOVE") or
+-            ("KnowledgeDemon", "KNOWLEDGE_OVERWHELMING_MOVE") or
+-            ("LagavulinMatriarch", "DISEMBOWEL_MOVE" or "SLASH_MOVE") or
+-            ("LivingFog", "SUPER_GAS_BLAST_MOVE") or
+-            ("LouseProgenitor", "POUNCE_MOVE") or
+-            ("MagiKnight", "MAGIC_BOMB") or
 -            ("MechaKnight", "CHARGE_MOVE" or "HEAVY_CLEAVE_MOVE") or
-+            ("MechaKnight", "HEAVY_CLEAVE_MOVE") or
++            ("LagavulinMatriarch", "SLASH_MOVE") or
              ("MultiAttackMoveMonster", "POKE") or
 -            ("PhantasmalGardener", "BITE_MOVE" or "FLAIL_MOVE" or "LASH_MOVE") or
-             ("PhrogParasite", "LASH_MOVE") or
+-            ("PhrogParasite", "LASH_MOVE") or
 -            ("Rocket", "CALCULATING_MOVE" or "PRECISE_SMASH_MOVE" or "ROCKET_CLAW_MOVE") or
 -            ("SewerClam", "JET_MOVE") or
 +            ("Rocket", "CALCULATING_MOVE" or "PRECISE_SMASH_MOVE" or "PRECISE_SMASH_MOVE_2" or "ROCKET_CLAW_MOVE") or
              ("SingleAttackMoveMonster", "POKE") or
-@@ -114,6 +121,3 @@ internal static class ReviewedMonsterAttacks
-             ("ToughEgg", "NIBBLE_MOVE") or
+-            ("SlimedBerserker", "FURIOUS_PUMMELING_MOVE") or
+-            ("SneakyGremlin", "TACKLE_MOVE") or
+-            ("TheForgotten", "DREAD") or
+-            ("TheLost", "EYE_LASERS") or
+-            ("TorchHeadAmalgam", "BEAM_MOVE") or
+-            ("ToughEgg", "NIBBLE_MOVE") or
 -            ("TrackerRubyRaider", "HOUNDS_MOVE") or
 -            ("Tunneler", "BITE_MOVE" or "FROM_BELOW_MOVE") or
 -            ("Vantom", "INKY_LANCE_MOVE" or "INK_BLOT_MOVE") or
 -            ("Wriggler", "NASTY_BITE_MOVE")
-+            ("TrackerRubyRaider", "HOUNDS_MOVE")
++            ("SneakyGremlin", "TACKLE_MOVE")
  #endif
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs
+index aca148b..bd6add4 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs
+@@ -26,4 +26,2 @@ internal sealed partial class HotTeamState
+             var rules = advanced.Read(seat,ref view,out var cold);
+-            if (!SupportsTeamTurnPhases(rules.Dominion))
+-                return false;
+ 
+@@ -70,3 +68,3 @@ internal sealed partial class HotTeamState
+             advanced.seats[seat] = player with
+-                { Participates = participates, Ready = player.Alive && !participates, CanUndo = false };
++                { Participates = participates, Ready = !player.Alive || !participates, CanUndo = false };
+         }
+@@ -202,7 +200,2 @@ internal sealed partial class HotTeamState
+ 
+-    // Knowledge Demon's Dominion is a player-local BeforeHandDraw choice.
+-    // Other Dominions still require verification of their shared side hooks.
+-    private static bool SupportsTeamTurnPhases(HotDominionId dominion) =>
+-        dominion is HotDominionId.None or HotDominionId.KnowledgeDemonDominion;
+-
+     private bool TryCommitPreparedProjection(int seat, HotRules rules, ref CombatHotState view, HotColdSidecar? cold,
+@@ -308,3 +301,3 @@ internal sealed partial class HotTeamState
+             HotExecScratch scratch, byte enemySlot, byte dealerSlot, int baseDamage,
+-            ref bool fullyBlocked, ref int playerUnblocked, ref int suckHits)
++            ref bool fullyBlocked, scoped Span<int> playerUnblocked, ref int suckHits)
+         {
+@@ -312,3 +305,3 @@ internal sealed partial class HotTeamState
+                 HotMonsters.HitPlayer(ref active, ref cold, rules, scratch, enemySlot, dealerSlot, baseDamage,
+-                    ref fullyBlocked, ref playerUnblocked, ref suckHits);
++                    ref fullyBlocked, ref playerUnblocked[DriverSeat], ref suckHits);
+             if (scratch.NeedsChoice || !Update(DriverSeat, rules, ref active, cold))
+@@ -330,3 +323,3 @@ internal sealed partial class HotTeamState
+                     HotMonsters.HitPlayer(ref guest, ref guestCold, guestRules, scratch, enemySlot, dealerSlot,
+-                        baseDamage, ref fullyBlocked, ref playerUnblocked, ref suckHits);
++                        baseDamage, ref fullyBlocked, ref playerUnblocked[seat], ref suckHits);
+                     if (scratch.NeedsChoice)
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
+index 9c0ebd8..867b97d 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
+@@ -14,3 +14,3 @@ internal sealed partial class HotTeamState
+         (uint CombatId, short Count)[] PoweredHits, bool Alive, bool PendingSetup, bool Participates, bool Ready, bool CanUndo, int FilledPotions, ushort RootPotionsUsed = 0, int ExplicitPotionsUsed = 0,
+-        int OptionalPotionCost = 0, int OptionalPotionsUsed = 0, int WorkspaceRow = -1, bool HasTank = false, bool HasIntercept = false, ulong CoveredBy = 0, bool HasSurrounded = false, int SoulSource = -1, ulong WatchedSeats = 0, ulong HookMask = 0);
++        int OptionalPotionCost = 0, int OptionalPotionsUsed = 0, int WorkspaceRow = -1, bool HasTank = false, bool HasIntercept = false, ulong CoveredBy = 0, bool HasSurrounded = false, int SoulSource = -1, ulong WatchedSeats = 0, bool WatchesAttacks = false, bool HasUnderworld = false, ulong HookMask = 0);
+ 
+@@ -69,2 +69,3 @@ internal sealed partial class HotTeamState
+     internal int PlayerCount => seats.Length;
++    internal string? UnsupportedAction=>seats.SelectMany(seat=>seat.Rules.CoverageManifest.UnsupportedReasons).FirstOrDefault();
+     internal int RoundNumber => round;
+@@ -169,8 +170,4 @@ internal sealed partial class HotTeamState
+             var root = i == 0 ? first : HotRootBuilder.BuildFromLive(room, room.Players[i],retained?.seats[i].Rules);
+-            // Reject at capture so the same combat can use the native search.
+-            // Accepting this root would discard every transition into the next turn.
+-            if (!SupportsTeamTurnPhases(root.Rules.Dominion))
+-                throw new HotUnsupportedEffectException($"Team turns for {root.Rules.Dominion}.");
+             var coverage = root.Rules.CoverageManifest;
+-            if (!coverage.IsRootFullySupported)
++            if (!coverage.CanSearch)
+                 throw new HotUnsupportedEffectException(string.Join(", ", coverage.UnsupportedReasons));
+@@ -187,3 +184,3 @@ internal sealed partial class HotTeamState
+             // rejects undo once everybody's end turn has settled.
+-            bool canUndo = ready;
++            bool canUndo = ready && livePlayer.Creature.IsAlive;
+ #else
+@@ -296,5 +293,3 @@ internal sealed partial class HotTeamState
+         if (!result.Executed || scratch.UnresolvedPowerOrigin ||
+-            result.Outcome is not (HotCombatOutcome.Ongoing or HotCombatOutcome.Victory) ||
+-            state.CurrentSide != side || state.RoundNumber != round ||
+-            (state.Player.Flags & HotCreatureFlags.Alive) == 0)
++            state.CurrentSide != side || state.RoundNumber != round)
+             return false;
+@@ -423,3 +418,3 @@ internal sealed partial class HotTeamState
+ 
+-    internal ulong CardPlayWatchers(int source)
++    internal ulong CardPlayWatchers(int source, bool attack)
+     {
+@@ -429,3 +424,4 @@ internal sealed partial class HotTeamState
+         {
+-            if (seats[seat].Alive && (seats[seat].WatchedSeats & sourceBit) != 0)
++            if (seat != source && seats[seat].Alive &&
++                (attack ? seats[seat].WatchesAttacks : (seats[seat].WatchedSeats & sourceBit) != 0))
+                 matches |= 1UL << seat;
+@@ -446,2 +442,11 @@ internal sealed partial class HotTeamState
+ 
++    internal ulong UnderworldOwners(int dealer)
++    {
++        ulong owners = 0;
++        for (int seat = 0; seat < seats.Length; seat++)
++            if (seat != dealer && seats[seat].Alive && seats[seat].HasUnderworld)
++                owners |= 1UL << seat;
++        return owners;
++    }
++
+     internal static bool EndCardActorTurn(HotExecScratch scratch, int seat)
+@@ -503,4 +508,2 @@ internal sealed partial class HotTeamState
+                 int previousCount = CopyEnemyPowers(in state, previous);
+-                if (!SupportsTeamTurnPhases(rules.Dominion))
+-                    return false;
+ 
+@@ -688,4 +691,7 @@ internal sealed partial class HotTeamState
+         }
++        bool defeatedInPlayerPhase = actorDied && state.CurrentSide == HotCombatSide.Player &&
++            (state.CombatFlags & HotCombatFlags.OtherPlayerAlive) != 0;
+         updated[seatIndex] = StoreSeat(rules, ref state, cold,
+-            actor.Participates, actor.Ready, actor.CanUndo, roundWorkspace, actor);
++            actor.Participates, actor.Ready || defeatedInPlayerPhase, actor.CanUndo,
++            roundWorkspace, actor);
+         scratch?.PossessedRefunds?.Clear();
+@@ -832,2 +838,6 @@ internal sealed partial class HotTeamState
+         ulong watchedSeats = 0;
++        bool watchesAttacks = (state.ActiveHookMask & (ulong)HotHookMask.AlliedCardPlayed) != 0 &&
++            HotCombatEngine.GetPowerAmountById(in state, rules, 0, HotPowerId.SneakyPower) > 0;
++        bool hasUnderworld = (state.ActiveHookMask & (ulong)HotHookMask.AfterDamageGiven) != 0 &&
++            HotCombatEngine.GetPowerAmountById(in state, rules, 0, HotPowerId.UnderworldPower) > 0;
+         if ((state.ActiveHookMask & (ulong)HotHookMask.AlliedCardPlayed) != 0)
+@@ -865,3 +875,3 @@ internal sealed partial class HotTeamState
+         return new Seat(rules, bytes, localCold, poweredHits, alive, HotCombatEngine.HasPendingTurnSetup(in state), participates && alive,
+-            ready && alive, canUndo && alive, filledPotions,
++            ready, canUndo && alive, filledPotions,
+             RootPotionsUsed: previousSeat?.RootPotionsUsed ?? 0,
+@@ -870,3 +880,3 @@ internal sealed partial class HotTeamState
+             OptionalPotionsUsed: previousSeat?.OptionalPotionsUsed ?? 0,
+-            WorkspaceRow: workspaceRow, HasTank: hasTank, HasIntercept: hasIntercept, CoveredBy: coveredBy, HasSurrounded: hasSurrounded, SoulSource: soulSource, WatchedSeats: watchedSeats, HookMask: hookMask);
++            WorkspaceRow: workspaceRow, HasTank: hasTank, HasIntercept: hasIntercept, CoveredBy: coveredBy, HasSurrounded: hasSurrounded, SoulSource: soulSource, WatchedSeats: watchedSeats, WatchesAttacks: watchesAttacks, HasUnderworld: hasUnderworld, HookMask: hookMask);
+     }
+diff --git a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.CardPowerHistory.cs b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.CardPowerHistory.cs
+index 3d6d26b..8823d05 100644
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.CardPowerHistory.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.CardPowerHistory.cs
+@@ -93,3 +93,3 @@ internal sealed partial class SimulatedCombatState
+             return value;
+-        value = _rootHistory.BlockGained.Count(entry =>
++        var events = _rootHistory.BlockGained.Where(entry =>
+             entry.HappenedThisTurn(this)
+@@ -97,2 +97,7 @@ internal sealed partial class SimulatedCombatState
+             && entry.Props.IsCardOrMonsterMove());
++#if COOPSOLVER_GAME_STABLE
++        value = events.Count();
++#else
++        value = events.Select(entry => entry.CardPlay).Distinct().Count();
++#endif
+         (_blockCardsPlayedThisTurn ??= [])[owner] = value;
 diff --git a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.RelicTurnStart.cs b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.RelicTurnStart.cs
 index 08bac72..56531dd 100644
 --- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.RelicTurnStart.cs
@@ -257,27 +579,46 @@ index 08bac72..56531dd 100644
 +        simulator.SynchronizePowerAmountPredictionStates();
          return false;
 diff --git a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
-index 5f451fd..18c3e0f 100644
+index 5f451fd..29253ff 100644
 --- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
 +++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
-@@ -1351,2 +1351,4 @@ internal sealed partial class SimulatedCombatState
+@@ -1078,14 +1078,20 @@ internal sealed partial class SimulatedCombatState
+     {
+-        ThieveryPower? source = GetPower<ThieveryPower>(owner);
+-        if (source?.Target?.Player is not { } target
+-            || simulator.State.GetCreature(source.Target).IsDead)
+-            return;
+-        int stolen = Math.Min(source.Amount, GetPlayerGold(target));
+-        if (stolen <= 0)
++#if !COOPSOLVER_GAME_STABLE
++        if (RunState.GameMode == GameMode.Blitz)
+             return;
+-        RecordStolenGold(simulator, stolen);
+-        ThieveryPower simulated = (ThieveryPower)GetMutablePowerInstance(source);
+-        simulated._target = source.Target;
+-        simulated.DynamicVars.Gold.BaseValue += stolen;
+-        LosePlayerGold(target, stolen);
++#endif
++        foreach (var source in EffectivePowers().OfType<ThieveryPower>()
++                     .Where(power => power.Owner == owner && power.Amount > 0).ToArray())
++        {
++            if (source.Target?.Player is not { } target || simulator.State.GetCreature(source.Target).IsDead)
++                continue;
++            int stolen = Math.Min(source.Amount, GetPlayerGold(target));
++            if (stolen <= 0)
++                continue;
++            RecordStolenGold(simulator, stolen);
++            var simulated = (ThieveryPower)GetMutablePowerInstance(source);
++            simulated._target = source.Target;
++            simulated.DynamicVars.Gold.BaseValue += stolen;
++            LosePlayerGold(target, stolen);
++        }
+     }
+@@ -1351,2 +1357,4 @@ internal sealed partial class SimulatedCombatState
  
 +    public void CompletePlayerSideTurnStart() => _rampartGrantedRound = null;
 +
      public bool ShouldClearBlock(Creature owner)
-diff --git a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.Damage.cs b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.Damage.cs
-index 6bc96b7..c2a5aa0 100644
---- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.Damage.cs
-+++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.Damage.cs
-@@ -379,8 +379,6 @@ internal sealed partial class CombatPredictionSimulator
-         {
-             LoseCombat();
-         }
--
--        // Vanilla ends a player's turn when the player is killed, which is not simulated here.
-         return !HasPendingChoice;
-     }
- 
 diff --git a/src/CoopBots.Kernel/Vendor/Prediction/CardPileOnPlaySupport.cs b/src/CoopBots.Kernel/Vendor/Prediction/CardPileOnPlaySupport.cs
 index 0c745e0..b440e75 100644
 --- a/src/CoopBots.Kernel/Vendor/Prediction/CardPileOnPlaySupport.cs
@@ -361,10 +702,22 @@ index a963c97..07b9bfb 100644
      internal Action<Func<SolverResult>>? ObservePhaseRoute { get; init; }
      internal HotExecutionGraph.Reader? RetainedExecution { get; init; }
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotImportSupport.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotImportSupport.cs
-index d06c7ed..56dd89c 100644
+index d06c7ed..ac6b604 100644
 --- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotImportSupport.cs
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotImportSupport.cs
-@@ -85,11 +85,15 @@ internal static class HotImportSupport
+@@ -66,7 +66,11 @@ internal static class HotImportSupport
+             ["ToughEgg"] = ["HatchlingMinHp", "HatchlingMaxHp"],
+             ["TestSubject"] = ["BurningGrowlBurnCount", "BurningGrowlStrengthGain"],
+             ["BowlbugEgg"] = ["ProtectBlock"],
++#if COOPSOLVER_GAME_STABLE
++            ["InfestedPrism"] = ["RadiateBlock", "PulsateBlock", "VitalSparkAmount"],
++#else
+             ["InfestedPrism"] = ["VitalSparkAmount"],
++#endif
+             ["KinFollower"] = ["DanceStrength"],
+             ["KinPriest"] = ["RitualStrength"],
+             ["KnowledgeDemon"] = ["PonderStrength"],
+@@ -85,11 +89,15 @@ internal static class HotImportSupport
              ["TheLost"] = ["DebilitatingSmogStrengthStealAmount"],
              ["CalcifiedCultist"] = ["IncantationAmount"],
              ["DampCultist"] = ["IncantationAmount"],
@@ -381,7 +734,7 @@ index d06c7ed..56dd89c 100644
              ["TheObscura"] = ["HardeningStrikeBlock"],
              ["TheForgotten"] = ["DebilitatingSmogDexStealAmount"],
              ["LouseProgenitor"] = ["CurlBlock", "GrowStrength"],
-@@ -100,7 +104,11 @@ internal static class HotImportSupport
+@@ -100,7 +108,11 @@ internal static class HotImportSupport
              ["Axebot"] = ["BootUpBlock", "BootUpStrGain", "RespawnCount"],
              ["Aeonglass"] = ["EbbBlock", "WitherAmount", "IncreasingIntensityBaseStrength"],
              ["AxeRubyRaider"] = ["SwingBlock"],
@@ -393,6 +746,46 @@ index d06c7ed..56dd89c 100644
          };
  
      private static readonly ConcurrentDictionary<(Type Type, string Name), Func<MonsterModel, int>> IntAccessors = new();
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotRootBuilder.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotRootBuilder.cs
+index 19f48ae..443f459 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotRootBuilder.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotRootBuilder.cs
+@@ -1892,7 +1892,11 @@ internal static partial class HotRootBuilder
+         int hasLostHpThisTurn = 0;
+         int wasDoomAppliedThisTurn = 0;
+         int ostyAttacks = 0;
++#if COOPSOLVER_GAME_STABLE
++        int cardBlockGainEvents = 0;
++#else
+         HashSet<CardPlay>? cardBlockGainPlays = null;
++#endif
+         int shivPlaysFinished = 0;
+         int firstInSeriesCardPlayStarts = 0;
+         int historyCardsExhausted = 0;
+@@ -2030,7 +2034,11 @@ internal static partial class HotRootBuilder
+                     && blk.CardPlay != null
+                     && ReferenceEquals(blk.CardPlay.Player, player)
+                     && blk.Props.IsCardOrMonsterMove():
++#if COOPSOLVER_GAME_STABLE
++                    cardBlockGainEvents++;
++#else
+                     (cardBlockGainPlays ??= new HashSet<CardPlay>(ReferenceEqualityComparer.Instance)).Add(blk.CardPlay);
++#endif
+                     break;
+             }
+         }
+@@ -2054,7 +2062,11 @@ internal static partial class HotRootBuilder
+         hot.Counters[(int)HotCounterSlot.CardsPlayedThisTurn] = cardPlayStarts;
+         hot.Counters[(int)HotCounterSlot.OstyAttacksThisTurn] = ostyAttacks;
+         hot.Counters[(int)HotCounterSlot.SadnessGeneratedBefore] = sadnessGenerated;
++#if COOPSOLVER_GAME_STABLE
++        hot.Counters[(int)HotCounterSlot.CardBlockGainsThisTurn] = cardBlockGainEvents;
++#else
+         hot.Counters[(int)HotCounterSlot.CardBlockGainsThisTurn] = cardBlockGainPlays?.Count ?? 0;
++#endif
+         hot.Counters[(int)HotCounterSlot.ShivPlaysFinishedThisTurn] = shivPlaysFinished;
+         hot.Counters[(int)HotCounterSlot.FirstInSeriesCardPlayStartsThisTurn] = firstInSeriesCardPlayStarts;
+         hot.Counters[(int)HotCounterSlot.HistoryCardsExhausted] = historyCardsExhausted;
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotCatalog.Potions.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotCatalog.Potions.cs
 index 0af3773..ebf7f79 100644
 --- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotCatalog.Potions.cs
@@ -1116,10 +1509,55 @@ index 79f9d45..c3fea28 100644
              Span<ushort> whistleUids = stackalloc ushort[HotLimits.MaxCards];
              int whistleCount = 0;
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs
-index f5e9eb0..eb34f6f 100644
+index f5e9eb0..2184e88 100644
 --- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs
-@@ -176,7 +176,10 @@ internal static class HotMonsters
+@@ -104,7 +104,8 @@ internal static class HotMonsters
+             // 2. Multi-hit attack loop (matches MonsterMoveSemantics.ApplyForecastMove).
+             bool hasAttack = HasAttackHits(node, monsterId, moveId);
+             bool fullyBlockedAnyHit = false;
+-            int playerUnblockedHits = 0;
++            Span<int> playerUnblockedHits = stackalloc int[scratch.TeamEnemyTurn?.CurrentState.PlayerCount ?? 1];
++            playerUnblockedHits.Clear();
+             int suckTriggeredHits = 0;
+ 
+             if (hasAttack && (s.Enemies[slot].Vital.Flags & HotCreatureFlags.Alive) != 0)
+@@ -135,7 +136,7 @@ internal static class HotMonsters
+                         monsterId,
+                         node,
+                         ref fullyBlockedAnyHit,
+-                        ref playerUnblockedHits,
++                        playerUnblockedHits,
+                         ref suckTriggeredHits);
+                     s.Enemies[slot].CreatureAttacksThisTurn++;
+                     scratch.AttackActive = false;
+@@ -154,13 +155,19 @@ internal static class HotMonsters
+                     if (scratch.NeedsChoice)
+                         return;
+ 
+-                    // PainfulStabsPower: add Wound to Discard for each unblocked hit received by player.
+-                    // Runs before deferred dead-attacker power cleanup so dying mid-attack (e.g. Thorns) still applies Wounds.
+-                    if (playerUnblockedHits > 0 && (s.Player.Flags & HotCreatureFlags.Alive) != 0)
++                    // Keep each victim's hit count through the attack, including attacks that kill their dealer.
++                    int painfulStabs = HotCombatEngine.GetPowerAmountById(in s, rules, dealerSlot, HotPowerId.PainfulStabsPower);
++                    for (int victim = 0; painfulStabs > 0 && victim < playerUnblockedHits.Length && !scratch.NeedsChoice; victim++)
+                     {
+-                        int painfulStabs = HotCombatEngine.GetPowerAmountById(in s, rules, dealerSlot, HotPowerId.PainfulStabsPower);
+-                        if (painfulStabs > 0)
+-                            AddMonsterStatusCards(ref s, ref cold, rules, scratch, HotCustomCardId.Wound, HotPileKind.Discard, painfulStabs * playerUnblockedHits, randomPos: false);
++                        int wounds = painfulStabs * playerUnblockedHits[victim];
++                        if (wounds <= 0)
++                            continue;
++                        int seat = scratch.TeamEnemyTurn != null ? victim : s.PlayerSeat;
++                        HotTeamState.ApplyToCardRecipient(ref s, ref cold, rules, scratch, seat, wounds,
++                            static (ref CombatHotState player, ref HotColdSidecar? playerCold, HotRules playerRules,
++                                HotExecScratch work, int count)
++                                => AddMonsterStatusCardsToPlayer(ref player, ref playerCold, playerRules, work,
++                                    HotCustomCardId.Wound, HotPileKind.Discard, count, randomPos: false));
+                     }
+ 
+                     // SuckPower: gain Strength for each hit that dealt unblocked damage to player or pet.
+@@ -176,7 +183,10 @@ internal static class HotMonsters
                      HotCombatEngine.ExitAttackCommand(ref s, rules, scratch, in atkScope);
                  }
  
@@ -1131,15 +1569,285 @@ index f5e9eb0..eb34f6f 100644
                      return;
              }
  
-@@ -1797,7 +1800,7 @@ internal static class HotMonsters
+@@ -730,7 +740,7 @@ internal static class HotMonsters
+         HotMonsterId monsterId,
+         HotMonsterNode node,
+         ref bool fullyBlockedAnyHit,
+-        ref int playerUnblockedHits,
++        scoped Span<int> playerUnblockedHits,
+         ref int suckTriggeredHits)
+     {
+         if (node.Attacks.Length > 0)
+@@ -745,7 +755,7 @@ internal static class HotMonsters
+                 {
+                     if (!ExecuteSingleMonsterHit(
+                             ref s, ref cold, rules, scratch, slot, dealerSlot, baseDmg,
+-                            ref fullyBlockedAnyHit, ref playerUnblockedHits, ref suckTriggeredHits))
++                            ref fullyBlockedAnyHit, playerUnblockedHits, ref suckTriggeredHits))
+                     {
+                         return;
+                     }
+@@ -763,7 +773,7 @@ internal static class HotMonsters
+         {
+             if (!ExecuteSingleMonsterHit(
+                     ref s, ref cold, rules, scratch, slot, dealerSlot, fallbackDmg,
+-                    ref fullyBlockedAnyHit, ref playerUnblockedHits, ref suckTriggeredHits))
++                    ref fullyBlockedAnyHit, playerUnblockedHits, ref suckTriggeredHits))
+             {
+                 return;
+             }
+@@ -779,13 +789,13 @@ internal static class HotMonsters
+         byte dealerSlot,
+         int baseDamage,
+         ref bool fullyBlockedAnyHit,
+-        ref int playerUnblockedHits,
++        scoped Span<int> playerUnblockedHits,
+         ref int suckTriggeredHits)
+         => scratch.TeamEnemyTurn is {} team
+             ? team.HitParty(ref s, ref cold, rules, scratch, slot, dealerSlot, baseDamage,
+-                ref fullyBlockedAnyHit, ref playerUnblockedHits, ref suckTriggeredHits)
++                ref fullyBlockedAnyHit, playerUnblockedHits, ref suckTriggeredHits)
+             : HitPlayer(ref s, ref cold, rules, scratch, slot, dealerSlot, baseDamage,
+-                ref fullyBlockedAnyHit, ref playerUnblockedHits, ref suckTriggeredHits);
++                ref fullyBlockedAnyHit, ref playerUnblockedHits[0], ref suckTriggeredHits);
+ 
+     internal static bool HitPlayer(
+         ref CombatHotState s,
+@@ -1299,9 +1309,22 @@ internal static class HotMonsters
+                 return false;
+ 
+             case HotMonsterId.InfestedPrism:
++#if COOPSOLVER_GAME_STABLE
++                if (moveId == "RADIATE_MOVE")
++                {
++                    GainMoveBlock(ref s, ref cold, rules, scratch, dealerSlot,
++                        GetStaticInt(monsterDef, "RadiateBlock", IsDeadly(rules) ? 13 : 11));
++                    return true;
++                }
++#endif
+                 if (moveId == "PULSATE_MOVE")
+                 {
++#if COOPSOLVER_GAME_STABLE
++                    GainMoveBlock(ref s, ref cold, rules, scratch, dealerSlot,
++                        GetStaticInt(monsterDef, "PulsateBlock", IsTough(rules) ? 22 : 20));
++#else
+                     ApplyPlayerDebuff(ref s, ref cold, rules, scratch, dealerSlot, HotPowerId.VulnerablePower, 1);
++#endif
+                     ApplySelf(ref s, ref cold, rules, scratch, dealerSlot, HotPowerId.VitalSparkPower,
+                         GetStaticInt(monsterDef, "VitalSparkAmount", IsDeadly(rules) ? 2 : 1));
+                     return true;
+@@ -1518,10 +1541,18 @@ internal static class HotMonsters
+                 }
+                 if (moveId == "BECKON_MOVE")
+                 {
+-                    AddMonsterStatusCards(ref s, ref cold, rules, scratch, HotCustomCardId.Beckon, HotPileKind.Draw, 1, randomPos: true);
+-                    if (isDread)
+-                        AddMonsterStatusCards(ref s, ref cold, rules, scratch, HotCustomCardId.Beckon, HotPileKind.Hand, 1, randomPos: false);
+-                    AddMonsterStatusCards(ref s, ref cold, rules, scratch, HotCustomCardId.Beckon, HotPileKind.Discard, 1, randomPos: false);
++                    HotTeamState.ApplyToLivingPlayers(ref s, ref cold, rules, scratch, isDread,
++                        static (ref CombatHotState player, ref HotColdSidecar? playerCold, HotRules playerRules,
++                            HotExecScratch work, bool dread) =>
++                        {
++                            AddMonsterStatusCardsToPlayer(ref player, ref playerCold, playerRules, work,
++                                HotCustomCardId.Beckon, HotPileKind.Draw, 1, randomPos: true);
++                            if (dread)
++                                AddMonsterStatusCardsToPlayer(ref player, ref playerCold, playerRules, work,
++                                    HotCustomCardId.Beckon, HotPileKind.Hand, 1, randomPos: false);
++                            AddMonsterStatusCardsToPlayer(ref player, ref playerCold, playerRules, work,
++                                HotCustomCardId.Beckon, HotPileKind.Discard, 1, randomPos: false);
++                        });
+                     return true;
+                 }
+                 if (moveId == "GAZE_MOVE")
+@@ -1560,11 +1591,12 @@ internal static class HotMonsters
+             case HotMonsterId.CeremonialBeast:
+                 if (moveId == "PLOW_MOVE")
+                 {
+-                    if (HotCombatEngine.GetPowerAmountById(in s, rules, dealerSlot, HotPowerId.PlowPower) > 0)
+-                    {
+-                        ApplySelf(ref s, ref cold, rules, scratch, dealerSlot, HotPowerId.StrengthPower,
+-                            GetStaticInt(monsterDef, "PlowStrength", 2));
+-                    }
++#if !COOPSOLVER_GAME_STABLE
++                    if (HotCombatEngine.GetPowerAmountById(in s, rules, dealerSlot, HotPowerId.PlowPower) <= 0)
++                        return true;
++#endif
++                    ApplySelf(ref s, ref cold, rules, scratch, dealerSlot, HotPowerId.StrengthPower,
++                        GetStaticInt(monsterDef, "PlowStrength", 2));
+                     return true;
+                 }
+                 if (moveId == "CRUSH_MOVE")
+@@ -1797,17 +1829,21 @@ internal static class HotMonsters
                  }
                  if (moveId == "LIQUIFY_GROUND_MOVE")
                  {
 -                    int sandpitAmt = GetStaticInt(monsterDef, "SandpitAmount", 6);
+-                    HotCombatEngine.ApplyPowerById(ref s, ref cold, rules, scratch, dealerSlot, dealerSlot, HotPowerId.SandpitPower, sandpitAmt);
+-                    ushort sandpitDefId = rules.GetPowerDefId(HotPowerId.SandpitPower);
+-                    if (sandpitDefId != 0)
+-                    {
+-                        int spIdx = HotCombatEngine.FindPowerIndex(in s, dealerSlot, sandpitDefId);
+-                        if (spIdx >= 0)
+-                            s.Powers[spIdx].TargetSlot = 0;
+-                    }
+-                    AddMonsterStatusCards(ref s, ref cold, rules, scratch, HotCustomCardId.FranticEscape, HotPileKind.Draw, 3, randomPos: true);
+-                    AddMonsterStatusCards(ref s, ref cold, rules, scratch, HotCustomCardId.FranticEscape, HotPileKind.Discard, 3, randomPos: true);
 +                    int sandpitAmt = GetStaticInt(monsterDef, "SandpitAmount", 4);
-                     HotCombatEngine.ApplyPowerById(ref s, ref cold, rules, scratch, dealerSlot, dealerSlot, HotPowerId.SandpitPower, sandpitAmt);
-                     ushort sandpitDefId = rules.GetPowerDefId(HotPowerId.SandpitPower);
-                     if (sandpitDefId != 0)
++                    HotTeamState.ApplyToLivingPlayers(ref s, ref cold, rules, scratch, (Dealer: dealerSlot, Amount: sandpitAmt),
++                        static (ref CombatHotState player, ref HotColdSidecar? _, HotRules playerRules,
++                            HotExecScratch _, (byte Dealer, int Amount) sandpit)
++                            => HotCombatEngine.AddPowerInstance(ref player, playerRules, sandpit.Dealer, sandpit.Dealer,
++                                playerRules.GetPowerDefId(HotPowerId.SandpitPower), sandpit.Amount, targetSlot: 0));
++                    HotTeamState.ApplyToLivingPlayers(ref s, ref cold, rules, scratch, HotCustomCardId.FranticEscape,
++                        static (ref CombatHotState player, ref HotColdSidecar? playerCold, HotRules playerRules,
++                            HotExecScratch work, HotCustomCardId card) =>
++                        {
++                            AddMonsterStatusCardsToPlayer(ref player, ref playerCold, playerRules, work,
++                                card, HotPileKind.Draw, 3, randomPos: true);
++                            AddMonsterStatusCardsToPlayer(ref player, ref playerCold, playerRules, work,
++                                card, HotPileKind.Discard, 3, randomPos: true);
++                        });
+                     return true;
+                 }
+                 return false;
+@@ -1956,8 +1992,15 @@ internal static class HotMonsters
+             case HotMonsterId.Noisebot:
+                 if (moveId == "NOISE_MOVE")
+                 {
+-                    AddMonsterStatusCards(ref s, ref cold, rules, scratch, HotCustomCardId.Dazed, HotPileKind.Discard, 1, randomPos: false);
+-                    AddMonsterStatusCards(ref s, ref cold, rules, scratch, HotCustomCardId.Dazed, HotPileKind.Draw, 1, randomPos: true);
++                    HotTeamState.ApplyToLivingPlayers(ref s, ref cold, rules, scratch, HotCustomCardId.Dazed,
++                        static (ref CombatHotState player, ref HotColdSidecar? playerCold, HotRules playerRules,
++                            HotExecScratch work, HotCustomCardId card) =>
++                        {
++                            AddMonsterStatusCardsToPlayer(ref player, ref playerCold, playerRules, work,
++                                card, HotPileKind.Discard, 1, randomPos: false);
++                            AddMonsterStatusCardsToPlayer(ref player, ref playerCold, playerRules, work,
++                                card, HotPileKind.Draw, 1, randomPos: true);
++                        });
+                     return true;
+                 }
+                 return false;
+@@ -2009,7 +2052,9 @@ internal static class HotMonsters
+                 }
+                 if (moveId == "INCREASING_INTENSITY_MOVE")
+                 {
+-                    FakeUpgradeAllWitherCards(ref s, rules);
++                    HotTeamState.ApplyToLivingPlayers(ref s, ref cold, rules, scratch, slot,
++                        static (ref CombatHotState player, ref HotColdSidecar? _, HotRules playerRules, HotExecScratch _, byte _)
++                            => FakeUpgradeAllWitherCards(ref player, playerRules));
+                     s.Enemies[slot].AiRegs[1]++; // WitherUpgradeCount++
+                     AddMonsterStatusCards(
+                         ref s,
+@@ -2019,7 +2064,11 @@ internal static class HotMonsters
+                         HotCustomCardId.Wither,
+                         isDread ? HotPileKind.Draw : HotPileKind.Discard,
+                         GetStaticInt(monsterDef, "WitherAmount", IsDeadly(rules) ? 3 : 2),
++#if COOPSOLVER_GAME_STABLE
++                        randomPos: false);
++#else
+                         randomPos: true);
++#endif
+                     int addStr = s.Enemies[slot].AiRegs[0]++; // AdditionalStrength++
+                     int baseStr = GetStaticInt(monsterDef, "IncreasingIntensityBaseStrength", IsDeadly(rules) ? 4 : 3);
+                     ApplySelf(ref s, ref cold, rules, scratch, dealerSlot, HotPowerId.StrengthPower, baseStr + addStr);
+@@ -2124,7 +2173,7 @@ internal static class HotMonsters
+                         return true;
+                     case "SIPHON_MOVE":
+                         HotCombatEngine.HealCreature(ref s, ref cold, rules, scratch, dealerSlot,
+-                            GetStaticInt(monsterDef, "SiphonHeal", IsTough(rules) ? 15 : 10));
++                            GetStaticInt(monsterDef, "SiphonHeal", IsTough(rules) ? 15 : 10) * Math.Max(1, (int)s.TeamSize));
+                         ApplySelf(ref s, ref cold, rules, scratch, dealerSlot, HotPowerId.SteamEruptionPower,
+                             GetStaticInt(monsterDef, "SteamBoostAmount", 3));
+                         return true;
+@@ -2164,18 +2213,18 @@ internal static class HotMonsters
+             case HotMonsterId.GremlinMerc:
+                 if (moveId == "DOUBLE_SMASH_MOVE")
+                 {
+-                    if (!isBlitz) RecordThievery(ref s, rules, dealerSlot);
++                    if (!isBlitz) StealPartyGold(ref s, ref cold, rules, scratch, dealerSlot);
+                     ApplyPlayerDebuff(ref s, ref cold, rules, scratch, dealerSlot, HotPowerId.WeakPower, 2);
+                     return true;
+                 }
+                 if (moveId == "GIMME_MOVE")
+                 {
+-                    if (!isBlitz) RecordThievery(ref s, rules, dealerSlot);
++                    if (!isBlitz) StealPartyGold(ref s, ref cold, rules, scratch, dealerSlot);
+                     return true;
+                 }
+                 if (moveId == "HEHE_MOVE")
+                 {
+-                    if (!isBlitz) RecordThievery(ref s, rules, dealerSlot);
++                    if (!isBlitz) StealPartyGold(ref s, ref cold, rules, scratch, dealerSlot);
+                     ApplySelf(ref s, ref cold, rules, scratch, dealerSlot, HotPowerId.StrengthPower, 2);
+                     return true;
+                 }
+@@ -2569,27 +2618,25 @@ internal static class HotMonsters
+         }
+     }
+ 
+-    private static void RecordThievery(ref CombatHotState s, HotRules rules, byte dealerSlot)
+-    {
+-        if ((s.Player.Flags & HotCreatureFlags.Alive) == 0)
+-            return;
+-
+-        ushort thieveryDefId = rules.GetPowerDefId(HotPowerId.ThieveryPower);
+-        if (thieveryDefId == 0)
+-            return;
+-
+-        int idx = HotCombatEngine.FindPowerIndex(in s, dealerSlot, thieveryDefId);
+-        if (idx < 0 || s.Powers[idx].Amount <= 0)
+-            return;
+-
+-        int stolen = Math.Min(s.Powers[idx].Amount, s.Gold);
+-        if (stolen <= 0)
+-            return;
+-
+-        s.OutstandingStolenGold += stolen;
+-        s.Powers[idx].Aux0 += stolen;
+-        s.Gold -= stolen;
+-    }
++    private static void StealPartyGold(ref CombatHotState s, ref HotColdSidecar? cold,
++        HotRules rules, HotExecScratch scratch, byte dealerSlot)
++        => HotTeamState.ApplyToLivingPlayers(ref s, ref cold, rules, scratch, dealerSlot,
++            static (ref CombatHotState target, ref HotColdSidecar? _, HotRules targetRules,
++                HotExecScratch __, byte dealer) =>
++            {
++                ushort thieveryDefId = targetRules.GetPowerDefId(HotPowerId.ThieveryPower);
++                for (int i = 0; i < target.PowerCount && target.Gold > 0; i++)
++                {
++                    ref var power = ref target.Powers[i];
++                    if (power.OwnerSlot != dealer || power.PowerDefId != thieveryDefId ||
++                        power.TargetSlot != 0 || power.Amount <= 0)
++                        continue;
++                    int stolen = Math.Min(power.Amount, target.Gold);
++                    power.Aux0 += stolen;
++                    target.OutstandingStolenGold += stolen;
++                    target.Gold -= stolen;
++                }
++            });
+ 
+     private static void PrepareSteamEruption(ref CombatHotState s, HotRules rules, byte slot)
+     {
+@@ -4420,8 +4467,17 @@ internal static class HotMonsters
+         HotPileKind pile,
+         int count,
+         bool randomPos)
++        => HotTeamState.ApplyToLivingPlayers(ref s, ref cold, rules, scratch, (Card: cardId, Pile: pile, Count: count, Random: randomPos),
++            static (ref CombatHotState player, ref HotColdSidecar? playerCold, HotRules playerRules, HotExecScratch work,
++                (HotCustomCardId Card, HotPileKind Pile, int Count, bool Random) status)
++                => AddMonsterStatusCardsToPlayer(ref player, ref playerCold, playerRules, work,
++                    status.Card, status.Pile, status.Count, status.Random));
++
++    private static void AddMonsterStatusCardsToPlayer(
++        ref CombatHotState s, ref HotColdSidecar? cold, HotRules rules, HotExecScratch scratch,
++        HotCustomCardId cardId, HotPileKind pile, int count, bool randomPos)
+     {
+-        if (count <= 0)
++        if (count <= 0 || scratch.NeedsChoice || (s.Player.Flags & HotCreatureFlags.Alive) == 0)
+             return;
+         ushort cardDefId = rules.GetCardDefId(cardId);
+         if (cardDefId == 0)
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotPotions.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotPotions.cs
 index 4f182ac..cde579b 100644
 --- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotPotions.cs
@@ -1350,6 +2058,36 @@ index 4f182ac..cde579b 100644
              return 0;
  
          int n = Math.Min(pool.Length, MaxStackPoolCards);
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRegentNecro.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRegentNecro.cs
+index fb01063..7e965f0 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRegentNecro.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRegentNecro.cs
+@@ -2324,14 +2324,20 @@ internal static class HotRegentNecro
+ 
+             case HotPowerId.SandpitPower:
+             {
+-                // The Insatiable's Sandpit: owned by enemy, targets player (TargetSlot == 0).
+-                // At start of enemy turn (AfterSideTurnStart) decrements by 1; if reaches 0 kills target (player).
+                 if (hook == HotHookMask.AfterSideTurnStart && args.Side == HotCombatSide.Enemy && ownerSlot >= 3 && amount > 0)
+                 {
+-                    int next = amount - 1;
+-                    HotCombatEngine.SetPowerAmount(ref s, rules, ownerSlot, power.PowerDefId, next);
+-                    if (next <= 0 && (s.Player.Flags & HotCreatureFlags.Alive) != 0)
++                    if (--power.Amount > 0)
++                        return true;
++                    byte target = power.TargetSlot;
++                    HotCombatEngine.RemovePowerAt(ref s, powerIdx);
++                    if (target == 0)
+                         HotCombatEngine.KillCreature(ref s, ref cold, rules, scratch, targetSlot: 0, force: true);
++                    else if (HotPowerLink.IsRemote(target))
++                        HotTeamState.ApplyToCardRecipient(ref s, ref cold, rules, scratch,
++                            target & ~HotPowerLink.RemoteBit, (byte)0,
++                            static (ref CombatHotState player, ref HotColdSidecar? playerCold, HotRules playerRules,
++                                HotExecScratch work, byte slot)
++                                => HotCombatEngine.KillCreature(ref player, ref playerCold, playerRules, work, slot, force: true));
+                 }
+                 return true;
+             }
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.CardPlay.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.CardPlay.cs
 index 3c576ae..c4c4962 100644
 --- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.CardPlay.cs
@@ -1407,10 +2145,44 @@ index 3c576ae..c4c4962 100644
                      return true;
              }
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs
-index acee8ef..46cb29d 100644
+index acee8ef..c2b4544 100644
 --- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs
-@@ -2729,6 +2729,9 @@ internal static partial class HotCombatEngine
+@@ -419,12 +419,22 @@ internal static partial class HotCombatEngine
+ 
+             case HotEnchantmentId.Sown:
+                 if (status == 0 && amt > 0)
++                {
++#if COOPSOLVER_GAME_STABLE
++                    s.Cards[livePlayIdx].EnchStatus = 1;
++#endif
+                     GainEnergy(ref s, rules, amt);
++                }
+                 break;
+ 
+             case HotEnchantmentId.Swift:
+                 if (status == 0 && amt > 0)
++                {
++#if COOPSOLVER_GAME_STABLE
++                    s.Cards[livePlayIdx].EnchStatus = 1;
++#endif
+                     DrawCards(ref s, ref cold, rules, scratch, amt, fromHandDraw: false);
++                }
+                 break;
+         }
+     }
+@@ -443,8 +453,10 @@ internal static partial class HotCombatEngine
+         HotEnchantmentId kind = rules.Enchantments[enchId].EnchantmentId;
+         switch (kind)
+         {
++#if !COOPSOLVER_GAME_STABLE
+             case HotEnchantmentId.Sown:
+             case HotEnchantmentId.Swift:
++#endif
+             case HotEnchantmentId.Glam:
+             case HotEnchantmentId.Vigorous:
+                 s.Cards[cardIdx].EnchStatus = 1; // Disabled
+@@ -2729,6 +2741,9 @@ internal static partial class HotCombatEngine
                  {
                      int gold = GetNamedVarInt(in playedCard, def, "Gold", magic > 0 ? magic : 20);
                      s.Gold += gold;
@@ -1420,11 +2192,51 @@ index acee8ef..46cb29d 100644
                      if ((s.Player.Flags & HotCreatureFlags.Alive) != 0)
                      {
                          s.Growth[0]++;
+@@ -2916,6 +2931,13 @@ internal static partial class HotCombatEngine
+                             && !IsOverOrEnding(in s)
+                             && (s.Player.Flags & HotCreatureFlags.Alive) != 0)
+                         {
++#if COOPSOLVER_GAME_STABLE
++                            const bool poweredSplash = false;
++                            const bool capOnly = false;
++#else
++                            const bool poweredSplash = true;
++                            const bool capOnly = true;
++#endif
+                             Span<byte> others = stackalloc byte[HotLimits.MaxEnemies];
+                             int cnt = SnapshotLivingEnemies(in s, others);
+                             for (int t = 0; t < cnt; t++)
+@@ -2926,7 +2948,10 @@ internal static partial class HotCombatEngine
+                                 if (otherSlot == targetEnemySlot || (s.Enemies[otherSlot].Vital.Flags & HotCreatureFlags.Alive) == 0)
+                                     continue;
+                                 curPlayIdx = RefreshCardIdxByUid(in s, curPlayIdx, cardUid);
+-                                totalUnblocked += DealDamageInternal(ref s, ref cold, rules, scratch, dealerSlot: 0, targetSlot: (byte)(3 + otherSlot), baseDamage: dealt, isPoweredAttack: true, isUnblockable: false, cardIdx: curPlayIdx, cardDefId: cardDefId, deferKill: true, capOnlyModifiers: true);
++                                totalUnblocked += DealDamageInternal(ref s, ref cold, rules, scratch, dealerSlot: 0,
++                                    targetSlot: (byte)(3 + otherSlot), baseDamage: dealt, isPoweredAttack: poweredSplash,
++                                    isUnblockable: false, cardIdx: curPlayIdx, cardDefId: cardDefId,
++                                    deferKill: true, capOnlyModifiers: capOnly);
+                                 totalPlusOverkill += t_lastHitTotalPlusOverkill;
+                             }
+                             for (int t = 0; t < cnt; t++)
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
-index b41474b..dcb1333 100644
+index b41474b..52150b5 100644
 --- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
-@@ -324,11 +324,12 @@ internal static partial class HotCombatEngine
+@@ -229,10 +229,12 @@ internal static partial class HotCombatEngine
+ 
+     private static void RecordCardBlock(ref CombatHotState s, HotExecScratch scratch)
+     {
++#if !COOPSOLVER_GAME_STABLE
+         if (scratch.CardBlockGainsInCurrentPlay != 0)
+             return;
++#endif
+         s.Counters[(int)HotCounterSlot.CardBlockGainsThisTurn]++;
+-        scratch.CardBlockGainsInCurrentPlay = 1;
++        scratch.CardBlockGainsInCurrentPlay++;
+     }
+ 
+     private static int ApplyModifiedBlock(ref CombatHotState s, ref HotColdSidecar? cold, HotRules rules,
+@@ -324,11 +326,12 @@ internal static partial class HotCombatEngine
          int cardIdx,
          ushort cardDefId,
          bool deferKill = false,
@@ -1439,7 +2251,7 @@ index b41474b..dcb1333 100644
          {
              if (!IsCreatureSlotValid(in s, dealerSlot))
                  return 0;
-@@ -552,6 +553,28 @@ internal static partial class HotCombatEngine
+@@ -552,6 +555,28 @@ internal static partial class HotCombatEngine
          int hitTotalPlusOverkill = blockedInt + unblockedDamage + overkillDamage;
          bool wasFullyBlocked = !isUnblockable && (blockedDamage > 0m || target.Block > 0) && unblockedDamage == 0 && ostyLoss == 0;
  
@@ -1468,7 +2280,7 @@ index b41474b..dcb1333 100644
          // STS2 0.113.1 CreatureCmd.cs:339,364: History.DamageReceived records every hit unconditionally
          // before AfterDamageReceived/Kill (including fatal hits revived by LizardTail/FairyInABottle,
          // 0-damage unblocked hits when Block == 0, unblockable hits, and LoseMaxHp overflow).
-@@ -634,7 +657,10 @@ internal static partial class HotCombatEngine
+@@ -634,7 +659,10 @@ internal static partial class HotCombatEngine
              s.Enemies[targetSlot - 3].PoweredHitsFromPlayer++;
  
          // AfterDamageGiven hook (STS2 0.113.1 CreatureCmd.cs:470-473: runs BEFORE AfterDamageReceived)
@@ -1480,7 +2292,7 @@ index b41474b..dcb1333 100644
          {
              cardIdx = RefreshCardIdxByUid(in s, cardIdx, cardUid);
              HotHookArgs givenArgs = new()
-@@ -651,9 +677,10 @@ internal static partial class HotCombatEngine
+@@ -651,9 +679,10 @@ internal static partial class HotCombatEngine
                  WasBlockBroken = wasBlockBroken,
                  WasFullyBlocked = wasFullyBlocked,
                  WasTargetKilled = wasTargetKilled,
@@ -1493,7 +2305,7 @@ index b41474b..dcb1333 100644
              if (scratch.NeedsChoice)
              {
                  t_lastHitTotalPlusOverkill = hitTotalPlusOverkill;
-@@ -702,6 +729,58 @@ internal static partial class HotCombatEngine
+@@ -702,6 +731,58 @@ internal static partial class HotCombatEngine
          return unblockedDamage;
      }
  
@@ -1552,7 +2364,38 @@ index b41474b..dcb1333 100644
      internal static int DamageAllEnemies(
          ref CombatHotState s,
          ref HotColdSidecar? cold,
-@@ -2148,12 +2227,8 @@ internal static partial class HotCombatEngine
+@@ -1724,7 +1805,10 @@ internal static partial class HotCombatEngine
+             if ((powerDefId == rules.RitualPowerDefId || pid == HotPowerId.RitualPower)
+                 && newAmount > 0
+                 && ownerSlot >= 3
+-                && s.CurrentSide == HotCombatSide.Enemy)
++#if !COOPSOLVER_GAME_STABLE
++                && s.CurrentSide == HotCombatSide.Enemy
++#endif
++                )
+             {
+                 flags |= HotPowerFlags.WasJustAppliedByEnemy;
+             }
+@@ -1870,7 +1954,8 @@ internal static partial class HotCombatEngine
+         int amount,
+         int aux0 = 0,
+         int aux1 = 0,
+-        ushort auxCardUid = 0)
++        ushort auxCardUid = 0,
++        byte targetSlot = byte.MaxValue)
+     {
+         if (amount == 0 || powerDefId == 0 || powerDefId >= rules.Powers.Length || IsCombatEnding(in s,rules))
+             return -1;
+@@ -1884,7 +1969,7 @@ internal static partial class HotCombatEngine
+             PowerDefId = powerDefId,
+             OwnerSlot = ownerSlot,
+             ApplierSlot = applierSlot,
+-            TargetSlot = byte.MaxValue,
++            TargetSlot = targetSlot,
+             Flags = HotPowerFlags.Instanced,
+             AuxCardUid = auxCardUid,
+             Amount = amount,
+@@ -2148,12 +2233,8 @@ internal static partial class HotCombatEngine
              s.Player.Flags &= ~HotCreatureFlags.Alive;
              if (s.TeamSize>1)
              {
@@ -1566,7 +2409,7 @@ index b41474b..dcb1333 100644
                  if ((s.CombatFlags & HotCombatFlags.OtherPlayerAlive)!=0)
                  {
                      s.Energy=0;
-@@ -2164,11 +2239,7 @@ internal static partial class HotCombatEngine
+@@ -2164,11 +2245,7 @@ internal static partial class HotCombatEngine
                  RemoveAllPowersForOwner(ref s, 0);
              s.OrbCount = 0;
              if ((s.CombatFlags & HotCombatFlags.HasOsty) != 0 && (s.Osty.Flags & HotCreatureFlags.Alive) != 0)
@@ -1638,7 +2481,7 @@ index 44a56f0..eb2c486 100644
                  }
              }
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs
-index 08247db..63d55a3 100644
+index 08247db..9e91bd5 100644
 --- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs
 @@ -322,8 +322,9 @@ internal static partial class HotCombatEngine
@@ -1695,7 +2538,39 @@ index 08247db..63d55a3 100644
                  if (scratch.NeedsChoice)
                      return;
  
-@@ -1464,6 +1471,25 @@ internal static partial class HotCombatEngine
+@@ -691,7 +698,12 @@ internal static partial class HotCombatEngine
+ 
+             case HotHookMask.BeforeDamageReceived:
+                 if (powerId == HotPowerId.ThornsPower
++#if COOPSOLVER_GAME_STABLE
++                    && (args.IsPoweredAttack || args.CardDefId != 0 &&
++                        args.CardDefId == rules.GetCardDefId(HotCustomCardId.Omnislice))
++#else
+                     && args.IsPoweredAttack
++#endif
+                     && args.TargetSlot == ownerSlot
+                     && args.ActorSlot != 0xFF
+                     && amount > 0)
+@@ -1175,12 +1187,13 @@ internal static partial class HotCombatEngine
+                 // when decimal.Truncate(before) != decimal.Truncate(0m), i.e. decimal.Truncate(DecimalValue) > 0m.
+                 if (!args.BoolFlag && args.Amount == 2 && decimal.Truncate(args.DecimalValue) > 0m)
+                 {
++#if !COOPSOLVER_GAME_STABLE
+                     ushort brightestFlameId = rules.GetCardDefId(HotCustomCardId.BrightestFlame);
+-                    if (brightestFlameId == 0 || args.CardDefId != brightestFlameId)
+-                    {
+-                        args.DecimalValue = 0m;
+-                        DecrementPowerAt(ref s, rules, powerIdx);
+-                    }
++                    if (brightestFlameId != 0 && args.CardDefId == brightestFlameId)
++                        break;
++#endif
++                    args.DecimalValue = 0m;
++                    DecrementPowerAt(ref s, rules, powerIdx);
+                 }
+                 break;
+         }
+@@ -1464,6 +1477,25 @@ internal static partial class HotCombatEngine
              s.ActiveHookMask = RecomputeActiveHookMask(in s, rules);
      }
  
@@ -1721,7 +2596,7 @@ index 08247db..63d55a3 100644
      private static void HandleAfterDamageGiven(
          ref CombatHotState s,
          ref HotColdSidecar? cold,
-@@ -2978,6 +3004,7 @@ internal static partial class HotCombatEngine
+@@ -2978,6 +3010,7 @@ internal static partial class HotCombatEngine
          {
              if (powerId == HotPowerId.FlameBarrierPower
                  || powerId == HotPowerId.ConcoctPower
@@ -1729,7 +2604,7 @@ index 08247db..63d55a3 100644
                  || (powerId == HotPowerId.TaintedPower && args.Side == HotCombatSide.Enemy))
              {
                  RemovePowerAt(ref s, powerIdx);
-@@ -3539,11 +3566,15 @@ internal static partial class HotCombatEngine
+@@ -3539,11 +3572,15 @@ internal static partial class HotCombatEngine
              case HotPowerId.YouAreMinePower:
                  if (ownerSlot == 0 && s.PlayerTurnNumber >= 2)
                  {
@@ -1747,7 +2622,7 @@ index 08247db..63d55a3 100644
                  }
                  break;
  
-@@ -3950,20 +3981,9 @@ internal static partial class HotCombatEngine
+@@ -3950,20 +3987,9 @@ internal static partial class HotCombatEngine
                  if (ownerSlot == args.TargetSlot
                      && ownerSlot >= 3
                      && (uint)(ownerSlot - 3) < (uint)s.EnemyCount
@@ -1783,40 +2658,6 @@ index 11c3d77..1ee3de7 100644
      public byte PendingChoiceMin;
      public byte PendingChoiceMax;
      public ushort ActiveChoiceGroupSeq;
-diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs
-index aca148b..c25dd02 100644
---- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs
-+++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs
-@@ -24,8 +24,6 @@ internal sealed partial class HotTeamState
-             if (!advanced.seats[seat].Alive)
-                 continue;
-             var rules = advanced.Read(seat,ref view,out var cold);
--            if (!SupportsTeamTurnPhases(rules.Dominion))
--                return false;
- 
-             // The original selector resolves the relic before the power within
-             // each player. Any selected player keeps the current shared round.
-@@ -68,7 +66,7 @@ internal sealed partial class HotTeamState
-             var player = advanced.seats[seat];
-             bool participates = player.Alive && (!extraTurn || extraSeats[seat]);
-             advanced.seats[seat] = player with
--                { Participates = participates, Ready = player.Alive && !participates, CanUndo = false };
-+                { Participates = participates, Ready = !player.Alive || !participates, CanUndo = false };
-         }
-         scratch.ChoiceCursor = consumed;
-         advanced.searchTurn = searchTurn + 1;
-@@ -200,11 +198,6 @@ internal sealed partial class HotTeamState
-         return true;
-     }
- 
--    // Knowledge Demon's Dominion is a player-local BeforeHandDraw choice.
--    // Other Dominions still require verification of their shared side hooks.
--    private static bool SupportsTeamTurnPhases(HotDominionId dominion) =>
--        dominion is HotDominionId.None or HotDominionId.KnowledgeDemonDominion;
--
-     private bool TryCommitPreparedProjection(int seat, HotRules rules, ref CombatHotState view, HotColdSidecar? cold,
-         ReadOnlySpan<HotPower> before, int beforeCount, HotExecScratch scratch, out HotTeamState next)
-     {
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.Potions.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.Potions.cs
 index f439734..330494b 100644
 --- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.Potions.cs
@@ -1871,142 +2712,6 @@ index eb75214..8b69770 100644
          int consumed = 0;
          ushort groupOffset = 0;
          if (!TryStartParty(scratch, this, false, default, choices, ref consumed, ref groupOffset, out next,
-diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
-index 9c0ebd8..867b97d 100644
---- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
-+++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
-@@ -12,7 +12,7 @@ internal sealed partial class HotTeamState
- {
-     private sealed record Seat(HotRules Rules, byte[] Bytes, HotColdSidecar? Cold,
-         (uint CombatId, short Count)[] PoweredHits, bool Alive, bool PendingSetup, bool Participates, bool Ready, bool CanUndo, int FilledPotions, ushort RootPotionsUsed = 0, int ExplicitPotionsUsed = 0,
--        int OptionalPotionCost = 0, int OptionalPotionsUsed = 0, int WorkspaceRow = -1, bool HasTank = false, bool HasIntercept = false, ulong CoveredBy = 0, bool HasSurrounded = false, int SoulSource = -1, ulong WatchedSeats = 0, ulong HookMask = 0);
-+        int OptionalPotionCost = 0, int OptionalPotionsUsed = 0, int WorkspaceRow = -1, bool HasTank = false, bool HasIntercept = false, ulong CoveredBy = 0, bool HasSurrounded = false, int SoulSource = -1, ulong WatchedSeats = 0, bool WatchesAttacks = false, bool HasUnderworld = false, ulong HookMask = 0);
- 
-     private const HotCombatFlags SharedFlags = HotCombatFlags.IsInProgress |
-         HotCombatFlags.BattlewornDummyTimedOut | HotCombatFlags.EncounterGoldForfeited |
-@@ -67,6 +67,7 @@ internal sealed partial class HotTeamState
-     }
- 
-     internal int PlayerCount => seats.Length;
-+    internal string? UnsupportedAction=>seats.SelectMany(seat=>seat.Rules.CoverageManifest.UnsupportedReasons).FirstOrDefault();
-     internal int RoundNumber => round;
-     internal int SearchTurn => searchTurn;
-     internal bool PlayerEndPending =>
-@@ -167,12 +168,8 @@ internal sealed partial class HotTeamState
-         for (int i = 0; i < seats.Length; i++)
-         {
-             var root = i == 0 ? first : HotRootBuilder.BuildFromLive(room, room.Players[i],retained?.seats[i].Rules);
--            // Reject at capture so the same combat can use the native search.
--            // Accepting this root would discard every transition into the next turn.
--            if (!SupportsTeamTurnPhases(root.Rules.Dominion))
--                throw new HotUnsupportedEffectException($"Team turns for {root.Rules.Dominion}.");
-             var coverage = root.Rules.CoverageManifest;
--            if (!coverage.IsRootFullySupported)
-+            if (!coverage.CanSearch)
-                 throw new HotUnsupportedEffectException(string.Join(", ", coverage.UnsupportedReasons));
-             if (!root.Rules.Monsters.Select(def => (def.Entry, def.StateKind, def.MachineIndex))
-                 .SequenceEqual(first.Rules.Monsters.Select(def => (def.Entry, def.StateKind, def.MachineIndex))))
-@@ -185,7 +182,7 @@ internal sealed partial class HotTeamState
- #if COOPSOLVER_GAME_STABLE
-             // Stable clears readiness directly. The common team phase gate still
-             // rejects undo once everybody's end turn has settled.
--            bool canUndo = ready;
-+            bool canUndo = ready && livePlayer.Creature.IsAlive;
- #else
-             bool canUndo = ready && manager.CanUnEndTurn(livePlayer);
- #endif
-@@ -294,9 +291,7 @@ internal sealed partial class HotTeamState
-             return false;
-         }
-         if (!result.Executed || scratch.UnresolvedPowerOrigin ||
--            result.Outcome is not (HotCombatOutcome.Ongoing or HotCombatOutcome.Victory) ||
--            state.CurrentSide != side || state.RoundNumber != round ||
--            (state.Player.Flags & HotCreatureFlags.Alive) == 0)
-+            state.CurrentSide != side || state.RoundNumber != round)
-             return false;
- 
-         if (!TryCommitPreparedProjection(action.PlayerSeat, rules, ref state, cold, previousEnemyPowers, previousCount, scratch, out next))
-@@ -421,13 +416,14 @@ internal sealed partial class HotTeamState
-         return count;
-     }
- 
--    internal ulong CardPlayWatchers(int source)
-+    internal ulong CardPlayWatchers(int source, bool attack)
-     {
-         ulong matches = 0;
-         ulong sourceBit = 1UL << source;
-         for (int seat = 0; seat < seats.Length; seat++)
-         {
--            if (seats[seat].Alive && (seats[seat].WatchedSeats & sourceBit) != 0)
-+            if (seat != source && seats[seat].Alive &&
-+                (attack ? seats[seat].WatchesAttacks : (seats[seat].WatchedSeats & sourceBit) != 0))
-                 matches |= 1UL << seat;
-         }
-         return matches;
-@@ -444,6 +440,15 @@ internal sealed partial class HotTeamState
-         return hits;
-     }
- 
-+    internal ulong UnderworldOwners(int dealer)
-+    {
-+        ulong owners = 0;
-+        for (int seat = 0; seat < seats.Length; seat++)
-+            if (seat != dealer && seats[seat].Alive && seats[seat].HasUnderworld)
-+                owners |= 1UL << seat;
-+        return owners;
-+    }
-+
-     internal static bool EndCardActorTurn(HotExecScratch scratch, int seat)
-     {
-         var party = ActionWorld(scratch);
-@@ -501,8 +506,6 @@ internal sealed partial class HotTeamState
-                     continue;
-                 HotRules rules = stageRoot.Read(seat, ref state, out var cold);
-                 int previousCount = CopyEnemyPowers(in state, previous);
--                if (!SupportsTeamTurnPhases(rules.Dominion))
--                    return false;
- 
-                 scratch.UnresolvedPowerOrigin = false;
-                 // Player and pet listeners run in their own views; the shared
-@@ -686,8 +689,11 @@ internal sealed partial class HotTeamState
-             for (int card = state.TotalCardCount - 1; card >= 0; card--)
-                 HotPiles.RemoveCard(ref state,card);
-         }
-+        bool defeatedInPlayerPhase = actorDied && state.CurrentSide == HotCombatSide.Player &&
-+            (state.CombatFlags & HotCombatFlags.OtherPlayerAlive) != 0;
-         updated[seatIndex] = StoreSeat(rules, ref state, cold,
--            actor.Participates, actor.Ready, actor.CanUndo, roundWorkspace, actor);
-+            actor.Participates, actor.Ready || defeatedInPlayerPhase, actor.CanUndo,
-+            roundWorkspace, actor);
-         scratch?.PossessedRefunds?.Clear();
-         scratch?.AlliedPowerGrants?.Clear();
-         if (scratch != null)
-@@ -830,6 +836,10 @@ internal sealed partial class HotTeamState
-             }
-         }
-         ulong watchedSeats = 0;
-+        bool watchesAttacks = (state.ActiveHookMask & (ulong)HotHookMask.AlliedCardPlayed) != 0 &&
-+            HotCombatEngine.GetPowerAmountById(in state, rules, 0, HotPowerId.SneakyPower) > 0;
-+        bool hasUnderworld = (state.ActiveHookMask & (ulong)HotHookMask.AfterDamageGiven) != 0 &&
-+            HotCombatEngine.GetPowerAmountById(in state, rules, 0, HotPowerId.UnderworldPower) > 0;
-         if ((state.ActiveHookMask & (ulong)HotHookMask.AlliedCardPlayed) != 0)
-         {
-             ushort imitation = rules.GetPowerDefId(HotPowerId.ImitationLearningPower);
-@@ -863,12 +873,12 @@ internal sealed partial class HotTeamState
-                 filledPotions++;
-         bool alive = (state.Player.Flags & HotCreatureFlags.Alive) != 0;
-         return new Seat(rules, bytes, localCold, poweredHits, alive, HotCombatEngine.HasPendingTurnSetup(in state), participates && alive,
--            ready && alive, canUndo && alive, filledPotions,
-+            ready, canUndo && alive, filledPotions,
-             RootPotionsUsed: previousSeat?.RootPotionsUsed ?? 0,
-             ExplicitPotionsUsed: previousSeat?.ExplicitPotionsUsed ?? 0,
-             OptionalPotionCost: previousSeat?.OptionalPotionCost ?? 0,
-             OptionalPotionsUsed: previousSeat?.OptionalPotionsUsed ?? 0,
--            WorkspaceRow: workspaceRow, HasTank: hasTank, HasIntercept: hasIntercept, CoveredBy: coveredBy, HasSurrounded: hasSurrounded, SoulSource: soulSource, WatchedSeats: watchedSeats, HookMask: hookMask);
-+            WorkspaceRow: workspaceRow, HasTank: hasTank, HasIntercept: hasIntercept, CoveredBy: coveredBy, HasSurrounded: hasSurrounded, SoulSource: soulSource, WatchedSeats: watchedSeats, WatchesAttacks: watchesAttacks, HasUnderworld: hasUnderworld, HookMask: hookMask);
-     }
- 
-     internal ulong SoulboundRecipients(int creator)
 diff --git a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.RelicResources.cs b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.RelicResources.cs
 index 7b13628..4650991 100644
 --- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.RelicResources.cs
