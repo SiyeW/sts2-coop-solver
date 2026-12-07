@@ -107,6 +107,7 @@ internal sealed class InteractiveSearch
     private PackedGameplaySearch? packed;
     private bool lastPackedCandidateVerified;
     private Line? previewLine,line,lastOfferedPackedLine;
+    private PackedGameplaySearch.ReplayedEnding? lastReplayedEnding;
     private bool chosenByCurrentPackedSearch;
     private readonly PotionFront<Line> packedOptions=new();
     private object? lastResult;
@@ -159,6 +160,7 @@ internal sealed class InteractiveSearch
     private void TearDown()
     {
         packed?.Stop();packed=null;
+        lastReplayedEnding=null;
         Volatile.Write(ref exhausted,null);Volatile.Write(ref memoryParked,null);
         owned=null;line=previewLine=lastOfferedPackedLine=null;lastResult=null;replayError=null;
         chosenByCurrentPackedSearch=false;packedOptions.Clear();
@@ -219,17 +221,20 @@ internal sealed class InteractiveSearch
                 foreach(var _ in CheckRequestedSuffix(request.Root,suffix,(verified,_)=>{
                     Consider(verified with { PackedResult = suffix.PackedResult });
                 },CompleteRequestedSuffix,()=>orderConfirmed=true)){}
+            string? continuationError=null;
             if (input.Continuation is {} continuation &&
-                PackedRouteReplay.Convert(request.Root,continuation,out _) is {} retained)
+                PackedRouteReplay.Convert(request.Root,continuation,out continuationError,keepReplayedEnding:true)
+                    is {Risks.Length:0} retained)
             {
                 // The upstream continuation supplies a verified route, not search nodes.
                 line ??= retained;
-                if (requestedSuffixVerified && line.PackedResult == request.Suffix?.PackedResult)
+                if (retained.PackedResult!=null && requestedSuffixVerified && line.PackedResult == request.Suffix?.PackedResult)
                     line = line with { PackedResult = continuation };
             }
             var lease=new PackedWorkLease(request.Follow,
                 ()=>!paused && ReferenceEquals(request,Volatile.Read(ref wanted)) && !request.Memory.Waiting(active:true),request.Memory.Trees);
             packed=new PackedGameplaySearch(input,request.Root,request.Meter,captureAlternatives:true,lease:lease);
+            if(continuationError!=null)packed.ReportBranchError(PackedGameplaySearch.ReplayError(continuationError));
         }
         var work=packed!;
         var completed=work.Read(out var result);
@@ -241,14 +246,14 @@ internal sealed class InteractiveSearch
             if (unfinished && line == null && previewLine == null)
                 previewLine = PackedRouteReplay.VerifyPrefix(request.Root, result);
 
-            var candidate = unfinished ? null : PackedRouteReplay.Convert(request.Root, result, out replayError);
+            var candidate = unfinished ? null : PackedRouteReplay.Convert(request.Root,result,out replayError,keepReplayedEnding:true);
             if(candidate is {Risks.Length:>0} risky)
             {
                 replayError="compact:effect:"+risky.Risks[0];
                 candidate=null;
             }
-            lastPackedCandidateVerified=candidate!=null;
-            if(!unfinished && candidate==null)work.ReportBranchError(PackedGameplaySearch.ReplayError(replayError));
+            lastPackedCandidateVerified=candidate?.PackedResult!=null;
+            if(!unfinished && replayError!=null)work.ReportBranchError(PackedGameplaySearch.ReplayError(replayError));
             if(candidate!=null)
             {
                 var counted=work.CountWork(result);
@@ -257,16 +262,23 @@ internal sealed class InteractiveSearch
                 // The coordinator has already compared the winners of this
                 // request. Keep its ordering instead of reranking those winners
                 // with the native planner's different economy.
-                if(chosenByCurrentPackedSearch) SetLine(candidate);
+                if(chosenByCurrentPackedSearch && candidate.PackedResult!=null) SetLine(candidate);
                 else
                 {
                     Consider(candidate);
-                    chosenByCurrentPackedSearch=ReferenceEquals(line,candidate);
+                    if(ReferenceEquals(line,candidate))chosenByCurrentPackedSearch=candidate.PackedResult!=null;
                 }
             }
         }
 
         if(!ReferenceEquals(request,Volatile.Read(ref wanted)))return;
+        if(work.Recovered is {} replayed && !ReferenceEquals(replayed,lastReplayedEnding))
+        {
+            lastReplayedEnding=replayed;
+            OfferPackedOption(request.Root,replayed.Line);
+            Consider(replayed.Line);
+            if(ReferenceEquals(line,replayed.Line))chosenByCurrentPackedSearch=false;
+        }
         if(line!=null && !ReferenceEquals(lastOfferedPackedLine,line))
         {
             lastOfferedPackedLine=line;
@@ -277,14 +289,19 @@ internal sealed class InteractiveSearch
         bool initialPassDone=completed || result?.DeferredSearchRunning==true;
         if(initialPassDone && ReferenceEquals(previousPrimary,line) && work.TakeAlternative() is {} alternative)
         {
-            var verifiedAlternative=PackedRouteReplay.Convert(request.Root,alternative,out var alternativeError);
+            var verifiedAlternative=PackedRouteReplay.Convert(request.Root,alternative,out var alternativeError,keepReplayedEnding:true);
+            if(alternativeError!=null)work.ReportBranchError(PackedGameplaySearch.ReplayError(alternativeError));
             if(verifiedAlternative is {Ending.Verified:true,Risks.Length:0})
             {
                 OfferPackedOption(request.Root,verifiedAlternative);
-                if(line==null)Consider(verifiedAlternative);
+                if(line==null || verifiedAlternative.PackedResult==null)
+                {
+                    Consider(verifiedAlternative);
+                    if(ReferenceEquals(line,verifiedAlternative))chosenByCurrentPackedSearch=false;
+                }
             }
-            else work.ReportBranchError(verifiedAlternative is {Risks.Length:>0} risky
-                ?"compact:effect:"+risky.Risks[0]:PackedGameplaySearch.ReplayError(alternativeError));
+            else if(verifiedAlternative is {Risks.Length:>0} risky)
+                work.ReportBranchError("compact:effect:"+risky.Risks[0]);
         }
         completed &= !work.HasAlternatives;
         var options=packedOptions.Rows;

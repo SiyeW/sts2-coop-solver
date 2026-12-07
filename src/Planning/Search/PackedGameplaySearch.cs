@@ -266,12 +266,33 @@ internal sealed class PackedGameplaySearch
     internal static string ReplayError(string? detail)
         =>detail?.StartsWith("compact:",StringComparison.Ordinal)==true?detail:"compact:replay:"+detail;
 
-    private bool ValidateTerminal(KernelSession origin,SimulationMeter meter,Hot.SolverResult result)
+    internal sealed record ReplayedEnding(InteractiveSearch.Line Line,KernelSession? Prepared,IReadOnlyList<KernelChoice> Opening);
+    private ReplayedEnding? replayedEnding;
+    internal ReplayedEnding? Recovered=>Volatile.Read(ref replayedEnding);
+
+    private bool ValidateTerminal(KernelSession origin,SimulationMeter meter,Hot.SolverResult result,
+        Func<IReadOnlyList<KernelChoice>,bool>? acceptOpening)
     {
         using var count=meter.Enter();
-        var line=PackedRouteReplay.Convert(origin,result,out var error);
-        if(line is {Ending.Verified:true,Risks.Length:0})return true;
+        KernelSession? prepared=null;
+        IReadOnlyList<KernelChoice> opening=[];
+        var line=PackedRouteReplay.Convert(origin,result,out var error,
+            observeOpening:acceptOpening==null?null:state=>prepared=state,
+            observeOpeningChoices:acceptOpening==null?null:choices=>opening=choices,keepReplayedEnding:true);
+        if(error==null && line is {Ending.Verified:true,Risks.Length:0})return true;
         ReportBranchError(line is {Risks.Length:>0} risky?"compact:effect:"+risky.Risks[0]:ReplayError(error));
+        if(line is {Ending.Verified:true,Risks.Length:0} && (acceptOpening==null || acceptOpening(opening)))
+        {
+            // Replay can supply a playable route without validating the predicted
+            // score that the compact search would use to prune its frontier.
+            var candidate=new ReplayedEnding(line with {FoundAt=meter.Actions},prepared,opening);
+            ReplayedEnding? previous;
+            do
+            {
+                previous=Recovered;
+                if(previous!=null && RouteComparison.CompareLines(candidate.Line,previous.Line)<=0)break;
+            }while(!ReferenceEquals(Interlocked.CompareExchange(ref replayedEnding,candidate,previous),previous));
+        }
         return false;
     }
     internal string? TerminalError {get;private set;}
@@ -280,7 +301,8 @@ internal sealed class PackedGameplaySearch
 
     internal long Expanded=>Interlocked.Read(ref expanded);
 
-    internal PackedGameplaySearch(Input input,KernelSession origin,SimulationMeter meter,bool captureAlternatives=false,PackedWorkLease? lease=null)
+    internal PackedGameplaySearch(Input input,KernelSession origin,SimulationMeter meter,bool captureAlternatives=false,
+        PackedWorkLease? lease=null,Func<IReadOnlyList<KernelChoice>,bool>? acceptOpening=null)
     {
         if(input.UnsupportedAction is {} unmodeled)ReportBranchError("compact:effect:"+unmodeled);
         var tracking=meter.TrackPacked(origin);
@@ -296,7 +318,7 @@ internal sealed class PackedGameplaySearch
             ObserveRolloutSteps=tracking.CountLookahead,
             ObserveCapacityFailure=error=>Interlocked.CompareExchange(ref capacityError,error,null),
             ObserveBranchFailure=error=>ReportBranchError("compact:effect:"+error),
-            AcceptTerminal=result=>ValidateTerminal(origin,meter,result),
+            AcceptTerminal=result=>ValidateTerminal(origin,meter,result,acceptOpening),
             AvailableWorkers=lease is null ? null : ()=>lease.Workers,
             MaxDegreeOfParallelism=lease is null ? input.Policy.MaxDegreeOfParallelism : SearchCapacity.Available,
         };

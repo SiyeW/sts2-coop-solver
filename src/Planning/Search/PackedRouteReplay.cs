@@ -12,16 +12,18 @@ namespace CoopSolver;
 // boundary. Rule execution and search remain in their respective built kernels.
 internal static class PackedRouteReplay
 {
+    // A recovered ending comes entirely from replay. The mismatch is still
+    // reported and the line carries no compact continuation or search proof.
     internal static InteractiveSearch.Line? Convert(KernelSession root, Hot.SolverResult result,out string? failure,
         Action<int,KernelSession>? observeAction = null, Action<KernelSession>? observeOpening = null,
-        Action<IReadOnlyList<KernelChoice>>? observeOpeningChoices = null)
-        => ConvertCore(root, result, false, out failure, observeAction, observeOpening, observeOpeningChoices);
+        Action<IReadOnlyList<KernelChoice>>? observeOpeningChoices = null, bool keepReplayedEnding = false)
+        => ConvertCore(root, result, false, keepReplayedEnding, out failure, observeAction, observeOpening, observeOpeningChoices);
 
     internal static InteractiveSearch.Line? VerifyPrefix(KernelSession root, Hot.SolverResult result)
-        => ConvertCore(root, result, true, out _, null, null, null);
+        => ConvertCore(root, result, true, false, out _, null, null, null);
 
     private static InteractiveSearch.Line? ConvertCore(KernelSession root, Hot.SolverResult result,
-        bool allowPrefix, out string? failure, Action<int,KernelSession>? observeAction,
+        bool allowPrefix, bool keepReplayedEnding, out string? failure, Action<int,KernelSession>? observeAction,
         Action<KernelSession>? observeOpening, Action<IReadOnlyList<KernelChoice>>? observeOpeningChoices)
     {
         failure=null;
@@ -32,6 +34,7 @@ internal static class PackedRouteReplay
             return null;
         }
         int potionCursor=0, revivalCursor=0;
+        string? difference=null,replayFailure=null;
         if (result.PartyCombatEndHp?.Length != root.Party.Count ||
             result.PartyPostCombatHp?.Length != root.Party.Count ||
             result.PartyCombatEndMaxHp?.Length != root.Party.Count)
@@ -62,18 +65,16 @@ internal static class PackedRouteReplay
             {
                 if (result.BestNode.PreparedReplayState is not {} checkpoint)
                 {
-                    failure = "Packed route has no post-opening observation.";
-                    return null;
+                    difference = "Packed route has no post-opening observation.";
                 }
-                if (checkpoint.FirstDifference(prepared) is {} mismatch)
-                {
-                    failure = "Packed route post-opening state differs: " + mismatch;
-                    return null;
-                }
+                else if (checkpoint.FirstDifference(prepared) is {} mismatch)
+                    difference = "Packed route post-opening state differs: " + mismatch;
             }
-            if (!ResourcesMatch(root,prepared,-1))
+            if (difference==null && !ResourcesMatch(root,prepared,-1))
+                difference = "Packed route opening resource events differ.";
+            if (difference!=null && !keepReplayedEnding)
             {
-                failure = "Packed route opening resource events differ.";
+                failure = difference;
                 return null;
             }
             root = prepared;
@@ -85,7 +86,6 @@ internal static class PackedRouteReplay
         var stepIndices=Enumerable.Range(0,plan.Actions.Count)
             .Where(index=>plan.Actions[index].Turn>=result.StartTurnNumber).ToArray();
         InteractiveSearch.Line? route = null;
-        string? replayFailure = null;
         foreach (var _ in InteractiveSearch.ReplayRoute(root, stepIndices.Length, ApplyStep,
             (found, _) => route = found, allowUnfinished: prefix)) { }
 
@@ -96,58 +96,50 @@ internal static class PackedRouteReplay
                 route.Hp.SequenceEqual(result.PartyCombatEndHp) && route.EnemyHp == result.Snapshot.EnemyHp)
                 return route with { VerifiedPrefix = true };
 
-            failure = replayFailure ?? "Packed prefix does not match the replayed position.";
+            failure = replayFailure ?? difference ?? "Packed prefix does not match the replayed position.";
             return null;
         }
 
         bool trainingTimedOut=result.CombatOutcome==Hot.HotCombatOutcome.EventDefeat;
         bool partySurvived=result.CombatOutcome is Hot.HotCombatOutcome.Victory or Hot.HotCombatOutcome.EventDefeat;
-        if (route is null || route.Ending is not { Verified:true } ending ||
+        int expectedEnemies=partySurvived?0:result.Snapshot.EnemyHp;
+        if (route?.Ending is not { Verified:true } ending)
+        {
+            failure=replayFailure??difference??"Route ended before native combat settled.";
+            return null;
+        }
+        if (difference!=null)
+            failure=difference;
+        else if (
             ending.TrainingTimedOut!=trainingTimedOut ||
             ending.Victory!=partySurvived ||
             route.Steps.Length != stepIndices.Length ||
             // The scoring summary can retain HP from an opponent that already left.
-            route.EnemyHp != (partySurvived ? 0 : result.Snapshot.EnemyHp) ||
+            route.EnemyHp != expectedEnemies ||
             !ending.PostCombatHp.SequenceEqual(result.PartyCombatEndHp))
         {
-            int expectedEnemies=partySurvived?0:result.Snapshot.EnemyHp;
             string predicted=$"{result.CombatOutcome}, steps={stepIndices.Length}, party HP=[{string.Join(",",result.PartyCombatEndHp)}], enemy HP={expectedEnemies}";
-            var replayed=route?.Ending;
-            string observed=replayed==null?"route ended before native combat settled":
-                $"{(replayed.Victory?"victory":replayed.TrainingTimedOut?"timeout":"defeat")}, steps={route!.Steps.Length}, party HP=[{string.Join(",",replayed.PostCombatHp)}], enemy HP={route.EnemyHp}";
-            string diagnostic=replayFailure??$"Packed: {predicted}. Replay: {observed}.";
-            failure=route!=null && replayed is {Verified:true} && replayed.TrainingTimedOut==trainingTimedOut &&
-                replayed.Victory==partySurvived && route.Steps.Length==stepIndices.Length &&
-                replayed.PostCombatHp.SequenceEqual(result.PartyCombatEndHp) && route.EnemyHp!=expectedEnemies
+            string observed=$"{(ending.Victory?"victory":ending.TrainingTimedOut?"timeout":"defeat")}, steps={route.Steps.Length}, party HP=[{string.Join(",",ending.PostCombatHp)}], enemy HP={route.EnemyHp}";
+            string diagnostic=$"Packed: {predicted}. Replay: {observed}.";
+            failure=ending.TrainingTimedOut==trainingTimedOut &&
+                ending.Victory==partySurvived && route.Steps.Length==stepIndices.Length &&
+                ending.PostCombatHp.SequenceEqual(result.PartyCombatEndHp) && route.EnemyHp!=expectedEnemies
                 ?$"compact:enemy_hp:{expectedEnemies}:{route.EnemyHp}|{diagnostic}"
                 :diagnostic;
-            return null;
         }
-
-        if (!(ending.AfterVictoryHp??ending.PostCombatHp).SequenceEqual(result.PartyPostCombatHp))
-        {
+        else if (!(ending.AfterVictoryHp??ending.PostCombatHp).SequenceEqual(result.PartyPostCombatHp))
             failure="CoopSolver route post-victory health differs from the packed search.";
-            return null;
-        }
-        if (!ending.CombatEndMaxHp!.SequenceEqual(result.PartyCombatEndMaxHp))
-        {
+        else if (!ending.CombatEndMaxHp!.SequenceEqual(result.PartyCombatEndMaxHp))
             failure="CoopSolver route ending max HP differs from the packed search.";
-            return null;
-        }
-        if (ending.UnrecoveredGold!=(result.Snapshot.UnrecoveredGold??0) ||
+        else if (ending.UnrecoveredGold!=(result.Snapshot.UnrecoveredGold??0) ||
             ending.UnrecoveredCards!=(result.Snapshot.UnrecoveredCards??0) ||
             ending.TheftCarrierEscaped!=result.TheftCarrierEscaped ||
             ending.EncounterGoldPercent!=result.EncounterGoldPercent)
-        {
             failure="CoopSolver route ending loot differs from the packed search.";
-            return null;
-        }
-        if (potionCursor!=result.PotionUses.Count || revivalCursor!=result.Revivals.Count)
-        {
+        else if (potionCursor!=result.PotionUses.Count || revivalCursor!=result.Revivals.Count)
             failure = "Packed route has extra resource events.";
-            return null;
-        }
-        return route with { PackedResult = result };
+        return failure==null ? route with { PackedResult = result }
+            : keepReplayedEnding && route.Risks.Length==0 ? route : null;
 
         bool ResourcesMatch(KernelSession before,KernelSession after,int step)
         {
@@ -212,21 +204,16 @@ internal static class PackedRouteReplay
                 if (pending.Count != 0)
                     throw new InvalidOperationException("Packed route left an unconsumed choice.");
                 observeAction?.Invoke(index,child);
-                if (!ResourcesMatch(parent,child,step))
-                {
-                    replayFailure=$"Packed route step {index + 1}, turn {action.Turn}, {action.Kind}/{model}: resource events.";
-                    return false;
-                }
                 var checkpoint = plan.ReplayStates?[step];
-                if (prefix && checkpoint == null)
+                if(difference==null)
                 {
-                    replayFailure = $"Packed prefix step {index + 1} has no exact observation.";
-                    return false;
-                }
-                if (checkpoint?.FirstDifference(child) is {} mismatch)
-                {
-                    replayFailure = $"Packed route step {index + 1}, turn {action.Turn}, {action.Kind}/{model}: {mismatch}.";
-                    return false;
+                    string? mismatch=!ResourcesMatch(parent,child,step)?"resource events":
+                        prefix && checkpoint==null?"missing exact observation":checkpoint?.FirstDifference(child);
+                    if(mismatch!=null)
+                    {
+                        difference=$"Packed route step {index + 1}, turn {action.Turn}, {action.Kind}/{model}: {mismatch}.";
+                        if(!keepReplayedEnding)return false;
+                    }
                 }
                 recipe = new TreeStep(move, guide.Digits(), receipt);
                 return true;
