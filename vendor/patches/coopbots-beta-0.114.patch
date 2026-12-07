@@ -6683,16 +6683,15 @@ index 4e5a004..f7648f7 100644
  using MegaCrit.Sts2.Core.ValueProps;
  using CoopBots.Kernel.Vendor.Engine.Common;
  using CoopBots.Kernel.Vendor.Engine.InCombat.Simulation;
-@@ -23,6 +24,8 @@ internal static partial class MonsterMoveEffects
+@@ -23,6 +24,7 @@ internal static partial class MonsterMoveEffects
      public static bool Supports(MonsterModel monster, string moveId)
      {
          return (monster.GetType().Name, moveId) is
-+            ("BowlbugRock", "HEADBUTT_MOVE") or
 +            ("TwoTailedRat", "SCRATCH_MOVE" or "DISEASE_BITE_MOVE") or
              ("SludgeSpinner", "OIL_SPRAY_MOVE") or
              ("SludgeSpinner", "RAGE_MOVE") or
              ("Flyconid", "VULNERABLE_SPORES_MOVE") or
-@@ -37,7 +40,6 @@ internal static partial class MonsterMoveEffects
+@@ -37,7 +39,6 @@ internal static partial class MonsterMoveEffects
              ("HauntedShip", "HAUNT_MOVE") or
              ("HunterKiller", "TENDERIZING_GOOP_MOVE") or
              ("Guardbot", "GUARD_MOVE") or
@@ -6700,7 +6699,7 @@ index 4e5a004..f7648f7 100644
              ("InfestedPrism", "PULSATE_MOVE") or
              ("KinFollower", "POWER_DANCE_MOVE") or
              ("KinPriest", "ORB_OF_FRAILTY_MOVE") or
-@@ -100,7 +102,7 @@ internal static partial class MonsterMoveEffects
+@@ -100,7 +101,7 @@ internal static partial class MonsterMoveEffects
              ("TheForgotten", "MIASMA") or
              ("OwlMagistrate", "JUDICIAL_FLIGHT" or "VERDICT") or
              ("CeremonialBeast", "STAMP_MOVE" or "BEAST_CRY_MOVE") or
@@ -6709,7 +6708,7 @@ index 4e5a004..f7648f7 100644
              ("LouseProgenitor", "WEB_CANNON_MOVE" or "CURL_AND_GROW_MOVE") or
              ("Tunneler", "BURROW_MOVE") or
              ("CubexConstruct", "CHARGE_UP_MOVE" or "REPEATER_BLAST_MOVE" or "REPEATER_BLAST_MOVE_2") or
-@@ -193,7 +195,7 @@ internal static partial class MonsterMoveEffects
+@@ -193,7 +194,7 @@ internal static partial class MonsterMoveEffects
          SimPlayerCombatState state = simulator.State.GetPlayerCombatState(targetPlayer);
          List<PredictedCard> cards = state.DrawPile.Cards
              .Concat(state.DiscardPile.Cards)
@@ -6718,7 +6717,7 @@ index 4e5a004..f7648f7 100644
              .ToList();
          if (cards.Count == 0)
              return;
-@@ -205,7 +207,7 @@ internal static partial class MonsterMoveEffects
+@@ -205,7 +206,7 @@ internal static partial class MonsterMoveEffects
              card => card.Preview.Enchantment is not Imbued
                  && card.Preview.Rarity is CardRarity.Common or CardRarity.Rare or CardRarity.Event,
              card => card.Preview.Enchantment is not Imbued
@@ -6727,7 +6726,7 @@ index 4e5a004..f7648f7 100644
              card => card.Preview.Rarity == CardRarity.Ancient || card.Preview.Enchantment is Imbued,
          ];
          foreach (Func<PredictedCard, bool> priority in priorities)
-@@ -217,7 +219,7 @@ internal static partial class MonsterMoveEffects
+@@ -217,7 +218,7 @@ internal static partial class MonsterMoveEffects
              break;
          }
  
@@ -6736,7 +6735,7 @@ index 4e5a004..f7648f7 100644
              ?? throw new InvalidOperationException("飞贼的偷牌候选非空但没有选中牌。");
          simulator.RemoveFromCombat(stolen);
          combat.RecordStolenCard(simulator);
-@@ -316,7 +318,7 @@ internal static partial class MonsterMoveEffects
+@@ -316,7 +317,7 @@ internal static partial class MonsterMoveEffects
                  // _hatched controls the native title and audio. Only IsHatched
                  // is captured as a combat field on a freshly observed creature.
                  foreach (PowerModel power in combat.EffectivePowers()
@@ -6745,7 +6744,7 @@ index 4e5a004..f7648f7 100644
                               .ToArray())
                  {
                      combat.SetPowerAmount(power, 0);
-@@ -455,11 +457,9 @@ internal static partial class MonsterMoveEffects
+@@ -455,11 +456,9 @@ internal static partial class MonsterMoveEffects
                          simulator.GainBlock(enemy, 15, ValueProp.Unpowered);
                  }
                  return true;
@@ -6759,7 +6758,7 @@ index 4e5a004..f7648f7 100644
                  combat.Apply<VitalSparkPower>(
                      move.Owner,
                      combat.GetMonsterStaticInt(move.Owner, "VitalSparkAmount"),
-@@ -496,10 +496,11 @@ internal static partial class MonsterMoveEffects
+@@ -496,10 +495,11 @@ internal static partial class MonsterMoveEffects
                  GainBlock(simulator, move.Owner, combat.GetMonsterStaticInt(move.Owner, "Slash2Block"));
                  return true;
              case ("LagavulinMatriarch", "SOUL_SIPHON_MOVE"):
@@ -6773,7 +6772,7 @@ index 4e5a004..f7648f7 100644
                  combat.Apply<StrengthPower>(move.Owner, 2, move.Owner);
                  return true;
              case ("LeafSlimeM", "STICKY_SHOT"):
-@@ -604,10 +605,11 @@ internal static partial class MonsterMoveEffects
+@@ -604,10 +604,11 @@ internal static partial class MonsterMoveEffects
                      move.Owner);
                  return true;
              case ("CeremonialBeast", "PLOW_MOVE"):
@@ -6789,7 +6788,7 @@ index 4e5a004..f7648f7 100644
                  return true;
              case ("CeremonialBeast", "CRUSH_MOVE"):
                  combat.Apply<StrengthPower>(
-@@ -765,7 +767,11 @@ internal static partial class MonsterMoveEffects
+@@ -765,7 +766,11 @@ internal static partial class MonsterMoveEffects
                  foreach (var partyTarget in targets)
                      Debuff<ChainsOfBindingPower>(combat, partyTarget, 3, move.Owner);
                  return true;
@@ -6801,7 +6800,7 @@ index 4e5a004..f7648f7 100644
                  foreach (var partyTarget in targets)
                      Debuff<FrailPower>(combat, partyTarget, 99, move.Owner);
                  foreach (var partyTarget in targets)
-@@ -777,7 +783,7 @@ internal static partial class MonsterMoveEffects
+@@ -777,7 +782,7 @@ internal static partial class MonsterMoveEffects
                  foreach (Creature enemy in combat.Enemies)
                  {
                      if (!ReferenceEquals(enemy, move.Owner))
@@ -6810,7 +6809,7 @@ index 4e5a004..f7648f7 100644
                  }
                  GainBlock(simulator, move.Owner, 20);
                  return true;
-@@ -843,6 +849,8 @@ internal static partial class MonsterMoveEffects
+@@ -843,6 +848,8 @@ internal static partial class MonsterMoveEffects
                  foreach (var partyTarget in targets)
                  {
                      simulator.AddToCombat<Beckon>(partyTarget, PileType.Draw, 1, null, CardPilePosition.Random);
@@ -6819,7 +6818,7 @@ index 4e5a004..f7648f7 100644
                      simulator.AddToCombat<Beckon>(partyTarget, PileType.Discard, 1, null);
                  }
                  return true;
-@@ -902,13 +910,15 @@ internal static partial class MonsterMoveEffects
+@@ -902,13 +909,15 @@ internal static partial class MonsterMoveEffects
                  }
                  }
                  combat.AdvanceAeonglassWitherUpgrade(move.Owner);
