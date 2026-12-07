@@ -40,6 +40,19 @@ index a963c97..07b9bfb 100644
      internal bool CaptureReplayState { get; init; }
      internal Action<Func<SolverResult>>? ObservePhaseRoute { get; init; }
      internal HotExecutionGraph.Reader? RetainedExecution { get; init; }
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotCatalog.Powers.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotCatalog.Powers.cs
+index 6114af8..d6702f0 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotCatalog.Powers.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotCatalog.Powers.cs
+@@ -292,7 +292,7 @@ internal static class HotPowerCatalog
+         arr[(int)HotPowerId.SlumberPower] = new(HotPowerId.SlumberPower, "SLUMBER_POWER", HotPowerDomain.Core, PowerType.Buff, PowerStackType.Counter, HotHookMask.AfterDamageReceived | HotHookMask.AfterTurnEnd, false, false, false, 0);
+         arr[(int)HotPowerId.SmoggyPower] = new(HotPowerId.SmoggyPower, "SMOGGY_POWER", HotPowerDomain.Core, PowerType.Debuff, PowerStackType.Single, HotHookMask.AfterCardPlayed | HotHookMask.AfterCardEnteredCombat | HotHookMask.AfterTurnEnd | HotHookMask.BeforeCardPlayed, false, false, false, 0);
+         arr[(int)HotPowerId.SmokestackPower] = new(HotPowerId.SmokestackPower, "SMOKESTACK_POWER", HotPowerDomain.Core, PowerType.Buff, PowerStackType.Counter, HotHookMask.AfterCardGenerated, false, false, false, 14);
+-        arr[(int)HotPowerId.SneakyPower] = new(HotPowerId.SneakyPower, "SNEAKY_POWER", HotPowerDomain.Core, PowerType.Buff, PowerStackType.Counter, HotHookMask.AfterCardPlayed, false, false, false, 0);
++        arr[(int)HotPowerId.SneakyPower] = new(HotPowerId.SneakyPower, "SNEAKY_POWER", HotPowerDomain.Core, PowerType.Buff, PowerStackType.Counter, HotHookMask.AlliedCardPlayed, false, false, false, 0);
+         arr[(int)HotPowerId.SoarPower] = new(HotPowerId.SoarPower, "SOAR_POWER", HotPowerDomain.Core, PowerType.Buff, PowerStackType.Single, HotHookMask.ModifyDamageMultiplicative, false, false, false, 0);
+         arr[(int)HotPowerId.SongPathPower] = new(HotPowerId.SongPathPower, "SONG_PATH_POWER", HotPowerDomain.Fool, PowerType.Buff, PowerStackType.Counter, HotHookMask.AfterCardPlayed, false, false, false, 12);
+         arr[(int)HotPowerId.SoulboundPower] = new(HotPowerId.SoulboundPower, "SOULBOUND_POWER", HotPowerDomain.Necrobinder, PowerType.Buff, PowerStackType.Counter, HotHookMask.AfterCardGenerated, false, false, false, 16);
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotDefinitions.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotDefinitions.cs
 index b50483d..7969897 100644
 --- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotDefinitions.cs
@@ -646,10 +659,182 @@ index f5e9eb0..8358581 100644
                      return;
              }
  
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.CardPlay.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.CardPlay.cs
+index 3c576ae..c4c4962 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.CardPlay.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.CardPlay.cs
+@@ -727,14 +727,14 @@ internal static partial class HotCombatEngine
+             }
+ 
+             // BeforeCardPlayed hook (powers, relics, dominion)
+-            ImitatedPlay? imitation = null;
++            AlliedCardPlay? alliedPlay = null;
+             if (playIndex == 0 && cardDef.Type == CardType.Power && HotTeamState.ActionWorld(scratch) is { } party)
+             {
+-                ulong watchers = party.CardPlayWatchers(s.PlayerSeat);
++                ulong watchers = party.CardPlayWatchers(s.PlayerSeat, attack: false);
+                 if (watchers != 0)
+-                    imitation = new ImitatedPlay(watchers, s.PlayerSeat);
++                    alliedPlay = new AlliedCardPlay(watchers, s.PlayerSeat, attack: false);
+             }
+-            if (imitation != null || (s.ActiveHookMask & (ulong)HotHookMask.BeforeCardPlayed) != 0 || rules.Dominion != HotDominionId.None)
++            if (alliedPlay != null || (s.ActiveHookMask & (ulong)HotHookMask.BeforeCardPlayed) != 0 || rules.Dominion != HotDominionId.None)
+             {
+                 HotHookArgs beforeArgs = new()
+                 {
+@@ -750,7 +750,7 @@ internal static partial class HotCombatEngine
+                     IsAutoPlay = isAutoPlay,
+                 };
+                 DispatchHooksCore(ref s, ref cold, rules, scratch, HotHookMask.BeforeCardPlayed, ref beforeArgs,
+-                    skipPlayerTurnStartListeners: false, phaseMask: 3, imitation);
++                    skipPlayerTurnStartListeners: false, phaseMask: 3, alliedPlay);
+                 if (scratch.NeedsChoice)
+                     return true;
+             }
+@@ -861,7 +861,13 @@ internal static partial class HotCombatEngine
+             }
+ 
+             // AfterCardPlayed hook (powers, relics, dominion)
+-            if (imitation != null || (s.ActiveHookMask & (ulong)HotHookMask.AfterCardPlayed) != 0 || rules.Dominion != HotDominionId.None)
++            if (cardDef.Type == CardType.Attack && HotTeamState.ActionWorld(scratch) is { } attackParty)
++            {
++                ulong watchers = attackParty.CardPlayWatchers(s.PlayerSeat, attack: true);
++                if (watchers != 0)
++                    alliedPlay = new AlliedCardPlay(watchers, s.PlayerSeat, attack: true);
++            }
++            if (alliedPlay != null || (s.ActiveHookMask & (ulong)HotHookMask.AfterCardPlayed) != 0 || rules.Dominion != HotDominionId.None)
+             {
+                 // STS2 0.113.1 CardCmd.cs:123-129: AutoPlay sets Resources.StarsSpent = 0 (BlackHolePower.cs:23 checks
+                 // StarsSpent > 0), while IvoryTile.cs:28 checks Resources.EnergyValue >= 3 (no vanilla AfterCardPlayed
+@@ -883,7 +889,7 @@ internal static partial class HotCombatEngine
+                     IsAutoPlay = isAutoPlay,
+                 };
+                 DispatchHooksCore(ref s, ref cold, rules, scratch, HotHookMask.AfterCardPlayed, ref afterArgs,
+-                    skipPlayerTurnStartListeners: false, phaseMask: 3, imitation);
++                    skipPlayerTurnStartListeners: false, phaseMask: 3, alliedPlay);
+                 if (scratch.NeedsChoice)
+                     return true;
+             }
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Imitation.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Imitation.cs
+index 44a56f0..eb2c486 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Imitation.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Imitation.cs
+@@ -15,7 +15,7 @@ internal static partial class HotCombatEngine
+             linkedSeat: HotPowerLink.Remote(teammate));
+     }
+ 
+-    private sealed class ImitatedPlay(ulong watchers, int sourceSeat)
++    private sealed class AlliedCardPlay(ulong watchers, int sourceSeat, bool attack)
+     {
+         private CopyRequest earlier;
+         private CopyRequest later;
+@@ -35,7 +35,7 @@ internal static partial class HotCombatEngine
+                     copy = new CopyRequest(state.Cards[index], rules, cold, sourceSeat);
+                 return;
+             }
+-            if (copy.Rules == null)
++            if (!attack && copy.Rules == null)
+                 return;
+ 
+             while (recipients != 0 && !scratch.NeedsChoice && !scratch.UnresolvedPowerOrigin)
+@@ -46,13 +46,23 @@ internal static partial class HotCombatEngine
+                 int playIndex = scratch.CurrentPlayIndex;
+                 int stars = scratch.LastStarsSpent;
+                 int block = scratch.CardBlockGainsInCurrentPlay;
+-                bool attack = scratch.AttackActive;
++                bool attackActive = scratch.AttackActive;
+                 bool damage = scratch.UnblockedDamageThisPlay;
+                 bool endSource = ConsumePlayerTurnEndRequest();
+                 try
+                 {
+-                    HotTeamState.ApplyToCardRecipient(ref state, ref cold, rules, scratch, seat, copy,
+-                        SettleImitatedCard);
++                    if (attack)
++                        HotTeamState.ApplyToCardRecipient(ref state, ref cold, rules, scratch, seat, HotPowerId.SneakyPower,
++                            static (ref CombatHotState recipient, ref HotColdSidecar? recipientCold,
++                                HotRules recipientRules, HotExecScratch work, HotPowerId power) =>
++                            {
++                                int amount = GetPowerAmountById(in recipient, recipientRules, 0, power);
++                                if (amount > 0)
++                                    GainBlockInternal(ref recipient, ref recipientCold, recipientRules, work, 0, amount,
++                                        isCardBlock: false, cardIdx: -1, cardDefId: 0, isUnpowered: true);
++                            });
++                    else
++                        HotTeamState.ApplyToCardRecipient(ref state, ref cold, rules, scratch, seat, copy, SettleImitatedCard);
+                 }
+                 finally
+                 {
+@@ -63,7 +73,7 @@ internal static partial class HotCombatEngine
+                     scratch.CurrentPlayIndex = playIndex;
+                     scratch.LastStarsSpent = stars;
+                     scratch.CardBlockGainsInCurrentPlay = block;
+-                    scratch.AttackActive = attack;
++                    scratch.AttackActive = attackActive;
+                     scratch.UnblockedDamageThisPlay = damage;
+                 }
+             }
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs
+index 08247db..d9b88ef 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs
+@@ -322,7 +322,7 @@ internal static partial class HotCombatEngine
+         ref HotHookArgs args,
+         bool skipPlayerTurnStartListeners,
+         byte phaseMask,
+-        ImitatedPlay? imitation = null,
++        AlliedCardPlay? alliedPlay = null,
+         TurnEndHookScope scope = TurnEndHookScope.All)
+     {
+         ulong bitMask = (ulong)hook;
+@@ -335,7 +335,7 @@ internal static partial class HotCombatEngine
+             (scratch.OmitEnemyPlayerEndListeners && hook is HotHookMask.BeforeTurnEnd or HotHookMask.AfterTurnEnd ||
+              scratch.OmitEnemyPlayerStartListeners && hook is HotHookMask.BeforeSideTurnStart or HotHookMask.AfterSideTurnStart);
+         bool hasMask = (s.ActiveHookMask & bitMask) != 0;
+-        if (!hasMask && imitation == null && (!runNonPlayerPhase || rules.Dominion == HotDominionId.None))
++        if (!hasMask && alliedPlay == null && (!runNonPlayerPhase || rules.Dominion == HotDominionId.None))
+             return;
+ 
+         HotRules? prevRules = HotPiles.PushActiveRules(rules);
+@@ -345,7 +345,7 @@ internal static partial class HotCombatEngine
+ 
+         // Exact STS2 0.113.1 CombatState.IterateHookListeners order:
+         // 1. Player Powers (ownerSlot == 0) -> 2. Player Relics -> 3. Non-player Powers (ownerSlot != 0) -> 4. Dread Dominion.
+-        if (hasMask || imitation != null)
++        if (hasMask || alliedPlay != null)
+         {
+             if (IsReadOnlyModifierHook(hook))
+             {
+@@ -444,7 +444,7 @@ internal static partial class HotCombatEngine
+                 }
+ 
+                 // Earlier allies act before the source's local listeners.
+-                imitation?.Dispatch(ref s, ref cold, rules, scratch, hook, args.CardUid, beforeActor: true);
++                alliedPlay?.Dispatch(ref s, ref cold, rules, scratch, hook, args.CardUid, beforeActor: true);
+                 if (scratch.NeedsChoice)
+                     return;
+ 
+@@ -520,7 +520,7 @@ internal static partial class HotCombatEngine
+                     }
+                 }
+ 
+-                imitation?.Dispatch(ref s, ref cold, rules, scratch, hook, args.CardUid, beforeActor: false);
++                alliedPlay?.Dispatch(ref s, ref cold, rules, scratch, hook, args.CardUid, beforeActor: false);
+                 if (scratch.NeedsChoice)
+                     return;
+ 
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
-index 9c0ebd8..45762ab 100644
+index 9c0ebd8..818c386 100644
 --- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
+@@ -12,7 +12,7 @@ internal sealed partial class HotTeamState
+ {
+     private sealed record Seat(HotRules Rules, byte[] Bytes, HotColdSidecar? Cold,
+         (uint CombatId, short Count)[] PoweredHits, bool Alive, bool PendingSetup, bool Participates, bool Ready, bool CanUndo, int FilledPotions, ushort RootPotionsUsed = 0, int ExplicitPotionsUsed = 0,
+-        int OptionalPotionCost = 0, int OptionalPotionsUsed = 0, int WorkspaceRow = -1, bool HasTank = false, bool HasIntercept = false, ulong CoveredBy = 0, bool HasSurrounded = false, int SoulSource = -1, ulong WatchedSeats = 0, ulong HookMask = 0);
++        int OptionalPotionCost = 0, int OptionalPotionsUsed = 0, int WorkspaceRow = -1, bool HasTank = false, bool HasIntercept = false, ulong CoveredBy = 0, bool HasSurrounded = false, int SoulSource = -1, ulong WatchedSeats = 0, bool WatchesAttacks = false, ulong HookMask = 0);
+ 
+     private const HotCombatFlags SharedFlags = HotCombatFlags.IsInProgress |
+         HotCombatFlags.BattlewornDummyTimedOut | HotCombatFlags.EncounterGoldForfeited |
 @@ -67,6 +67,7 @@ internal sealed partial class HotTeamState
      }
  
@@ -667,3 +852,38 @@ index 9c0ebd8..45762ab 100644
                  throw new HotUnsupportedEffectException(string.Join(", ", coverage.UnsupportedReasons));
              if (!root.Rules.Monsters.Select(def => (def.Entry, def.StateKind, def.MachineIndex))
                  .SequenceEqual(first.Rules.Monsters.Select(def => (def.Entry, def.StateKind, def.MachineIndex))))
+@@ -421,13 +422,14 @@ internal sealed partial class HotTeamState
+         return count;
+     }
+ 
+-    internal ulong CardPlayWatchers(int source)
++    internal ulong CardPlayWatchers(int source, bool attack)
+     {
+         ulong matches = 0;
+         ulong sourceBit = 1UL << source;
+         for (int seat = 0; seat < seats.Length; seat++)
+         {
+-            if (seats[seat].Alive && (seats[seat].WatchedSeats & sourceBit) != 0)
++            if (seat != source && seats[seat].Alive &&
++                (attack ? seats[seat].WatchesAttacks : (seats[seat].WatchedSeats & sourceBit) != 0))
+                 matches |= 1UL << seat;
+         }
+         return matches;
+@@ -830,6 +832,8 @@ internal sealed partial class HotTeamState
+             }
+         }
+         ulong watchedSeats = 0;
++        bool watchesAttacks = (state.ActiveHookMask & (ulong)HotHookMask.AlliedCardPlayed) != 0 &&
++            HotCombatEngine.GetPowerAmountById(in state, rules, 0, HotPowerId.SneakyPower) > 0;
+         if ((state.ActiveHookMask & (ulong)HotHookMask.AlliedCardPlayed) != 0)
+         {
+             ushort imitation = rules.GetPowerDefId(HotPowerId.ImitationLearningPower);
+@@ -868,7 +872,7 @@ internal sealed partial class HotTeamState
+             ExplicitPotionsUsed: previousSeat?.ExplicitPotionsUsed ?? 0,
+             OptionalPotionCost: previousSeat?.OptionalPotionCost ?? 0,
+             OptionalPotionsUsed: previousSeat?.OptionalPotionsUsed ?? 0,
+-            WorkspaceRow: workspaceRow, HasTank: hasTank, HasIntercept: hasIntercept, CoveredBy: coveredBy, HasSurrounded: hasSurrounded, SoulSource: soulSource, WatchedSeats: watchedSeats, HookMask: hookMask);
++            WorkspaceRow: workspaceRow, HasTank: hasTank, HasIntercept: hasIntercept, CoveredBy: coveredBy, HasSurrounded: hasSurrounded, SoulSource: soulSource, WatchedSeats: watchedSeats, WatchesAttacks: watchesAttacks, HookMask: hookMask);
+     }
+ 
+     internal ulong SoulboundRecipients(int creator)
