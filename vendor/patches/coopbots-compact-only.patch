@@ -27,7 +27,7 @@ index 184df7d..ee662d5 100644
 +            }
              if (model is null || selected.Contains(model) || CardChoiceSupport.ChoiceCardKey(model) != token.StateKey) return null;
 diff --git a/src/CoopBots.Kernel/KernelPlanningState.Facts.cs b/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
-index 5626275..b30b6c8 100644
+index 5626275..5d27574 100644
 --- a/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
 +++ b/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
 @@ -58,2 +58,14 @@ public sealed partial class KernelSession
@@ -69,6 +69,11 @@ index 5626275..b30b6c8 100644
 +                    continue;
 +                }
                  if (entry.Model is SubroutinePower or StranglePower or OblivionPower
+@@ -511,3 +538,3 @@ public sealed partial class KernelSession
+                 "_drawNextTurn", "_skipNextDurationTick", "_skipNextMove",
+-                "_pressureGunBonus", "_steamEruptionDamage", "_steamEruptionPhases",
++                "_steamEruptionDamage", "_steamEruptionPhases",
+                 "_aeonglassAdditionalStrength", "_aeonglassWitherUpgradeCount",
 @@ -709,2 +736,5 @@ public sealed partial class KernelSession
              "_createdThroughForge" => owner == typeof(SovereignBlade),
 +            // Sandpit uses these to interpolate its creature positions. Its
@@ -219,7 +224,7 @@ index 6bc96b7..c2a5aa0 100644
 -        // Vanilla ends a player's turn when the player is killed, which is not simulated here.
          return !HasPendingChoice;
 diff --git a/src/CoopBots.Kernel/Vendor/Prediction/BranchMonsterAi.cs b/src/CoopBots.Kernel/Vendor/Prediction/BranchMonsterAi.cs
-index 494ff15..6e691ef 100644
+index 494ff15..943ae76 100644
 --- a/src/CoopBots.Kernel/Vendor/Prediction/BranchMonsterAi.cs
 +++ b/src/CoopBots.Kernel/Vendor/Prediction/BranchMonsterAi.cs
 @@ -2,2 +2,4 @@ using MegaCrit.Sts2.Core.Entities.Creatures;
@@ -227,30 +232,75 @@ index 494ff15..6e691ef 100644
 +using MegaCrit.Sts2.Core.Models.Monsters;
 +using MegaCrit.Sts2.Core.Models.Powers;
  using MegaCrit.Sts2.Core.MonsterMoves;
-@@ -50,2 +52,6 @@ internal sealed record BranchMonsterStaticSnapshot(
+@@ -46,2 +48,5 @@ internal sealed record BranchMonsterStaticSnapshot(
+         Dictionary<string, string> conditionals = new(StringComparer.Ordinal);
++        int baseMultiClawCount = monster is TestSubject
++            ? MonsterValueReader.ReadInt(monster, "BaseMultiClawCount")
++            : 0;
+         foreach (MonsterState state in machine.States.Values)
+@@ -50,2 +55,10 @@ internal sealed record BranchMonsterStaticSnapshot(
              {
 +                // Capture the static part of Dread and read its Dexterity at the
 +                // point of use, after any simulated Miasma or other stat changes.
 +                int dexterity = monster is TheForgotten && move.Id == "DREAD"
 +                    ? monster.Creature.GetPowerAmount<DexterityPower>() : 0;
++                int? staticDamage = monster is WaterfallGiant && move.Id == "PRESSURE_GUN_MOVE"
++                    ? MonsterValueReader.ReadInt(monster, "BasePressureGunDamage") : null;
++                int? staticRepeats = monster is TestSubject && move.Id == "MULTI_CLAW_MOVE"
++                    ? baseMultiClawCount : null;
                  attacks[move.Id] = move.Intents
-@@ -53,3 +59,3 @@ internal sealed record BranchMonsterStaticSnapshot(
+@@ -53,4 +66,4 @@ internal sealed record BranchMonsterStaticSnapshot(
                      .Select(attack => new BranchMonsterAttack(
 -                        Math.Max(0, (int)(attack.DamageCalc?.Invoke() ?? 0m)),
-+                        Math.Max(0, (int)(attack.DamageCalc?.Invoke() ?? 0m) - dexterity),
-                         Math.Max(1, attack.Repeats)))
-@@ -147,2 +153,11 @@ internal static class BranchMonsterAi
+-                        Math.Max(1, attack.Repeats)))
++                        Math.Max(0, staticDamage ?? ((int)(attack.DamageCalc?.Invoke() ?? 0m) - dexterity)),
++                        Math.Max(1, staticRepeats ?? attack.Repeats)))
+                     .ToArray();
+@@ -80,5 +93,2 @@ internal sealed record BranchMonsterStaticSnapshot(
          }
-+        if (state.Monster is TheForgotten && state.Current.Id == "DREAD")
-+        {
-+            int dexterity = combat.GetAmount<DexterityPower>(state.Monster.Creature);
-+            for (int index = 0; index < hits.Count; index++)
-+            {
-+                int damage = Math.Max(0, hits[index].BaseDamage + dexterity);
-+                hits[index] = new ForecastAttackHit(damage, damage);
-+            }
-+        }
-         return new ForecastMove(state.Monster.Creature, state.Current, hits);
+-        int baseMultiClawCount = monster.GetType().Name == "TestSubject"
+-            ? MonsterValueReader.ReadInt(monster, "BaseMultiClawCount")
+-            : 0;
+         return new BranchMonsterStaticSnapshot(
+@@ -130,8 +140,4 @@ internal static class BranchMonsterAi
+     {
+-        if (!state.Static.AttacksByMove.TryGetValue(
+-                state.Current.Id,
+-                out IReadOnlyList<BranchMonsterAttack>? attacks))
+-        {
+-            attacks = [];
+-        }
++        var attacks = CurrentAttackSpecs(state, combat, out var repeatOverride);
++        Creature owner = state.Monster.Creature;
+         List<ForecastAttackHit> hits = [];
+@@ -139,11 +145,19 @@ internal static class BranchMonsterAi
+         {
+-            int repeats = state.Monster.GetType().Name == "TestSubject"
+-                && state.Current.Id == "MULTI_CLAW_MOVE"
+-                    ? state.Static.TestSubjectBaseMultiClawCount
+-                        + combat.GetMonsterInt(state.Monster.Creature, "_extraMultiClawCount")
+-                    : attack.Repeats;
+-            for (int index = 0; index < Math.Max(repeats, 1); index++)
+-                hits.Add(new ForecastAttackHit(attack.BaseDamage, attack.BaseDamage));
++            int damage = combat.AdjustMonsterMoveDamage(owner, state.Current.Id, attack.BaseDamage);
++            for (int index = 0; index < Math.Max(repeatOverride ?? attack.Repeats, 1); index++)
++                hits.Add(new ForecastAttackHit(damage, attack.BaseDamage));
+         }
+-        return new ForecastMove(state.Monster.Creature, state.Current, hits);
++        return new ForecastMove(owner, state.Current, hits);
++    }
++
++    internal static IReadOnlyList<BranchMonsterAttack> CurrentAttackSpecs(
++        BranchMonsterAiState state, SimulatedCombatState combat, out int? repeatOverride)
++    {
++        repeatOverride = null;
++        if (!state.Static.AttacksByMove.TryGetValue(state.Current.Id, out var attacks) || attacks.Count == 0)
++            return Array.Empty<BranchMonsterAttack>();
++        if (state.Monster is TestSubject && state.Current.Id == "MULTI_CLAW_MOVE")
++            repeatOverride = state.Static.TestSubjectBaseMultiClawCount
++                + combat.GetMonsterInt(state.Monster.Creature, "_extraMultiClawCount");
++        return attacks;
+     }
 diff --git a/src/CoopBots.Kernel/Vendor/Prediction/CardEffectSpecRegistry.cs b/src/CoopBots.Kernel/Vendor/Prediction/CardEffectSpecRegistry.cs
 index e430708..b5f6727 100644
 --- a/src/CoopBots.Kernel/Vendor/Prediction/CardEffectSpecRegistry.cs
@@ -509,6 +559,34 @@ index 8ba8f3f..e666307 100644
 -            ("Wriggler", "NASTY_BITE_MOVE")
 +            ("SneakyGremlin", "TACKLE_MOVE")
  #endif
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/PlanReplayState.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/PlanReplayState.cs
+index 9834404..caefe9a 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/PlanReplayState.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/PlanReplayState.cs
+@@ -63,3 +63,4 @@ internal sealed partial class PlanReplayState
+             var creature = enemy.Vital;
+-            if (creature.CurrentHp > 0 && (creature.Flags & HotCreatureFlags.Escaped) == 0)
++            if ((creature.CurrentHp > 0 || enemy.DeathPhase == HotDeathPhase.Reviving)
++                && (creature.Flags & HotCreatureFlags.Escaped) == 0)
+                 enemies.Add(new Enemy(creature.CombatId, Vital(creature),
+@@ -164,3 +165,3 @@ internal sealed partial class PlanReplayState
+ 
+-        int living = 0;
++        int activeEnemies = 0;
+         foreach (var creature in combat.Enemies)
+@@ -168,5 +169,5 @@ internal sealed partial class PlanReplayState
+             var state = simulator.State.GetCreature(creature);
+-            if (state.CurrentHp <= 0)
++            if (state.CurrentHp <= 0 && !combat.CanPerformMonsterMove(simulator, creature))
+                 continue;
+-            living++;
++            activeEnemies++;
+             string move = combat.TryGetForcedMoveId(creature, out var forced)
+@@ -190,3 +191,3 @@ internal sealed partial class PlanReplayState
+         }
+-        if (living != enemies.Length)
++        if (activeEnemies != enemies.Length)
+             return "enemy roster";
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs
 index aca148b..bd6add4 100644
 --- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs
@@ -708,6 +786,26 @@ index 02e4436..6aa5d3a 100644
 +                continue;
 +            int count = fatal.Count(creature => creature != player.Creature);
              if (count <= 0)
+diff --git a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.Fork.cs b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.Fork.cs
+index 34bbb99..8175a3a 100644
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.Fork.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.Fork.cs
+@@ -39,3 +39,2 @@ internal sealed partial class SimulatedCombatState
+             _skipNextMove = _skipNextMove?.Fork(),
+-            _pressureGunBonus = _pressureGunBonus?.Fork(),
+             _steamEruptionDamage = _steamEruptionDamage?.Fork(),
+diff --git a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.MonsterState.cs b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.MonsterState.cs
+index e217cd6..a811639 100644
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.MonsterState.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.MonsterState.cs
+@@ -119,2 +119,3 @@ internal sealed partial class SimulatedCombatState
+             "TestSubject" => $"{GetMonsterInt(creature, "_respawns")},{GetMonsterInt(creature, "_extraMultiClawCount")}",
++            "WaterfallGiant" => GetMonsterInt(creature, "_currentPressureGunDamage").ToString(),
+             "Tunneler" => Bool("_isStunned"),
+@@ -138,2 +139,3 @@ internal sealed partial class SimulatedCombatState
+             "TestSubject" => $"{MonsterValueReader.ReadInt(monster, "_respawns")},{MonsterValueReader.ReadInt(monster, "_extraMultiClawCount")}",
++            "WaterfallGiant" => MonsterValueReader.ReadInt(monster, "_currentPressureGunDamage").ToString(),
+             "Tunneler" => Bool("_isStunned"),
 diff --git a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.RelicTurnStart.cs b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.RelicTurnStart.cs
 index 08bac72..56531dd 100644
 --- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.RelicTurnStart.cs
@@ -717,10 +815,14 @@ index 08bac72..56531dd 100644
 +        simulator.SynchronizePowerAmountPredictionStates();
          return false;
 diff --git a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
-index 5f451fd..29253ff 100644
+index 5f451fd..e367a20 100644
 --- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
 +++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
-@@ -1078,14 +1078,20 @@ internal sealed partial class SimulatedCombatState
+@@ -201,3 +201,2 @@ internal sealed partial class SimulatedCombatState
+     private ForkableSet<Creature>? _skipNextMove;
+-    private ForkableDictionary<Creature, int>? _pressureGunBonus;
+     private ForkableDictionary<Creature, int>? _steamEruptionDamage;
+@@ -1078,14 +1077,20 @@ internal sealed partial class SimulatedCombatState
      {
 -        ThieveryPower? source = GetPower<ThieveryPower>(owner);
 -        if (source?.Target?.Player is not { } target
@@ -752,11 +854,43 @@ index 5f451fd..29253ff 100644
 +            LosePlayerGold(target, stolen);
 +        }
      }
-@@ -1351,2 +1357,4 @@ internal sealed partial class SimulatedCombatState
+@@ -1351,2 +1356,4 @@ internal sealed partial class SimulatedCombatState
  
 +    public void CompletePlayerSideTurnStart() => _rampartGrantedRound = null;
 +
      public bool ShouldClearBlock(Creature owner)
+@@ -1489,20 +1496,12 @@ internal sealed partial class SimulatedCombatState
+     public void IncreasePressureGun(Creature owner, int amount)
+-    {
+-        _pressureGunBonus ??= [];
+-        _pressureGunBonus[owner] = _pressureGunBonus.GetValueOrDefault(owner) + amount;
+-    }
++        => SetMonsterInt(owner, "_currentPressureGunDamage", GetMonsterInt(owner, "_currentPressureGunDamage") + amount);
+ 
+     public int AdjustMonsterMoveDamage(Creature owner, string moveId, int damage)
+-    {
+-        if (owner.Monster?.GetType().Name == "TheForgotten" && moveId == "DREAD")
++        => (owner.Monster, moveId) switch
+         {
+-            int rootDexterity = _rootPowerAmounts.GetValueOrDefault((owner, typeof(DexterityPower)));
+-            return damage + GetAmount<DexterityPower>(owner) - rootDexterity;
+-        }
+-        if (moveId == "PRESSURE_GUN_MOVE")
+-            return damage + (_pressureGunBonus?.GetValueOrDefault(owner) ?? 0);
+-        if (moveId == "EXPLODE_MOVE")
+-            return _steamEruptionDamage?.GetValueOrDefault(owner, damage) ?? damage;
+-        return damage;
+-    }
++            (TheForgotten, "DREAD") => Math.Max(0, damage + GetAmount<DexterityPower>(owner)),
++            (WaterfallGiant, "PRESSURE_GUN_MOVE") => GetMonsterInt(owner, "_currentPressureGunDamage"),
++            (_, "EXPLODE_MOVE") => _steamEruptionDamage?.GetValueOrDefault(owner, damage) ?? damage,
++            _ => damage,
++        };
+ 
+@@ -2452,3 +2451,2 @@ internal sealed partial class SimulatedCombatState
+         AddCreatureSet(ref fingerprint, 'S', _skipNextMove);
+-        AddCreatureIntMap(ref fingerprint, 'G', _pressureGunBonus);
+         AddCreatureIntMap(ref fingerprint, 'R', _steamEruptionDamage);
 diff --git a/src/CoopBots.Kernel/Vendor/Prediction/CardPileOnPlaySupport.cs b/src/CoopBots.Kernel/Vendor/Prediction/CardPileOnPlaySupport.cs
 index 0c745e0..b440e75 100644
 --- a/src/CoopBots.Kernel/Vendor/Prediction/CardPileOnPlaySupport.cs

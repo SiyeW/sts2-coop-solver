@@ -6336,51 +6336,6 @@ index ea1e754..0f9bc2b 100644
  
          var predictedRelics = validRelics.Take(relic.DynamicVars["Relics"].IntValue).ToList();
          var tips = predictedRelics.ToPredictionHoverTips().ToList();
-diff --git a/src/CoopBots.Kernel/Vendor/Prediction/BranchMonsterAi.cs b/src/CoopBots.Kernel/Vendor/Prediction/BranchMonsterAi.cs
-index 494ff15..9578a72 100644
---- a/src/CoopBots.Kernel/Vendor/Prediction/BranchMonsterAi.cs
-+++ b/src/CoopBots.Kernel/Vendor/Prediction/BranchMonsterAi.cs
-@@ -128,26 +128,28 @@ internal static class BranchMonsterAi
- 
-     public static ForecastMove CurrentMove(BranchMonsterAiState state, SimulatedCombatState combat)
-     {
--        if (!state.Static.AttacksByMove.TryGetValue(
--                state.Current.Id,
--                out IReadOnlyList<BranchMonsterAttack>? attacks))
--        {
--            attacks = [];
--        }
-+        var attacks = CurrentAttackSpecs(state, combat, out var repeatOverride);
-         List<ForecastAttackHit> hits = [];
-         foreach (BranchMonsterAttack attack in attacks)
-         {
--            int repeats = state.Monster.GetType().Name == "TestSubject"
--                && state.Current.Id == "MULTI_CLAW_MOVE"
--                    ? state.Static.TestSubjectBaseMultiClawCount
--                        + combat.GetMonsterInt(state.Monster.Creature, "_extraMultiClawCount")
--                    : attack.Repeats;
--            for (int index = 0; index < Math.Max(repeats, 1); index++)
-+            for (int index = 0; index < Math.Max(repeatOverride ?? attack.Repeats, 1); index++)
-                 hits.Add(new ForecastAttackHit(attack.BaseDamage, attack.BaseDamage));
-         }
-         return new ForecastMove(state.Monster.Creature, state.Current, hits);
-     }
- 
-+    internal static IReadOnlyList<BranchMonsterAttack> CurrentAttackSpecs(
-+        BranchMonsterAiState state, SimulatedCombatState combat, out int? repeatOverride)
-+    {
-+        repeatOverride = null;
-+        if (!state.Static.AttacksByMove.TryGetValue(state.Current.Id, out var attacks) || attacks.Count == 0)
-+            return Array.Empty<BranchMonsterAttack>();
-+        if (state.Monster.GetType().Name == "TestSubject" && state.Current.Id == "MULTI_CLAW_MOVE")
-+            repeatOverride = state.Static.TestSubjectBaseMultiClawCount
-+                + combat.GetMonsterInt(state.Monster.Creature, "_extraMultiClawCount");
-+        return attacks;
-+    }
-+
-     public static BranchMonsterAiState Advance(
-         BranchMonsterAiState source,
-         CombatPredictionSimulator simulator,
 diff --git a/src/CoopBots.Kernel/Vendor/Prediction/CalculatedVarSpecRegistry.cs b/src/CoopBots.Kernel/Vendor/Prediction/CalculatedVarSpecRegistry.cs
 index 9b553e8..71206a4 100644
 --- a/src/CoopBots.Kernel/Vendor/Prediction/CalculatedVarSpecRegistry.cs
