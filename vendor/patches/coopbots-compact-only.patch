@@ -2219,7 +2219,7 @@ index acee8ef..c2b4544 100644
                              }
                              for (int t = 0; t < cnt; t++)
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
-index b41474b..52150b5 100644
+index b41474b..baae254 100644
 --- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
 @@ -229,10 +229,12 @@ internal static partial class HotCombatEngine
@@ -2409,9 +2409,11 @@ index b41474b..52150b5 100644
                  if ((s.CombatFlags & HotCombatFlags.OtherPlayerAlive)!=0)
                  {
                      s.Energy=0;
-@@ -2164,11 +2245,7 @@ internal static partial class HotCombatEngine
+@@ -2163,12 +2244,9 @@ internal static partial class HotCombatEngine
+             if (!deferPlayerCleanup)
                  RemoveAllPowersForOwner(ref s, 0);
              s.OrbCount = 0;
++            s.OrbCapacity = 0;
              if ((s.CombatFlags & HotCombatFlags.HasOsty) != 0 && (s.Osty.Flags & HotCreatureFlags.Alive) != 0)
 -            {
 -                s.Osty.CurrentHp = 0;
