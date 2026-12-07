@@ -168,14 +168,7 @@ internal static partial class Ui
         {
             string details=raw[(separator+1)..].Trim();
             if(details.StartsWith("compact:",StringComparison.Ordinal))
-            {
-                var parts=details.Split(':',3);
-                if(parts.Length==3)
-                {
-                    string caption=Text("compact.error."+parts[1]);
-                    return parts[2].Length==0?caption:caption+WarningPunctuation("："+parts[2]);
-                }
-            }
+                return CompactWarning(details);
             if(legacyStatuses.TryGetValue(details,out var reason))
                 return Text(keyForPrefix)+Text(reason);
             if(keyForPrefix=="status.055")
@@ -188,6 +181,45 @@ internal static partial class Ui
             return WarningTitle(Text(keyForPrefix));
         }
         return WarningPunctuation(Status(raw));
+    }
+
+    private static readonly Regex compactEnemyCapacity=new(
+        @"\bEnemy count (?<count>[0-9]+) exceeds (?:HotLimits\.MaxEnemies \()?(?<limit>[0-9]+)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static string CompactWarning(string details)
+    {
+        var parts=details.Split(':',3);
+        if(parts.Length!=3)return Text("compact.error.position");
+        string kind=parts[1], detail=parts[2];
+        if(kind=="enemy_hp")
+        {
+            var values=detail.Split('|',2)[0].Split(':',2);
+            if(values.Length==2 && int.TryParse(values[0],out int expected) && int.TryParse(values[1],out int actual))
+                return Text("compact.error.enemy_hp",expected,actual);
+            return Text("compact.error.replay");
+        }
+        if(kind=="capacity")
+        {
+            var match=compactEnemyCapacity.Match(detail);
+            if(match.Success)
+                return Text("compact.error.enemy_limit",match.Groups["count"].Value,match.Groups["limit"].Value);
+        }
+
+        string? subject=null;
+        if(kind is "effect" or "action")
+        {
+            subject=kind=="effect"?RouteEffectName(detail):null;
+            string source=detail.Split(" / ",2,StringSplitOptions.None)[0];
+            int prefix=source.IndexOf('.');
+            if(subject==null && ModelEntry(prefix<0?source:source[(prefix+1)..]) is {} entry)
+            {
+                foreach(string table in new[]{"cards","potions","powers","relics"})
+                    if((subject=EffectTitle(table,entry+".title"))!=null)break;
+            }
+        }
+        string caption=Text("compact.error."+kind);
+        return subject==null?caption:WarningPunctuation(caption+" · "+subject);
     }
 
     private static string? RouteEffectName(string details)

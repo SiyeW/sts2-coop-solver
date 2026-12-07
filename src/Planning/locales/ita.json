@@ -1,9 +1,11 @@
 {
-  "compact.error.position": "Impossibile leggere la posizione attuale",
-  "compact.error.capacity": "Capacità del motore compatto superata",
+  "compact.error.position": "Impossibile leggere la posizione",
+  "compact.error.capacity": "Capacità di simulazione superata",
   "compact.error.effect": "Effetto non gestito",
   "compact.error.replay": "Verifica del percorso fallita",
   "compact.error.action": "Impossibile riprendere dall’azione eseguita",
+  "compact.error.enemy_hp": "PS nemici non corrispondenti: previsione {0}, verifica {1}",
+  "compact.error.enemy_limit": "Troppi nemici: {0}/{1}",
   "settings.author": "Di-{0}",
   "settings.project_github": "Progetto su GitHub",
   "settings.bug_report": "Segnala un bug",

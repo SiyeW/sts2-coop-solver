@@ -1,9 +1,11 @@
 {
-  "compact.error.position": "La position actuelle ne peut pas être lue",
-  "compact.error.capacity": "Capacité du moteur compact dépassée",
+  "compact.error.position": "Position illisible",
+  "compact.error.capacity": "Capacité de simulation dépassée",
   "compact.error.effect": "Effet non pris en charge",
   "compact.error.replay": "Échec de la vérification du parcours",
   "compact.error.action": "Impossible de reprendre après cette action",
+  "compact.error.enemy_hp": "PV ennemis divergents : prévision {0}, vérification {1}",
+  "compact.error.enemy_limit": "Trop d’ennemis : {0}/{1}",
   "settings.author": "Par-{0}",
   "settings.project_github": "Projet sur GitHub",
   "settings.bug_report": "Signaler un bug",

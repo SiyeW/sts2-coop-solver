@@ -1,9 +1,11 @@
 {
-  "compact.error.position": "อ่านสถานะการต่อสู้ปัจจุบันไม่ได้",
-  "compact.error.capacity": "สถานะเกินความจุของเอนจิน",
+  "compact.error.position": "อ่านสถานะการต่อสู้ไม่ได้",
+  "compact.error.capacity": "เกินความจุของการจำลอง",
   "compact.error.effect": "ไม่รองรับเอฟเฟกต์นี้",
   "compact.error.replay": "ตรวจสอบเส้นทางไม่สำเร็จ",
   "compact.error.action": "คำนวณต่อจากการกระทำจริงไม่ได้",
+  "compact.error.enemy_hp": "พลังชีวิตศัตรูไม่ตรงกัน: คาดการณ์ {0} ตรวจสอบ {1}",
+  "compact.error.enemy_limit": "ศัตรูมากเกินไป: {0}/{1}",
   "settings.author": "โดย-{0}",
   "settings.project_github": "โครงการบน GitHub",
   "settings.bug_report": "แจ้งบั๊ก",
