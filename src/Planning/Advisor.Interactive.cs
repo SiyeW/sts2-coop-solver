@@ -724,7 +724,10 @@ internal sealed partial class Advisor
             }
             // All renderers run on this thread. Publish the exact output
             // applied here so a newer worker result cannot replace only its status.
-            presentedSearch=update;
+            presentedSearch=update is {Result:null,Preview:null} && previous?.Generation==generation &&
+                previous.Preview is {VerifiedPrefix:true} confirmed
+                ? update with {Preview=confirmed}
+                : update;
             if(previous?.Exhausted!=update.Exhausted || previous?.MinimumLossProven!=update.MinimumLossProven)
                 (owner??this).nextHud=0;
             ReadRequestedSuffix(update.RequestedSuffixVerified,update.SuffixFailed);
@@ -797,7 +800,7 @@ internal sealed partial class Advisor
         ReuseConfirmedRound(model,value);
         if(preparedNextPlan is {} prepared && root!=null && root.TurnNumber>=preparedNextRound)
         {
-            owner!.dependencyGraphs.ReusePreparedRound(model,prepared,root.TurnNumber);
+            owner!.dependencyGraphs.ReusePreparedRound(model,prepared,root.TurnNumber,preparedNextPriorCards);
             ClearPreparedRound();
         }
         bool reconciled=pendingCheckVisible && lastTrim.Length>0;

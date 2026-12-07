@@ -1,15 +1,39 @@
 diff --git a/src/CoopBots.Kernel/KernelPlanningState.Facts.cs b/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
-index 5626275..2e6cb48 100644
+index 5626275..b30b6c8 100644
 --- a/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
 +++ b/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
-@@ -228,2 +228,6 @@ public sealed partial class KernelSession
+@@ -58,2 +58,14 @@ public sealed partial class KernelSession
+ 
++    private void AppendStolenDeckCards(StringBuilder text, List<CardModel> references)
++    {
++        if (Combat.UnrecoveredLoot(simulator).Cards == 0) return;
++        foreach (var power in Combat.EffectivePowers())
++        {
++            if (power is not SwipePower { StolenCard.DeckVersion: {} deck } swipe) continue;
++            text.Append(";stolen-deck-card=").Append(swipe.Owner.CombatId).Append('/')
++                .Append(swipe.Target?.CombatId).Append('/').Append(deck.Id.Entry);
++            references.Add(deck);
++        }
++    }
++
+     // These nine receipts count damage/recovery and resources since this
+@@ -228,2 +240,6 @@ public sealed partial class KernelSession
                  }
 +                else if (power is CurlUpPower)
 +                {
 +                    // Its card latch is in-flight only. Settled roots have none.
 +                }
                  else if (RequiredPowerStates.TryGetValue(power.GetType(), out var required))
-@@ -307,2 +311,7 @@ public sealed partial class KernelSession
+@@ -268,2 +284,8 @@ public sealed partial class KernelSession
+                 }
++                else if (power is SwipePower)
++                {
++                    // On death Swipe restores the permanent deck card to the
++                    // original owner. The removed combat copy is only used by
++                    // the hover tip. The deck card is tracked independently.
++                }
+                 else if (power is NemesisPower)
+@@ -307,2 +329,7 @@ public sealed partial class KernelSession
                  if (entry.Model is GigantificationPower && GigantificationPowerMirrors.IsSettledState(entry.Value)) continue;
 +                if (entry.Value is CurlUpPredictionState curlUp)
 +                {
@@ -17,12 +41,49 @@ index 5626275..2e6cb48 100644
 +                    continue;
 +                }
                  if (entry.Model is SubroutinePower or StranglePower or OblivionPower
-@@ -709,2 +718,5 @@ public sealed partial class KernelSession
+@@ -709,2 +736,5 @@ public sealed partial class KernelSession
              "_createdThroughForge" => owner == typeof(SovereignBlade),
 +            // Sandpit uses these to interpolate its creature positions. Its
 +            // countdown and target are already in the ordinary power facts.
 +            "_initialAmount" or "_initialTargetPosition" => owner == typeof(SandpitPower),
              "_extraHoverTips" => owner == typeof(MegaCrit.Sts2.Core.Models.Relics.DustyTome) ||
+diff --git a/src/CoopBots.Kernel/KernelPlanningState.cs b/src/CoopBots.Kernel/KernelPlanningState.cs
+index 914bf0b..efba2b1 100644
+--- a/src/CoopBots.Kernel/KernelPlanningState.cs
++++ b/src/CoopBots.Kernel/KernelPlanningState.cs
+@@ -13,4 +13,6 @@ public sealed class KernelPlanningState
+     private readonly CardModel[] physicalCards;
++    private readonly int permanentReferencesStart;
+     private readonly string? reuseFailure;
+-    internal KernelPlanningState(object battle, string semantics, CardModel[] physicalCards, bool reusable, string? reuseFailure = null)
++    internal KernelPlanningState(object battle, string semantics, CardModel[] physicalCards, int permanentReferencesStart,
++        bool reusable, string? reuseFailure = null)
+     {
+@@ -19,2 +21,3 @@ public sealed class KernelPlanningState
+         this.physicalCards = physicalCards;
++        this.permanentReferencesStart = permanentReferencesStart;
+         Reusable = reusable;
+@@ -51,2 +54,3 @@ public sealed class KernelPlanningState
+     {
++        if (permanentReferencesStart != other.permanentReferencesStart) return false;
+         if (!Reusable || !other.Reusable || !ReferenceEquals(battle, other.battle)
+@@ -69,3 +73,3 @@ public sealed class KernelPlanningState
+             var counterpart = other.physicalCards[i];
+-            if (priorCards.Contains(card) || priorCards.Contains(counterpart))
++            if (i >= permanentReferencesStart || priorCards.Contains(card) || priorCards.Contains(counterpart))
+             {
+@@ -101,2 +105,4 @@ public sealed class KernelPlanningState
+             return $"cacheMissAxis=card-count field=physical-card-count expected={physicalCards.Length} actual={other.physicalCards.Length}";
++        if (permanentReferencesStart != other.permanentReferencesStart)
++            return "cacheMissAxis=card-reference field=permanent-card-count";
+         for (var i = 0; i < physicalCards.Length; i++)
+@@ -233,3 +239,5 @@ public sealed partial class KernelSession
+         string? reuseFailure = null;
+-        return new(liveRoot, text.ToString(), cards.ToArray(),
++        int permanentReferencesStart = cards.Count;
++        AppendStolenDeckCards(text, cards);
++        return new(liveRoot, text.ToString(), cards.ToArray(), permanentReferencesStart,
+             Qualify(mechanismsAvailable, "facts-unavailable", ref reuseFailure)
 diff --git a/src/CoopBots.Kernel/KernelTurns.cs b/src/CoopBots.Kernel/KernelTurns.cs
 index ac42fd5..68d43e6 100644
 --- a/src/CoopBots.Kernel/KernelTurns.cs
@@ -813,7 +874,7 @@ index 77a512d..54f7ee6 100644
          IsBossEncounter = rules.IsBossEncounter || root.IsActEndingBoss;
          IsEliteEncounter = rules.IsEliteEncounter;
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs
-index 25fabfc..1ee7373 100644
+index 25fabfc..b63adef 100644
 --- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs
 @@ -135,7 +135,26 @@ internal static partial class HotSearchCoordinator
@@ -872,7 +933,41 @@ index 25fabfc..1ee7373 100644
          HotEvalLookup evalLookup = new(rootBundle.Rules);
  
          long liveSolveCeilingMs = (long)Math.Round(
-@@ -1822,7 +1860,7 @@ internal static partial class HotSearchCoordinator
+@@ -1367,6 +1405,7 @@ internal static partial class HotSearchCoordinator
+         HotRouteKey bestCompletedTurnOngoingKey = default;
+         int bestCompletedTurnOngoingTurn = -1;
+         bool hasCompletedTurnOngoing = false;
++        bool publishedHandoffPreview = false;
+ 
+         int bestMidTurnOngoingId = -1;
+         HotRouteKey bestMidTurnOngoingKey = default;
+@@ -1734,6 +1773,25 @@ internal static partial class HotSearchCoordinator
+                         ref incumbentUpdates,
+                         ref stopTargetReached,alternatives);
+ 
++                    // A turn handoff has already consumed its forced first action.
++                    // Publish a completed following turn as soon as a wave finds
++                    // a playable route. That preview does not update the frontier
++                    // or the final completed-turn score.
++                    if (onCompletedTurnPreview != null && !publishedHandoffPreview && !hasVictory &&
++                        hotPolicy.RequiredFirst is { Kind: HotActionKind.EndTurn } && nextTurnCandidates.Count > 0)
++                    {
++                        int previewId = -1, previewTurn = -1;
++                        HotRouteKey previewKey = default;
++                        bool hasPreview = false;
++                        UpdateBestCompletedTurnOngoing(nextTurnCandidates, nodeArena, in hotPolicy,
++                            ref previewId, ref previewKey, ref previewTurn, ref hasPreview, requirePlayedAction: true);
++                        if (hasPreview)
++                        {
++                            onCompletedTurnPreview(previewId, previewKey, stats, searchedTurns);
++                            publishedHandoffPreview = true;
++                        }
++                    }
++
+                     if (stopTargetReached)
+                         break;
+ 
+@@ -1822,7 +1880,7 @@ internal static partial class HotSearchCoordinator
                      && turnLayer == 0
                      && activeFrontier.Count > 0
                      && !budget.IsCanceled;
@@ -881,7 +976,7 @@ index 25fabfc..1ee7373 100644
                      && activeFrontier.Count > 0
                      && !budget.IsCanceled
                      && ((nextTurnCandidates.Count < effectiveTurnBoundaryWidth && !budget.IsTimeExpired) || emergencyTurn0StandPat))
-@@ -1898,7 +1936,9 @@ internal static partial class HotSearchCoordinator
+@@ -1898,7 +1956,9 @@ internal static partial class HotSearchCoordinator
                          ref hasCompletedTurnOngoing);
                  }
  
@@ -892,7 +987,7 @@ index 25fabfc..1ee7373 100644
                  {
                      onCompletedTurnPreview(bestCompletedTurnOngoingId, bestCompletedTurnOngoingKey, stats, searchedTurns);
                      onCompletedTurnPreview = null;
-@@ -2417,8 +2457,10 @@ internal static partial class HotSearchCoordinator
+@@ -2417,8 +2477,10 @@ internal static partial class HotSearchCoordinator
              if (!HotPotionPolicy.SatisfiesHardConstraints(in key, in hotPolicy))
                  continue;
  
@@ -905,6 +1000,43 @@ index 25fabfc..1ee7373 100644
              {
                  hasVictory = true;
                  bestVictoryId = nid;
+@@ -2561,12 +2623,15 @@ internal static partial class HotSearchCoordinator
+         ref int bestId,
+         ref HotRouteKey bestKey,
+         ref int bestTurn,
+-        ref bool hasBest)
++        ref bool hasBest,
++        bool requirePlayedAction = false)
+     {
+         for (int i = 0; i < nodes.Count; i++)
+         {
+             int nid = nodes[i];
+             ref readonly HotSearchNode node = ref nodeArena.GetRef(nid);
++            if (requirePlayedAction && !ContainsPlayedAction(nodeArena,nid))
++                continue;
+             HotRouteKey key = HotRouteQuality.Capture(in node, in hotPolicy);
+             if (!key.Survives || !HotPotionPolicy.SatisfiesHardConstraints(in key, in hotPolicy))
+                 continue;
+@@ -2585,6 +2650,19 @@ internal static partial class HotSearchCoordinator
+         }
+     }
+ 
++    private static bool ContainsPlayedAction(HotNodeArena arena, int node)
++    {
++        for (int id = node; id >= 0;)
++        {
++            ref readonly var current = ref arena.GetRef(id);
++            if (current.ParentId < 0) break;
++            if (current.Action.Kind is HotActionKind.PlayCard or HotActionKind.UsePotion)
++                return true;
++            id = current.ParentId;
++        }
++        return false;
++    }
++
+     private static void UpdateBestOngoing(
+         List<int> nodes,
+         HotNodeArena nodeArena,
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotFoolTarot.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotFoolTarot.cs
 index 79f9d45..c3fea28 100644
 --- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotFoolTarot.cs

@@ -6,6 +6,7 @@ using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using CoopBots.Kernel;
+using MegaCrit.Sts2.Core.Models;
 
 namespace CoopSolver;
 
@@ -66,7 +67,7 @@ internal sealed class RouteGraphBook
     {
         if(line.HasVerifiedRoute)sources.GetValue(plan,_=>new(plan,root,line));
     }
-    internal void ReusePreparedRound(HudPlan plan,HudPlan prepared,int number)
+    internal void ReusePreparedRound(HudPlan plan,HudPlan prepared,int number,IReadOnlySet<CardModel>? priorCards)
     {
         if(!sources.TryGetValue(plan,out var current) || !sources.TryGetValue(prepared,out var previous) ||
             !previous.Results.TryGetValue(number,out var verified) || verified?.Entry.Start is not {} expected)
@@ -82,7 +83,7 @@ internal sealed class RouteGraphBook
         var seats=current.Root.Party.Select(player=>player.NetId).ToArray();
         var predicted=expected.PlanningState(seats);
         var observed=current.Root.PlanningState(seats);
-        if(!predicted.Matches(observed))return;
+        if(!predicted.Matches(observed,priorCards))return;
         var entry=verified.Entry with {Round=round,PrefixActions=0,Start=current.Root};
         if(current.Results.TryAdd(number,new(Build(current,entry),entry)))
             Interlocked.Increment(ref revision);
