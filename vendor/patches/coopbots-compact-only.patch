@@ -1,3 +1,20 @@
+diff --git a/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs b/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs
+index 4e5a004..8122fd8 100644
+--- a/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs
+@@ -22,4 +22,8 @@ internal static partial class MonsterMoveEffects
+ 
++    private static bool IsKnownNoOp(MonsterModel monster, string moveId)
++        => moveId == "NOTHING_MOVE" && monster is BattleFriendV1 or BattleFriendV2 or BattleFriendV3;
++
+     public static bool Supports(MonsterModel monster, string moveId)
+     {
++        if (IsKnownNoOp(monster, moveId)) return true;
+         return (monster.GetType().Name, moveId) is
+@@ -245,2 +249,3 @@ internal static partial class MonsterMoveEffects
+         combat.ResolveReviveMove(simulator, move.Owner, id);
++        if (IsKnownNoOp(monster, id)) return true;
+         if (id == "STUNNED")
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/SearchPolicySnapshot.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/SearchPolicySnapshot.cs
 index a963c97..07b9bfb 100644
 --- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/SearchPolicySnapshot.cs
