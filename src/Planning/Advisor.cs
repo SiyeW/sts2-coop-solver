@@ -81,7 +81,7 @@ internal sealed partial class Advisor(SceneTree tree)
     {
         try
         {
-            if(searchEnabled)SearchFramePacing.ObserveFrame();
+            SearchFramePacing.ObserveFrame(searchEnabled);
             Update();SaveLearnedWeights();AdvanceArchivedChoices();
             FlushRouteArchive();liveAdvisor?.FlushRouteArchive();AdvancePlayback();
             if(tickError!=null && Environment.TickCount64-tickErrorAt>2000){tickError=null;nextHud=0;}
