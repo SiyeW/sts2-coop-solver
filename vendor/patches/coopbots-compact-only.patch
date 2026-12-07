@@ -153,14 +153,18 @@ index 4e5a004..436fc68 100644
 +        if (IsKnownNoOp(monster, id)) return true;
          if (id == "STUNNED")
 diff --git a/src/CoopBots.Kernel/Vendor/Prediction/ReviewedMonsterAttacks.cs b/src/CoopBots.Kernel/Vendor/Prediction/ReviewedMonsterAttacks.cs
-index 8ba8f3f..bbaa7c2 100644
+index 8ba8f3f..6cc5e3a 100644
 --- a/src/CoopBots.Kernel/Vendor/Prediction/ReviewedMonsterAttacks.cs
 +++ b/src/CoopBots.Kernel/Vendor/Prediction/ReviewedMonsterAttacks.cs
-@@ -78,5 +78,17 @@ internal static class ReviewedMonsterAttacks
+@@ -21,2 +21,3 @@ internal static class ReviewedMonsterAttacks
+             ("Byrdonis", "PECK_MOVE" or "SWOOP_MOVE") or
++            ("CalcifiedCultist" or "DampCultist", "DARK_STRIKE_MOVE") or
+             ("Chomper", "CLAMP_MOVE") or
+@@ -78,17 +79,25 @@ internal static class ReviewedMonsterAttacks
              ("TwigSlimeS", "TACKLE_MOVE") or
 +            ("Wriggler", "NASTY_BITE_MOVE") or
              ("VineShambler", "CHOMP_MOVE" or "SWIPE_MOVE") or
-+            ("Crusher", "THRASH_MOVE") or
++            ("Crusher", "THRASH_MOVE" or "ENLARGING_STRIKE_MOVE") or
 +            ("FakeMerchantMonster", "SWIPE_MOVE") or
 +            ("FuzzyWurmCrawler", "ACID_GOOP" or "FIRST_ACID_GOOP") or
 +            ("MechaKnight", "CHARGE_MOVE") or
@@ -172,31 +176,34 @@ index 8ba8f3f..bbaa7c2 100644
              ("Zapbot", "ZAP")
 -#if !COOPSOLVER_GAME_STABLE
 +#if COOPSOLVER_GAME_STABLE
-+            or ("Rocket", "TARGETING_RETICLE_MOVE")
++            or ("Rocket", "TARGETING_RETICLE_MOVE" or "PRECISION_BEAM_MOVE")
 +#else
              or
-@@ -86,3 +98,3 @@ internal static class ReviewedMonsterAttacks
+             ("BygoneEffigy", "SLASHES_MOVE") or
+-            ("CalcifiedCultist", "DARK_STRIKE_MOVE") or
+             ("CeremonialBeast", "STOMP_MOVE") or
              ("CrossbowRubyRaider", "FIRE_MOVE") or
 -            ("Crusher", "ENLARGING_STRIKE_MOVE" or "THRASH_MOVE") or
-+            ("Crusher", "ENLARGING_STRIKE_MOVE") or
              ("CubexConstruct", "EXPEL_MOVE") or
-@@ -91,4 +103,3 @@ internal static class ReviewedMonsterAttacks
+-            ("DampCultist", "DARK_STRIKE_MOVE") or
+             ("DevotedSculptor", "SAVAGE_MOVE") or
              ("Entomancer", "SPEAR_MOVE") or
 -            ("FakeMerchantMonster", "SPEW_COINS_MOVE" or "SWIPE_MOVE") or
 -            ("FuzzyWurmCrawler", "ACID_GOOP" or "FIRST_ACID_GOOP") or
 +            ("FakeMerchantMonster", "SPEW_COINS_MOVE") or
              ("InfestedPrism", "JAB_MOVE_2") or
-@@ -101,8 +112,6 @@ internal static class ReviewedMonsterAttacks
+@@ -101,8 +110,6 @@ internal static class ReviewedMonsterAttacks
              ("MagiKnight", "MAGIC_BOMB") or
 -            ("MechaKnight", "CHARGE_MOVE" or "HEAVY_CLEAVE_MOVE") or
 +            ("MechaKnight", "HEAVY_CLEAVE_MOVE") or
              ("MultiAttackMoveMonster", "POKE") or
 -            ("PhantasmalGardener", "BITE_MOVE" or "FLAIL_MOVE" or "LASH_MOVE") or
              ("PhrogParasite", "LASH_MOVE") or
-             ("Rocket", "CALCULATING_MOVE" or "PRECISE_SMASH_MOVE" or "ROCKET_CLAW_MOVE") or
+-            ("Rocket", "CALCULATING_MOVE" or "PRECISE_SMASH_MOVE" or "ROCKET_CLAW_MOVE") or
 -            ("SewerClam", "JET_MOVE") or
++            ("Rocket", "CALCULATING_MOVE" or "PRECISE_SMASH_MOVE" or "PRECISE_SMASH_MOVE_2" or "ROCKET_CLAW_MOVE") or
              ("SingleAttackMoveMonster", "POKE") or
-@@ -114,6 +123,3 @@ internal static class ReviewedMonsterAttacks
+@@ -114,6 +121,3 @@ internal static class ReviewedMonsterAttacks
              ("ToughEgg", "NIBBLE_MOVE") or
 -            ("TrackerRubyRaider", "HOUNDS_MOVE") or
 -            ("Tunneler", "BITE_MOVE" or "FROM_BELOW_MOVE") or
@@ -1084,7 +1091,7 @@ index f5e9eb0..eb34f6f 100644
                      ushort sandpitDefId = rules.GetPowerDefId(HotPowerId.SandpitPower);
                      if (sandpitDefId != 0)
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotPotions.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotPotions.cs
-index 4f182ac..051d326 100644
+index 4f182ac..cde579b 100644
 --- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotPotions.cs
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotPotions.cs
 @@ -188,6 +188,7 @@ internal static class HotPotions
@@ -1182,7 +1189,7 @@ index 4f182ac..051d326 100644
                  break;
  
              case HotCustomPotionId.EnergyPotion:
-@@ -448,26 +446,8 @@ internal static class HotPotions
+@@ -448,26 +446,9 @@ internal static class HotPotions
              }
  
              case HotCustomPotionId.FoulPotion:
@@ -1204,13 +1211,14 @@ index 4f182ac..051d326 100644
 -                        continue;
 -                    HotCombatEngine.DealDamage(ref s, ref cold, rules, scratch, dealerSlot: 0, targetSlot: (byte)(3 + eSlot), baseDamage: dmg, isPoweredAttack: false);
 -                }
-+                HotCombatEngine.DamageAllNonPets(ref s, ref cold, rules, scratch, PrimaryOrDefault(def, 12));
++                HotCombatEngine.DamagePlayerParty(ref s, ref cold, rules, scratch, PrimaryOrDefault(def, 12),
++                    dealerSeat: s.PlayerSeat, includeEnemies: true);
                  break;
 -            }
  
              case HotCustomPotionId.FruitJuice:
                  HotCombatEngine.GainMaxHp(ref s, ref cold, rules, scratch, targetSlot: 0, amount: PrimaryOrDefault(def, 5));
-@@ -577,13 +557,13 @@ internal static class HotPotions
+@@ -577,13 +558,13 @@ internal static class HotPotions
              {
                  Span<ushort> pick = stackalloc ushort[1];
                  if (TakeRandomDistinct(rules.CombatCharacterAttackPool, 1, ref s.Rng[(int)HotRngStream.CombatCardGeneration], pick) > 0)
@@ -1227,7 +1235,7 @@ index 4f182ac..051d326 100644
                  break;
              }
  
-@@ -599,7 +579,7 @@ internal static class HotPotions
+@@ -599,7 +580,7 @@ internal static class HotPotions
                  if (soulId != 0)
                  {
                      for (int i = 0; i < soulCount && !HotCombatEngine.IsOverOrEnding(in s) && !scratch.NeedsChoice; i++)
@@ -1236,7 +1244,7 @@ index 4f182ac..051d326 100644
                  }
                  break;
              }
-@@ -758,7 +738,7 @@ internal static class HotPotions
+@@ -758,7 +739,7 @@ internal static class HotPotions
          HotRules rules,
          HotExecScratch scratch,
          ushort[] pool,
@@ -1245,7 +1253,7 @@ index 4f182ac..051d326 100644
      {
          if (pool.Length == 0 || optionCount <= 0)
              return;
-@@ -780,7 +760,7 @@ internal static class HotPotions
+@@ -780,7 +761,7 @@ internal static class HotPotions
              return;
          }
          if (sel.Kind == HotChoiceKind.GeneratedCard && sel.CardDefId != 0 && sel.CardDefId < rules.Cards.Length)
@@ -1254,7 +1262,7 @@ index 4f182ac..051d326 100644
      }
  
      private static void ExecuteEntropicBrew(
-@@ -920,7 +900,7 @@ internal static class HotPotions
+@@ -920,7 +901,7 @@ internal static class HotPotions
          HotRules rules,
          HotExecScratch scratch,
          ushort cardDefId,
@@ -1263,7 +1271,7 @@ index 4f182ac..051d326 100644
      {
          if (cardDefId == 0 || cardDefId >= rules.Cards.Length || HotCombatEngine.IsOverOrEnding(in s))
              return;
-@@ -945,18 +925,7 @@ internal static class HotPotions
+@@ -945,18 +926,7 @@ internal static class HotPotions
              HotCombatEngine.ApplyUpgradeKeywords(ref card, def.CardId);
          HotCombatEngine.InitFreshCardPrivate(ref card, def);
          SetCardFreeThisTurn(ref card, ref cold);
@@ -1283,7 +1291,7 @@ index 4f182ac..051d326 100644
      }
  
      /// <summary>
-@@ -971,7 +940,7 @@ internal static class HotPotions
+@@ -971,7 +941,7 @@ internal static class HotPotions
          ref HotRngState rng,
          Span<ushort> dst)
      {
@@ -1363,7 +1371,7 @@ index acee8ef..46cb29d 100644
                      {
                          s.Growth[0]++;
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
-index b41474b..6e5fdfa 100644
+index b41474b..26f9c03 100644
 --- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
 @@ -324,11 +324,12 @@ internal static partial class HotCombatEngine
@@ -1435,34 +1443,35 @@ index b41474b..6e5fdfa 100644
              if (scratch.NeedsChoice)
              {
                  t_lastHitTotalPlusOverkill = hitTotalPlusOverkill;
-@@ -702,6 +729,57 @@ internal static partial class HotCombatEngine
+@@ -702,6 +729,58 @@ internal static partial class HotCombatEngine
          return unblockedDamage;
      }
  
-+    internal static void DamageAllNonPets(ref CombatHotState state, ref HotColdSidecar? cold,
-+        HotRules rules, HotExecScratch scratch, int damage)
++    internal static void DamagePlayerParty(ref CombatHotState state, ref HotColdSidecar? cold,
++        HotRules rules, HotExecScratch scratch, int damage, int dealerSeat = -1, bool includeEnemies = false)
 +    {
-+        int source = state.PlayerSeat;
++        byte localDealer = dealerSeat < 0 ? (byte)0xFF : (byte)0;
 +        var party = HotTeamState.ActionWorld(scratch);
 +        Span<byte> enemies = stackalloc byte[HotLimits.MaxEnemies];
-+        int enemyCount = SnapshotLivingEnemies(in state, enemies);
++        int enemyCount = includeEnemies ? SnapshotLivingEnemies(in state, enemies) : 0;
 +        var hits = new List<DamageSettlement>((party?.PlayerCount ?? 1) + enemyCount);
 +
 +        // Native area damage applies every HP/block change before invoking
 +        // post-hit effects, then lets death prevention and death hooks settle.
 +        if (party == null)
-+            DealDamageInternal(ref state, ref cold, rules, scratch, 0, 0, damage, false, false, -1, 0, batch: hits);
++            DealDamageInternal(ref state, ref cold, rules, scratch, localDealer, 0, damage, false, false, -1, 0, batch: hits);
 +        else
 +            for (int seat = 0; seat < party.PlayerCount && CanSettle(); seat++)
-+                HotTeamState.ApplyToCardRecipient(ref state, ref cold, rules, scratch, seat, (source, damage, hits),
++                HotTeamState.ApplyToCardRecipient(ref state, ref cold, rules, scratch, seat, (dealerSeat, damage, hits),
 +                    static (ref CombatHotState target, ref HotColdSidecar? targetCold, HotRules targetRules,
-+                        HotExecScratch work, (int Source, int Damage, List<DamageSettlement> Hits) group) =>
++                        HotExecScratch work, (int DealerSeat, int Damage, List<DamageSettlement> Hits) group) =>
 +                        DealDamageInternal(ref target, ref targetCold, targetRules, work,
-+                            target.PlayerSeat == group.Source ? (byte)0 : HotPowerLink.Remote(group.Source),
++                            group.DealerSeat < 0 ? (byte)0xFF
++                                : target.PlayerSeat == group.DealerSeat ? (byte)0 : HotPowerLink.Remote(group.DealerSeat),
 +                            0, group.Damage, false, false, -1, 0, batch: group.Hits));
 +
 +        for (int i = 0; i < enemyCount && CanSettle(); i++)
-+            DealDamageInternal(ref state, ref cold, rules, scratch, 0, (byte)(3 + enemies[i]),
++            DealDamageInternal(ref state, ref cold, rules, scratch, localDealer, (byte)(3 + enemies[i]),
 +                damage, false, false, -1, 0, batch: hits);
 +
 +        foreach (var hit in hits)
@@ -1552,7 +1561,7 @@ index 44a56f0..eb2c486 100644
                  }
              }
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs
-index 08247db..b117ee8 100644
+index 08247db..63d55a3 100644
 --- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs
 @@ -322,8 +322,9 @@ internal static partial class HotCombatEngine
@@ -1643,6 +1652,48 @@ index 08247db..b117ee8 100644
                  || (powerId == HotPowerId.TaintedPower && args.Side == HotCombatSide.Enemy))
              {
                  RemovePowerAt(ref s, powerIdx);
+@@ -3539,11 +3566,15 @@ internal static partial class HotCombatEngine
+             case HotPowerId.YouAreMinePower:
+                 if (ownerSlot == 0 && s.PlayerTurnNumber >= 2)
+                 {
+-                    RemovePowerAt(ref s, powerIdx);
+-                    s.ActiveHookMask = RecomputeActiveHookMask(in s, rules);
+                     ApplyPowerById(ref s, ref cold, rules, scratch, 0, 0xFF, HotPowerId.WeakPower, amount);
+                     ApplyPowerById(ref s, ref cold, rules, scratch, 0, 0xFF, HotPowerId.VulnerablePower, amount);
+                     ApplyPowerById(ref s, ref cold, rules, scratch, 0, 0xFF, HotPowerId.FrailPower, amount);
++                    int currentIndex = FindPowerIndex(in s, ownerSlot, rules.GetPowerDefId(powerId));
++                    if (currentIndex >= 0)
++                    {
++                        RemovePowerAt(ref s, currentIndex);
++                        s.ActiveHookMask = RecomputeActiveHookMask(in s, rules);
++                    }
+                 }
+                 break;
+ 
+@@ -3950,20 +3981,9 @@ internal static partial class HotCombatEngine
+                 if (ownerSlot == args.TargetSlot
+                     && ownerSlot >= 3
+                     && (uint)(ownerSlot - 3) < (uint)s.EnemyCount
+-                    && amount > 0
+-                    && (s.Player.Flags & HotCreatureFlags.Alive) != 0
+-                    && s.Player.CurrentHp > 0)
+-                {
+-                    DealDamage(
+-                        ref s,
+-                        ref cold,
+-                        rules,
+-                        scratch,
+-                        dealerSlot: 0xFF,
+-                        targetSlot: 0,
+-                        baseDamage: amount,
+-                        isPoweredAttack: false,
+-                        isUnblockable: false);
++                    && amount > 0)
++                {
++                    DamagePlayerParty(ref s, ref cold, rules, scratch, amount);
+                 }
+                 break;
+ 
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotExecScratch.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotExecScratch.cs
 index 11c3d77..1ee3de7 100644
 --- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotExecScratch.cs

@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$GameData,
-    [Parameter(Mandatory)][string]$MonsterImporter
+    [Parameter(Mandatory)][string]$MonsterImporter,
+    [string]$ReplayImporter
 )
 
 $ErrorActionPreference = 'Stop'
@@ -21,33 +22,39 @@ try {
     foreach ($type in $module.GetTypes()) {
         if ($type.Namespace -eq 'MegaCrit.Sts2.Core.Models.Monsters') { $types[$type.Name] = $type }
     }
-    $source = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $MonsterImporter).Path)
-    $dictionary = [regex]::Match($source, '(?s)StaticMonsterIntMembers\s*=\s*new.*?\{(.*?)\};')
-    if (!$dictionary.Success) { throw 'Missing StaticMonsterIntMembers table.' }
-    $activeEntries = [regex]::Replace($dictionary.Groups[1].Value,
-        '(?ms)^#if COOPSOLVER_GAME_STABLE\r?\n(.*?)^#else\r?\n(.*?)^#endif',
-        { param($conditional) $conditional.Groups[$branch].Value })
+    $tables = [ordered]@{ StaticMonsterIntMembers = $MonsterImporter }
+    if ($ReplayImporter) { $tables.StaticIntMembers = $ReplayImporter }
+    $rows = @(foreach ($table in $tables.GetEnumerator()) {
+        $source = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $table.Value).Path)
+        $dictionary = [regex]::Match($source, '(?s)\b' + $table.Key + '\s*=\s*new.*?\{(.*?)\};')
+        if (!$dictionary.Success) { throw "Missing $($table.Key) table." }
+        $activeEntries = [regex]::Replace($dictionary.Groups[1].Value,
+            '(?ms)^#if COOPSOLVER_GAME_STABLE\r?\n(.*?)^#else\r?\n(.*?)^#endif',
+            { param($conditional) $conditional.Groups[$branch].Value })
+        $entries = [regex]::Matches($activeEntries, '\["([^"]+)"\] = \[([^\]]+)\]')
+        if (!$entries.Count) { throw "No required monster members found in $($table.Key)." }
 
-    $rows = @(foreach ($entry in [regex]::Matches($activeEntries, '\["([^"]+)"\] = \[([^\]]+)\]')) {
-        $model = $entry.Groups[1].Value
-        foreach ($column in [regex]::Matches($entry.Groups[2].Value, '"([^"]+)"')) {
-            $name = $column.Groups[1].Value
-            $member = $null
-            for ($type = $types[$model]; $type -and !$member;) {
-                $member = $type.Fields | Where-Object Name -eq $name | Select-Object -First 1
-                if (!$member) { $member = $type.Properties | Where-Object Name -eq $name | Select-Object -First 1 }
-                if (!$type.BaseType -or $type.BaseType.Scope.Name -ne $module.Name) { break }
-                $type = $type.BaseType.Resolve()
-            }
-            [pscustomobject]@{
-                Model = $model
-                Member = $name
-                Found = $null -ne $member
-                Type = if ($member) { ($member.FieldType ?? $member.PropertyType).FullName }
+        foreach ($entry in $entries) {
+            $model = $entry.Groups[1].Value
+            foreach ($column in [regex]::Matches($entry.Groups[2].Value, '"([^"]+)"')) {
+                $name = $column.Groups[1].Value
+                $member = $null
+                for ($type = $types[$model]; $type -and !$member;) {
+                    $member = $type.Fields | Where-Object Name -eq $name | Select-Object -First 1
+                    if (!$member) { $member = $type.Properties | Where-Object Name -eq $name | Select-Object -First 1 }
+                    if (!$type.BaseType -or $type.BaseType.Scope.Name -ne $module.Name) { break }
+                    $type = $type.BaseType.Resolve()
+                }
+                [pscustomobject]@{
+                    Table = $table.Key
+                    Model = $model
+                    Member = $name
+                    Found = $null -ne $member
+                    Type = if ($member) { ($member.FieldType ?? $member.PropertyType).FullName }
+                }
             }
         }
     })
-    if (!$rows.Count) { throw 'No required monster members found in the importer.' }
     $missing = @($rows | Where-Object { !$_.Found })
     [pscustomobject]@{ Game = $build.version; Count = $rows.Count; Missing = $missing; Rows = $rows } |
         ConvertTo-Json -Depth 5
