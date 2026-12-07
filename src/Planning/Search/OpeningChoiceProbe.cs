@@ -110,10 +110,12 @@ internal sealed class OpeningChoiceProbe
     {
         Meter.BeginRoot(root);
         var search = new PackedGameplaySearch(input,root,Meter,lease:new PackedWorkLease(true,
-            ()=>!cancelled && !memory.Waiting(active:true),memory.Trees));
+            ()=>!cancelled && !memory.Waiting(active:true),memory.Trees),
+            acceptOpening:choices=>Accepts(OpeningMenus(choices),alreadyChosen,localOffer));
         var players=root.Party.Select(player=>player.NetId).ToArray();
         var priorCards=root.PlanningState(players).CardIdentities();
         Hot.SolverResult? inspected = null;
+        PackedGameplaySearch.ReplayedEnding? replayedEnding = null;
         try
         {
             while (!cancelled)
@@ -124,10 +126,18 @@ internal sealed class OpeningChoiceProbe
                     inspected = candidate;
                     KernelChoice[] opening = [];
                     KernelSession? prepared = null;
-                    var line = PackedRouteReplay.Convert(root,candidate,out _,observeOpening:position=>prepared=position,
-                        observeOpeningChoices:choices=>opening=OpeningMenus(choices));
-                    if (line is {Ending.Verified:true} && Accepts(opening,alreadyChosen,localOffer))
+                    var line = PackedRouteReplay.Convert(root,candidate,out var error,observeOpening:position=>prepared=position,
+                        observeOpeningChoices:choices=>opening=OpeningMenus(choices),keepReplayedEnding:true);
+                    if(error!=null && candidate.CombatOutcome!=Hot.HotCombatOutcome.Ongoing)
+                        search.ReportBranchError(PackedGameplaySearch.ReplayError(error));
+                    if (line is {Ending.Verified:true,Risks.Length:0} && Accepts(opening,alreadyChosen,localOffer))
                         Publish(line,prepared,priorCards,opening,players);
+                }
+                if(search.Recovered is {} replayed && !ReferenceEquals(replayed,replayedEnding))
+                {
+                    replayedEnding=replayed;
+                    Publish(replayed.Line,replayed.Prepared,priorCards,OpeningMenus(replayed.Opening),players);
+                    Error=search.BranchError;
                 }
                 if(done)
                 {
