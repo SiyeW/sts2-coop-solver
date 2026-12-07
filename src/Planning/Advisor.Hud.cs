@@ -548,8 +548,7 @@ internal sealed partial class Advisor
                 var liveEnd=openingEnd;
                 var realtime=sharedOpening && SearchCapacity.OpeningPercent!=100?opening:SummaryFor(liveAdvisor!,room,now,out liveEnd);
                 if (ReferenceEquals(board, room)) openingPlan ??= VerifiedPreviewPlan();
-                if(currentLive && !liveSide.routeDiverged)livePlan ??= sharedOpening?openingPlan:liveSide.VerifiedPreviewPlan();
-                if(liveSide.routeDiverged)livePlan=null;
+                if(currentLive)livePlan ??= sharedOpening?openingPlan:liveSide.VerifiedPreviewPlan();
                 if(!currentLive)realtime=realtime.WithoutRoute();
                 object? liveScope=sharedOpening?root:liveAdvisor!.root;
                 opening=opening with {LossRevision=openingChanges.Observe(root,openingEnd)};

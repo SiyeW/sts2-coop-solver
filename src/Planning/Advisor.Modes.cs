@@ -349,8 +349,10 @@ internal sealed partial class Advisor
         }
         meter=new SimulationMeter();
         capturedWitness=SlCache.Witness(live);livePosition=owner?.exchange?.Current(capturedWitness);
+        CancelRetainedLiveRoute();
         ReconcileLive(root!,previousRoot,priorWork);boundRoot=null;
         AdoptNextTurnSearch(root!);
+        CheckRetainedLiveRoute();
         completedInputs.Clear();
         return true;
     }

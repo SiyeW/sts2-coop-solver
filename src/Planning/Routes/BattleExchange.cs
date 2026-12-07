@@ -291,7 +291,13 @@ internal sealed partial class BattleExchange
     internal PotionRoute<InteractiveSearch.Line>[] OpeningOptions {get{lock(positions)return openingOptions.Rows;}}
     internal void OfferAlternative(Position position,SeedRoute seed)
     {
-        lock(positions){promotions.Enqueue((position,seed));int index=positions.IndexOf(position);if(index>=0)Remember(index,seed);}
+        lock(positions)
+        {
+            int index=positions.IndexOf(position);
+            if(index<0)return;
+            Remember(index,seed);
+            if(index>0)promotions.Enqueue((position,seed));
+        }
     }
     private InteractiveSearch.Line? confirmedLine,lastDelivered;
     internal InteractiveSearch.Line? ConfirmedOpening=>System.Threading.Volatile.Read(ref confirmedLine);
