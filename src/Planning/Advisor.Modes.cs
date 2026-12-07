@@ -7,6 +7,7 @@ using CoopBots.Kernel;
 using Godot;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Combat.History.Entries;
+using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Runs;
 
 namespace CoopSolver;
@@ -320,6 +321,7 @@ internal sealed partial class Advisor
     private const ulong NextRoundGraphWorker=ulong.MaxValue-2;
     private HudPlan? preparedNextPlan;
     private int preparedNextRound;
+    private IReadOnlySet<CardModel>? preparedNextPriorCards;
 
     private void PrepareNextRound()
     {
@@ -329,6 +331,7 @@ internal sealed partial class Advisor
         if(plan==null || plan.End<=rootRound)return;
         preparedNextPlan=plan;
         preparedNextRound=rootRound+1;
+        preparedNextPriorCards=null;
         owner.dependencyGraphs.Request(NextRoundGraphWorker,plan,preparedNextRound,out _,interactive:false);
     }
 
@@ -336,6 +339,7 @@ internal sealed partial class Advisor
     {
         if(preparedNextPlan==null)return;
         preparedNextPlan=null;
+        preparedNextPriorCards=null;
         owner?.dependencyGraphs.Cancel(NextRoundGraphWorker);
     }
 
