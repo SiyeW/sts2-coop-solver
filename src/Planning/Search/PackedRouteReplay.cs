@@ -324,12 +324,12 @@ internal static class PackedRouteReplay
         for (int i = 0; i < result.Length; i++)
         {
             var token = choice.Cards[i];
-            int slot = Enumerable.Range(0, options.Count).Where(index=>
-                options[index].Preview.Id.Entry==token.CardId &&
-                options[index].Preview.CurrentUpgradeLevel==token.UpgradeLevel &&
-                PackedKey(options[index])==token.StateKey)
+            // The occurrence counts all copies with this ID and upgrade in the menu.
+            int slot = Enumerable.Range(0, options.Count).Where(index =>
+                options[index].Preview.Id.Entry == token.CardId &&
+                options[index].Preview.CurrentUpgradeLevel == token.UpgradeLevel)
                 .Skip(token.OptionOccurrence).DefaultIfEmpty(-1).First();
-            if (slot<0 || !booked.Add(slot))
+            if (slot < 0 || PackedKey(options[slot]) != token.StateKey || !booked.Add(slot))
                 throw new InvalidOperationException("Packed selection cannot be bound for " + token.CardId);
             result[i]=slot;
         }

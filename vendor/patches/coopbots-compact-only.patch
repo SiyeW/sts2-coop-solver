@@ -1,3 +1,31 @@
+diff --git a/src/CoopBots.Kernel/KernelChoices.cs b/src/CoopBots.Kernel/KernelChoices.cs
+index 184df7d..ee662d5 100644
+--- a/src/CoopBots.Kernel/KernelChoices.cs
++++ b/src/CoopBots.Kernel/KernelChoices.cs
+@@ -39,3 +39,4 @@ public sealed record KernelChoice(ulong Owner, string Source, string Effect, Pil
+         maximum = Math.Min(maximum, options.Count);
+-        if (Options is not null && (!Options.SequenceEqual(MenuTokens(options))
++        var liveMenu = Options is null ? null : MenuTokens(options);
++        if (Options is not null && (!Options.SequenceEqual(liveMenu!)
+             || minimum != Minimum || maximum != Maximum
+@@ -48,5 +49,14 @@ public sealed record KernelChoice(ulong Owner, string Source, string Effect, Pil
+             if (token.Occurrence < 0) return null;
+-            var model = options.Where(c => CardChoiceSupport.MatchesToken(c,
+-                new PlanCardToken(token.Id, token.Upgrade, token.StateKey, token.Occurrence, token.Occurrence, token.Id)))
+-                .Skip(token.Occurrence).FirstOrDefault();
++            CardModel? model;
++            if (Timing is null && RequestedMinimum.HasValue && liveMenu is not null)
++            {
++                // Older receipts could use a token from the complete menu as the selection.
++                int index = Enumerable.Range(0, liveMenu.Count).FirstOrDefault(i => liveMenu[i] == token, -1);
++                model = index < 0 ? null : options[index];
++            }
++            else
++            {
++                model = options.Where(card => card.Id.Entry == token.Id && card.CurrentUpgradeLevel == token.Upgrade)
++                    .Skip(token.Occurrence).FirstOrDefault();
++            }
+             if (model is null || selected.Contains(model) || CardChoiceSupport.ChoiceCardKey(model) != token.StateKey) return null;
 diff --git a/src/CoopBots.Kernel/KernelPlanningState.Facts.cs b/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
 index 5626275..b30b6c8 100644
 --- a/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
@@ -84,6 +112,30 @@ index 914bf0b..efba2b1 100644
 +        AppendStolenDeckCards(text, cards);
 +        return new(liveRoot, text.ToString(), cards.ToArray(), permanentReferencesStart,
              Qualify(mechanismsAvailable, "facts-unavailable", ref reuseFailure)
+diff --git a/src/CoopBots.Kernel/KernelPotionChoices.cs b/src/CoopBots.Kernel/KernelPotionChoices.cs
+index f40c6f6..f8a997a 100644
+--- a/src/CoopBots.Kernel/KernelPotionChoices.cs
++++ b/src/CoopBots.Kernel/KernelPotionChoices.cs
+@@ -65,2 +65,3 @@ public sealed partial class KernelSession
+             .ThenByDescending(i => options[i].Preview.GetStarCostWithModifiers()).Take(count).ToArray();
++        var sourceCards = prefix.simulator.State.GetPlayerCombatState(recipient).Hand.Cards;
+         for (var i = 0; i < count && (i == 0 || !KernelSearchBudgetScope.IsStopped); i++)
+@@ -68,9 +69,12 @@ public sealed partial class KernelSession
+             var ordinal = ordinals[i];
+-            var chosen = new KernelChoice(target!.Player!.NetId, potion.Id.Entry,
++            var selected = options.Count == 0 ? [] : CardChoiceSupport.ToTokens(
++                [options[ordinal]], options, sourceCards, static card => card.Id.Entry);
++            var chosen = new KernelChoice(recipient.NetId, potion.Id.Entry,
+                 PlanChoiceEffect.SetFreeThisCombat.ToString(), PileType.Hand, "",
+                 Math.Min(1, options.Count), Math.Min(1, options.Count),
+-                options.Count == 0 ? [] : [menu[ordinal]])
++                selected.Select(card => new KernelChoiceCard(
++                    card.CardId, card.UpgradeLevel, card.StateKey, card.OptionOccurrence)).ToArray())
+             {
+                 Options = menu, RequestedMinimum = 1, RequestedMaximum = 1,
+-                MenuSource = potion.Id.Entry,
++                MenuSource = potion.Id.Entry, Timing = PlanChoiceTiming.Action.ToString(),
+             };
 diff --git a/src/CoopBots.Kernel/KernelSession.cs b/src/CoopBots.Kernel/KernelSession.cs
 index 8b83483..b5f8396 100644
 --- a/src/CoopBots.Kernel/KernelSession.cs
