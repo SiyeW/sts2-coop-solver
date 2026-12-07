@@ -315,6 +315,8 @@ internal sealed partial class Advisor
         if(resuming && ReferenceEquals(routeInputInFlight,action))return;
         routeInputInFlight=action;
         var room=CombatManager.Instance.DebugOnlyGetState();
+        if(!resuming && action is not UndoEndPlayerTurnAction)
+            CaptureQueuedTurnEntry(room);
         var played=action switch
         {
             PlayCardAction play=>startedCards.GetValue(play,CapturePlay),
@@ -425,6 +427,22 @@ internal sealed partial class Advisor
         action.AfterFinished+=FinishChoice;
         action.BeforeCancelled+=FinishChoice;
     }
+    private void CaptureQueuedTurnEntry(CombatState? room)
+    {
+        if(FollowingHost || room==null || room.CurrentSide!=CombatSide.Player ||
+            RunManager.Instance.ActionQueueSynchronizer.CombatState!=ActionSynchronizerCombatState.PlayPhase)return;
+        var active=sharedOpening?this:liveAdvisor;
+        if(active?.root is not {} previous || !ReferenceEquals(active.board,room) ||
+            RouteTurnClock.Current(room)<=previous.TurnNumber)return;
+
+        // The game can start a queued input as soon as the next player
+        // phase begins, before the normal update observes the draw.
+        // Settle the turn boundary against the pre-input board first.
+        if(sharedOpening)SeparateLiveSearch(room);
+        var side=liveAdvisor!;
+        if(side.CaptureLivePosition(room))side.engine?.Pump(false);
+    }
+
     private void OnChoiceWaiting(GameAction action)
     {
         if(!openChoices.TryGetValue(action,out var s))return;
