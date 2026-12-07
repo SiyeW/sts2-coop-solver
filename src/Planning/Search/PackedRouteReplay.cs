@@ -115,7 +115,12 @@ internal static class PackedRouteReplay
             var replayed=route?.Ending;
             string observed=replayed==null?"route ended before native combat settled":
                 $"{(replayed.Victory?"victory":replayed.TrainingTimedOut?"timeout":"defeat")}, steps={route!.Steps.Length}, party HP=[{string.Join(",",replayed.PostCombatHp)}], enemy HP={route.EnemyHp}";
-            failure=replayFailure??$"Packed: {predicted}. Replay: {observed}.";
+            string diagnostic=replayFailure??$"Packed: {predicted}. Replay: {observed}.";
+            failure=route!=null && replayed is {Verified:true} && replayed.TrainingTimedOut==trainingTimedOut &&
+                replayed.Victory==partySurvived && route.Steps.Length==stepIndices.Length &&
+                replayed.PostCombatHp.SequenceEqual(result.PartyCombatEndHp) && route.EnemyHp!=expectedEnemies
+                ?$"compact:enemy_hp:{expectedEnemies}:{route.EnemyHp}|{diagnostic}"
+                :diagnostic;
             return null;
         }
 

@@ -1,9 +1,11 @@
 {
   "compact.error.position": "Não foi possível ler o estado atual",
-  "compact.error.capacity": "Capacidade do motor compacto excedida",
+  "compact.error.capacity": "Capacidade de simulação excedida",
   "compact.error.effect": "Efeito não suportado",
   "compact.error.replay": "Falha ao reproduzir a rota",
-  "compact.error.action": "Não foi possível continuar após a ação realizada",
+  "compact.error.action": "Não foi possível continuar após a ação",
+  "compact.error.enemy_hp": "PV dos inimigos divergentes: previsão {0}, verificação {1}",
+  "compact.error.enemy_limit": "Inimigos demais: {0}/{1}",
   "settings.author": "Por-{0}",
   "settings.project_github": "Projeto no GitHub",
   "settings.bug_report": "Reportar bug",
