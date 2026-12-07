@@ -407,15 +407,15 @@ internal sealed partial class Advisor
             snapshot!.Result?.Ending is {Verified:true} evaluated && displayed.Victory==evaluated.Victory &&
             RouteComparison.Compare(displayed,evaluated)==0;
         bool supportedLoss=sameResult && plan is {Risks.Length:0};
-        long rate=side.meter.Rate(now,side.running && current && side.CurrentWorkerError==null && !exhausted && !waiting);
+        long rate=side.meter.Rate(now,side.running && current && side.engine?.IsExhausted!=true && !waiting);
         if(preparing?.Worker is {} worker)
             rate=preparing.Meter.Rate(now,searchEnabled && side.followWanted && !SelectingHand &&
-                !worker.IsExhausted && worker.Latest?.Error==null && !Memory.Waiting());
+                !worker.IsExhausted && !Memory.Waiting());
         return new(work,pv,rate,
             RouteTurnClock.Current(room),plan?.End,party,
             best?.Ending is {} end?(end.Victory?"胜":"败"):side.pendingCheckVisible?"核对中":"",
             plan==null?null:System.Text.RegularExpressions.Regex.Match(plan.Result,@"发现时(?:搜索|模拟|计算) ([0-9.]+[kMB]?) 次").Groups[1].Value,
-            side.Follow && side.CurrentWorkerError==null && !sharedOpening && searchEnabled && SearchCapacity.OpeningPercent<100 &&
+            side.Follow && side.engine?.IsExhausted!=true && !sharedOpening && searchEnabled && SearchCapacity.OpeningPercent<100 &&
             (!current || snapshot==null),Exhausted:exhausted,
             MinimumLossProven:supportedLoss && snapshot!.MinimumLossProven,ZeroLossProven:HasZeroLossWin(ending,plan),
             ProofPercent:sameResult?snapshot!.ProofPercent:null,MemoryWaiting:waiting,ProofDone:sameResult?snapshot!.ProofDone:0,

@@ -1,4 +1,5 @@
 {
+  "compact.error.title": "計算エラー：{0}",
   "compact.error.position": "盤面の読み取りに失敗",
   "compact.error.capacity": "シミュレーションの容量超過",
   "compact.error.effect": "未対応の効果",

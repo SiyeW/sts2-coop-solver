@@ -34,7 +34,10 @@ internal sealed class PackedGameplaySearch
 
     internal sealed record Input(Hot.CombatRootSnapshot Root,Hot.SolverDisplayNames Names,Hot.SearchPolicySnapshot Policy,
         Hot.BattleDamageSnapshot Damage, Hot.SolverResult? Continuation,
-        RetainedBattle? Battle,Hot.HotExecutionGraph? Graph,bool Rebound,long[] RetainedRootWork);
+        RetainedBattle? Battle,Hot.HotExecutionGraph? Graph,bool Rebound,long[] RetainedRootWork)
+    {
+        internal string? UnsupportedAction {get;init;}
+    }
 
     internal static Input? Capture(CombatState? room,KernelSession native,InteractiveSearch.Line? previous,
         Player? beforeOpeningSetup = null,SearchMemoryBudget? memory = null,RetainedBattle? battle = null,
@@ -133,7 +136,8 @@ internal sealed class PackedGameplaySearch
         }
         var root=Hot.CombatRootSnapshot.Capture(room,potionThresholds:Hot.PotionHpThresholds.Default,
             prebuiltRoot:prebuilt,actingPlayer:team!=null?room.Players[0]:null);
-        if (root.HotRoot.Rules.CoverageManifest is {IsRootFullySupported:false} coverage)
+        var coverage=root.HotRoot.Rules.CoverageManifest;
+        if(!coverage.CanSearch)
             throw new Hot.HotUnsupportedEffectException(string.Join(", ",coverage.UnsupportedReasons));
         bool pendingSetup = Hot.HotCombatEngine.HasPendingTurnSetup(root.HotRoot.RootState);
         if (pendingSetup != (beforeOpeningSetup != null))
@@ -172,7 +176,8 @@ internal sealed class PackedGameplaySearch
                 damage,out continuation);
         if (retained!=null)memory?.Trees.TrackPackedExecution(retained);
         return new(root,Hot.SolverDisplayNames.Capture(room),policy,damage,continuation,retained,graph,rebound,
-            rebound ? retainedRootWork : []);
+            rebound ? retainedRootWork : [])
+        {UnsupportedAction=team?.UnsupportedAction??coverage.UnsupportedReasons.FirstOrDefault()};
     }
 
     // Start from the state before the observed action. The compact engine
@@ -246,11 +251,29 @@ internal sealed class PackedGameplaySearch
         try { return materialize(); }
         catch (Exception error) when (CannotRepresent(error) ||
             error is InvalidOperationException or ArgumentException or NotSupportedException)
-        { return null; }
+        {
+            ReportBranchError(CannotRepresent(error)?RepresentationError(error):ReplayError(error.GetBaseException().Message));
+            return null;
+        }
     }
     private long expanded;
-    private string? capacityError;
+    private string? capacityError,branchError;
     internal string? CapacityError=>Volatile.Read(ref capacityError);
+    internal string? BranchError=>Volatile.Read(ref branchError);
+
+    internal void ReportBranchError(string error)=>Interlocked.CompareExchange(ref branchError,error,null);
+
+    internal static string ReplayError(string? detail)
+        =>detail?.StartsWith("compact:",StringComparison.Ordinal)==true?detail:"compact:replay:"+detail;
+
+    private bool ValidateTerminal(KernelSession origin,SimulationMeter meter,Hot.SolverResult result)
+    {
+        using var count=meter.Enter();
+        var line=PackedRouteReplay.Convert(origin,result,out var error);
+        if(line is {Ending.Verified:true,Risks.Length:0})return true;
+        ReportBranchError(line is {Risks.Length:>0} risky?"compact:effect:"+risky.Risks[0]:ReplayError(error));
+        return false;
+    }
     internal string? TerminalError {get;private set;}
     private readonly PackedWorkLease? workLease;
     private readonly Action<long,long> publishPacked;
@@ -259,6 +282,7 @@ internal sealed class PackedGameplaySearch
 
     internal PackedGameplaySearch(Input input,KernelSession origin,SimulationMeter meter,bool captureAlternatives=false,PackedWorkLease? lease=null)
     {
+        if(input.UnsupportedAction is {} unmodeled)ReportBranchError("compact:effect:"+unmodeled);
         var tracking=meter.TrackPacked(origin);
         publishPacked=tracking.Publish;
         workLease=lease;
@@ -271,6 +295,8 @@ internal sealed class PackedGameplaySearch
             ObserveTransitions=ObserveWork,
             ObserveRolloutSteps=tracking.CountLookahead,
             ObserveCapacityFailure=error=>Interlocked.CompareExchange(ref capacityError,error,null),
+            ObserveBranchFailure=error=>ReportBranchError("compact:effect:"+error),
+            AcceptTerminal=result=>ValidateTerminal(origin,meter,result),
             AvailableWorkers=lease is null ? null : ()=>lease.Workers,
             MaxDegreeOfParallelism=lease is null ? input.Policy.MaxDegreeOfParallelism : SearchCapacity.Available,
         };

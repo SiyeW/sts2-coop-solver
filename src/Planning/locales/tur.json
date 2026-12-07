@@ -1,4 +1,5 @@
 {
+  "compact.error.title": "Hesaplama hatası: {0}",
   "compact.error.position": "Mevcut durum okunamadı",
   "compact.error.capacity": "Simülasyon kapasitesi aşıldı",
   "compact.error.effect": "Desteklenmeyen etki",

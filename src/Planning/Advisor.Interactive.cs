@@ -11,10 +11,8 @@ namespace CoopSolver;
 internal sealed partial class Advisor
 {
     private InteractiveSearch? engine;
-    private KernelSession? boundRoot,failedWorkerRoot;
-    private string? workerError;
-    private string? CurrentWorkerError=>root!=null && ReferenceEquals(root,failedWorkerRoot)?workerError:null;
-    private void ClearWorkerError(){failedWorkerRoot=null;workerError=null;}
+    private KernelSession? boundRoot;
+    private string? CurrentWorkerError=>SearchPresentation?.Error;
     private int generation;
     private InteractiveSearch.Output? presentedSearch;
     private InteractiveSearch.Output? SearchPresentation =>
@@ -646,7 +644,7 @@ internal sealed partial class Advisor
         }
         foreach(var side in new[]{this,liveAdvisor!})
         {
-            side.ClearWorkerError();side.CancelPausedRoute();side.CancelRetainedLiveRoute();
+            side.CancelPausedRoute();side.CancelRetainedLiveRoute();
             side.engine?.RetireForRestart();side.engine=null;side.boundRoot=null;side.meter=new SimulationMeter();
             side.savedResult=null;side.archivedSeed=null;side.pendingRouteArchive=null;
             side.shownLine=side.pendingSuffix=side.lastPublication=null;
@@ -682,7 +680,16 @@ internal sealed partial class Advisor
     private void UpdateInteractive(bool start)
     {
         if(root==null)return;
-        if(start){running=!running;if(running)activeTime.Start();else activeTime.Stop();}
+        if(start)
+        {
+            running=!running;
+            if(running)
+            {
+                activeTime.Start();
+                if(engine?.IsExhausted==true && CurrentWorkerError!=null && engine.InputFor(root)==null)boundRoot=null;
+            }
+            else activeTime.Stop();
+        }
         if(!running)
         {
             engine?.Pump(false);
@@ -696,8 +703,6 @@ internal sealed partial class Advisor
         if(Follow)ReadRetainedLiveRoute();
         bool memoryWaiting=Follow && owner?.Memory.Waiting(active:true)==true;
         if(memoryWaiting)UpdatePausedRoute();
-        if(CurrentWorkerError!=null)return;
-        if(failedWorkerRoot!=null)ClearWorkerError();
         var resumedInput=pausedRoute is {} paused && ReferenceEquals(paused.Root,root)?paused.Packed:null;
         if(!memoryWaiting)CancelPausedRoute();
         if(!ReferenceEquals(boundRoot,root))
@@ -711,14 +716,12 @@ internal sealed partial class Advisor
         var update=engine!.Latest;
         if(update?.Generation==generation)
         {
-            if(update.Error!=null)
-            {
-                if(update.Result!=null)RenderLine(update.Result);
-                failedWorkerRoot=root;workerError=update.Error;(owner??this).nextHud=0;
-                activeTime.Stop();engine.Release();engine=null;boundRoot=null;presentedSearch=null;
-                GD.PrintErr("[CoopSolver] "+update.Error);return;
-            }
             var previous=presentedSearch;
+            if(update.Error!=previous?.Error)
+            {
+                if(update.Error!=null)GD.PrintErr("[CoopSolver] "+update.Error);
+                (owner??this).nextHud=0;
+            }
             // All renderers run on this thread. Publish the exact output
             // applied here so a newer worker result cannot replace only its status.
             presentedSearch=update;

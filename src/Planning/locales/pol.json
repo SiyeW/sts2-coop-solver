@@ -1,4 +1,5 @@
 {
+  "compact.error.title": "Błąd obliczeń: {0}",
   "compact.error.position": "Nie odczytano stanu walki",
   "compact.error.capacity": "Przekroczono pojemność symulacji",
   "compact.error.effect": "Nieobsługiwany efekt",

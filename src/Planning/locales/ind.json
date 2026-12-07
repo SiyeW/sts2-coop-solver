@@ -1,4 +1,5 @@
 {
+  "compact.error.title": "Kesalahan perhitungan: {0}",
   "compact.error.position": "Posisi tidak dapat dibaca",
   "compact.error.capacity": "Kapasitas simulasi terlampaui",
   "compact.error.effect": "Efek tidak didukung",

@@ -148,7 +148,6 @@ internal sealed partial class Advisor(SceneTree tree)
         if(start)
         {
             searchEnabled=!searchEnabled;manuallyPaused=!searchEnabled;
-            if(searchEnabled){ClearWorkerError();liveAdvisor!.ClearWorkerError();}
             pauseReason=null;
             if(manuallyPaused)
             {

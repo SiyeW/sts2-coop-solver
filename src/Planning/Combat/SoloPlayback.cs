@@ -194,7 +194,7 @@ internal sealed partial class Advisor
         if(!canSolve || CombatManager.Instance.IsPaused || CombatManager.Instance.IsEnding ||
             RunManager.Instance.ActionExecutor.CurrentlyRunningAction!=null || !RunManager.Instance.ActionQueueSet.IsEmpty ||
             NOverlayStack.Instance?.Peek()!=null || NPlayerHand.Instance?.IsInCardSelection==true)return;
-        if(captureWarnings.Length!=0 || tickError!=null || LiveSource.CurrentWorkerError!=null)
+        if(captureWarnings.Length!=0 || tickError!=null)
         {StopPlayback("自动打牌已停止：无法核实当前局面");return;}
         if(run.Replay!=null)
         {

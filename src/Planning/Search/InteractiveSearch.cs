@@ -248,6 +248,7 @@ internal sealed class InteractiveSearch
                 candidate=null;
             }
             lastPackedCandidateVerified=candidate!=null;
+            if(!unfinished && candidate==null)work.ReportBranchError(PackedGameplaySearch.ReplayError(replayError));
             if(candidate!=null)
             {
                 var counted=work.CountWork(result);
@@ -274,15 +275,24 @@ internal sealed class InteractiveSearch
         // A completed canonical winner must reach the current frame before
         // the worker starts replaying optional phase routes.
         bool initialPassDone=completed || result?.DeferredSearchRunning==true;
-        if(initialPassDone && ReferenceEquals(previousPrimary,line) && work.TakeAlternative() is {} alternative &&
-            PackedRouteReplay.Convert(request.Root,alternative,out _) is {} verifiedAlternative)
-            OfferPackedOption(request.Root,verifiedAlternative);
+        if(initialPassDone && ReferenceEquals(previousPrimary,line) && work.TakeAlternative() is {} alternative)
+        {
+            var verifiedAlternative=PackedRouteReplay.Convert(request.Root,alternative,out var alternativeError);
+            if(verifiedAlternative is {Ending.Verified:true,Risks.Length:0})
+            {
+                OfferPackedOption(request.Root,verifiedAlternative);
+                if(line==null)Consider(verifiedAlternative);
+            }
+            else work.ReportBranchError(verifiedAlternative is {Risks.Length:>0} risky
+                ?"compact:effect:"+risky.Risks[0]:PackedGameplaySearch.ReplayError(alternativeError));
+        }
         completed &= !work.HasAlternatives;
         var options=packedOptions.Rows;
         if(options.Length==1 && ReferenceEquals(options[0].Value,line))options=[];
         int nodes=(int)Math.Min(int.MaxValue,Math.Max(result?.TotalExpandedNodes??0,work.Expanded));
         var metrics=new Stats(nodes,request.Meter.Inherited);
-        string? error=completed?work.TerminalError:null;
+        string? error=work.TerminalError??work.BranchError;
+        if(error==null && work.CapacityError is {} capacity)error="compact:capacity:"+capacity;
         if(completed && error==null && result!=null)
         {
             if(result.HadCapacityRejection)
@@ -302,7 +312,7 @@ internal sealed class InteractiveSearch
             line is {Ending.Verified:true,Risks.Length:0} && ReferenceEquals(line.PackedResult,result);
         Volatile.Write(ref output,new Output(request.Generation,line,metrics,error,suffixFailed,Exhausted:exhaustedCompact)
         {
-            Preview=line==null?previewLine:null,OrderConfirmed=orderConfirmed,
+            Preview=line==null && error==null?previewLine:null,OrderConfirmed=orderConfirmed,
             RequestedSuffixVerified=requestedSuffixVerified,Options=options,
             MinimumLossProven=minimumLossProven,ProofCoverage=minimumLossProven?1d:null
         });
