@@ -2724,7 +2724,7 @@ index acee8ef..c2b4544 100644
                              }
                              for (int t = 0; t < cnt; t++)
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
-index b41474b..baae254 100644
+index b41474b..5e9b7ef 100644
 --- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
 @@ -229,10 +229,12 @@ internal static partial class HotCombatEngine
@@ -2881,7 +2881,22 @@ index b41474b..baae254 100644
              {
                  flags |= HotPowerFlags.WasJustAppliedByEnemy;
              }
-@@ -1870,7 +1954,8 @@ internal static partial class HotCombatEngine
+@@ -1776,6 +1860,14 @@ internal static partial class HotCombatEngine
+             && scratch != null && s.TeamSize > 1)
+             (scratch.AlliedPowerGrants ??= []).Add((HotPowerId.GuardedPower, -1, newAmount, false));
+ 
++#if COOPSOLVER_GAME_STABLE
++        if (pid == HotPowerId.PhantomBladesPower && ownerSlot == 0 && prevAmount == 0 && newAmount > 0)
++        {
++            for (int i = 0; i < s.TotalCardCount; i++)
++                ApplyShivRetainKeyword(ref s.Cards[i], rules);
++        }
++#endif
++
+         if (pid == HotPowerId.DoomPower && delta > 0)
+         {
+             s.Counters[(int)HotCounterSlot.WasDoomAppliedThisTurn] = 1;
+@@ -1870,7 +1962,8 @@ internal static partial class HotCombatEngine
          int amount,
          int aux0 = 0,
          int aux1 = 0,
@@ -2891,7 +2906,7 @@ index b41474b..baae254 100644
      {
          if (amount == 0 || powerDefId == 0 || powerDefId >= rules.Powers.Length || IsCombatEnding(in s,rules))
              return -1;
-@@ -1884,7 +1969,7 @@ internal static partial class HotCombatEngine
+@@ -1884,7 +1977,7 @@ internal static partial class HotCombatEngine
              PowerDefId = powerDefId,
              OwnerSlot = ownerSlot,
              ApplierSlot = applierSlot,
@@ -2900,7 +2915,7 @@ index b41474b..baae254 100644
              Flags = HotPowerFlags.Instanced,
              AuxCardUid = auxCardUid,
              Amount = amount,
-@@ -2148,12 +2233,8 @@ internal static partial class HotCombatEngine
+@@ -2148,12 +2241,8 @@ internal static partial class HotCombatEngine
              s.Player.Flags &= ~HotCreatureFlags.Alive;
              if (s.TeamSize>1)
              {
@@ -2914,7 +2929,7 @@ index b41474b..baae254 100644
                  if ((s.CombatFlags & HotCombatFlags.OtherPlayerAlive)!=0)
                  {
                      s.Energy=0;
-@@ -2163,12 +2244,9 @@ internal static partial class HotCombatEngine
+@@ -2163,12 +2252,9 @@ internal static partial class HotCombatEngine
              if (!deferPlayerCleanup)
                  RemoveAllPowersForOwner(ref s, 0);
              s.OrbCount = 0;
@@ -2929,6 +2944,43 @@ index b41474b..baae254 100644
              if (!deferPlayerCleanup)
                  s.CombatFlags &= ~HotCombatFlags.PlayerHooksActive;
              else
+@@ -2569,25 +2655,31 @@ internal static partial class HotCombatEngine
+         return false;
+     }
+ 
+-    /// <summary>
+-    /// Exact STS2 0.113.1 global+local Retain check (<c>CardModel.Keywords.Contains(Retain)</c>):
+-    /// true when the card has local <c>Retain</c> OR carries <c>CardTag.Shiv</c> while player has
+-    /// <c>PhantomBladesPower</c> (<c>PhantomBladesPower.TryModifyKeywordsInCombat</c>, never mutating <c>LocalKeywordsMask</c>).
+-    /// </summary>
++    // Stable applies Retain to each Shiv. Beta supplies it while the power exists.
+     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+     internal static bool HasEffectiveRetainKeyword(in CombatHotState s, in HotCard card, HotRules rules)
+     {
+         if ((card.LocalKeywordsMask & HotCardKeywordMask.Retain) != 0)
+             return true;
++#if !COOPSOLVER_GAME_STABLE
+         if (card.CardDefId > 0
+             && card.CardDefId < rules.Cards.Length
+             && rules.Cards[card.CardDefId].IsShivTag)
+         {
+             return GetPowerAmountById(in s, rules, 0, HotPowerId.PhantomBladesPower) > 0;
+         }
++#endif
+         return false;
+     }
+ 
++#if COOPSOLVER_GAME_STABLE
++    private static void ApplyShivRetainKeyword(ref HotCard card, HotRules rules)
++    {
++        if (card.CardDefId > 0 && card.CardDefId < rules.Cards.Length && rules.Cards[card.CardDefId].IsShivTag)
++            ApplyCardKeywordOutsideUpgrade(ref card, HotCardKeywordMask.Retain);
++    }
++#endif
++
+     internal static void ClearHexedAffliction(ref CombatHotState s, HotRules rules)
+     {
+         int total = s.TotalCardCount;
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Imitation.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Imitation.cs
 index 44a56f0..eb2c486 100644
 --- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Imitation.cs
@@ -2988,7 +3040,7 @@ index 44a56f0..eb2c486 100644
                  }
              }
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs
-index 08247db..9e91bd5 100644
+index 08247db..c147665 100644
 --- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs
 @@ -322,8 +322,9 @@ internal static partial class HotCombatEngine
@@ -3103,7 +3155,22 @@ index 08247db..9e91bd5 100644
      private static void HandleAfterDamageGiven(
          ref CombatHotState s,
          ref HotColdSidecar? cold,
-@@ -2978,6 +3010,7 @@ internal static partial class HotCombatEngine
+@@ -2700,6 +2732,14 @@ internal static partial class HotCombatEngine
+         if (args.CardIdx < 0 || args.CardIdx >= s.TotalCardCount)
+             return;
+         ref HotCard card = ref s.Cards[args.CardIdx];
++#if COOPSOLVER_GAME_STABLE
++        if (powerId == HotPowerId.PhantomBladesPower)
++        {
++            if (ownerSlot == 0 && amount > 0)
++                ApplyShivRetainKeyword(ref card, rules);
++            return;
++        }
++#endif
+         if (card.AfflId != 0)
+             return;
+ 
+@@ -2978,6 +3018,7 @@ internal static partial class HotCombatEngine
          {
              if (powerId == HotPowerId.FlameBarrierPower
                  || powerId == HotPowerId.ConcoctPower
@@ -3111,7 +3178,7 @@ index 08247db..9e91bd5 100644
                  || (powerId == HotPowerId.TaintedPower && args.Side == HotCombatSide.Enemy))
              {
                  RemovePowerAt(ref s, powerIdx);
-@@ -3539,11 +3572,15 @@ internal static partial class HotCombatEngine
+@@ -3539,11 +3580,15 @@ internal static partial class HotCombatEngine
              case HotPowerId.YouAreMinePower:
                  if (ownerSlot == 0 && s.PlayerTurnNumber >= 2)
                  {
@@ -3129,7 +3196,7 @@ index 08247db..9e91bd5 100644
                  }
                  break;
  
-@@ -3950,20 +3987,9 @@ internal static partial class HotCombatEngine
+@@ -3950,20 +3995,9 @@ internal static partial class HotCombatEngine
                  if (ownerSlot == args.TargetSlot
                      && ownerSlot >= 3
                      && (uint)(ownerSlot - 3) < (uint)s.EnemyCount
