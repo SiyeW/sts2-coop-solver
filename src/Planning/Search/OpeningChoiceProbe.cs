@@ -131,7 +131,7 @@ internal sealed class OpeningChoiceProbe
                 }
                 if(done)
                 {
-                    Error=search.TerminalError;
+                    Error=search.TerminalError??search.BranchError;
                     if(Error==null && result?.HadCapacityRejection==true)Error="compact:capacity:"+search.CapacityError;
                     break;
                 }

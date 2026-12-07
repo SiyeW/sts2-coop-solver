@@ -13,7 +13,7 @@ internal sealed partial class Advisor
     {
         pendingReadyWork=0;
         ClearPreparedRound();ClearNextTurnSearch();
-        ClearWorkerError();CancelPausedRoute();CancelRetainedLiveRoute();
+        CancelPausedRoute();CancelRetainedLiveRoute();
         engine?.Release();engine=null;boundRoot=null;shownLine=lastPublication=pendingSuffix=null;
         presentedSearch=null;
         transitionPlan=null;routeDiverged=pendingCheckVisible=pendingInputMatched=false;orderedMove=null;

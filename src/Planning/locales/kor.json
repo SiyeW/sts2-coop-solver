@@ -1,4 +1,5 @@
 {
+  "compact.error.title": "계산 오류: {0}",
   "compact.error.position": "전투 상태를 읽지 못했습니다",
   "compact.error.capacity": "시뮬레이션 용량 초과",
   "compact.error.effect": "지원하지 않는 효과",

@@ -1,4 +1,5 @@
 {
+  "compact.error.title": "Erreur de calcul : {0}",
   "compact.error.position": "Position illisible",
   "compact.error.capacity": "Capacité de simulation dépassée",
   "compact.error.effect": "Effet non pris en charge",

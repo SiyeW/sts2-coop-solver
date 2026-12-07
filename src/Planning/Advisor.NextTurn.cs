@@ -69,7 +69,7 @@ internal sealed partial class Advisor
     {
         if(nextTurnSearch is not {} next || owner is not {} controller)return false;
         if(!ReferenceEquals(controller.turnStartRoom,room) || next.Boundary.ObservedMenus.Count!=0 ||
-            next.Boundary.Action.State==GameActionState.Canceled || next.Worker?.Latest?.Error!=null)
+            next.Boundary.Action.State==GameActionState.Canceled)
         {
             ClearNextTurnSearch();
             return false;
@@ -119,7 +119,6 @@ internal sealed partial class Advisor
         if(nextTurnSearch is not {} next || owner is not {} controller)return;
         if(!followWanted || next.Boundary.ObservedMenus.Count!=0 ||
             next.Forecast is not {} forecast || forecast.TurnNumber!=actual.TurnNumber ||
-            next.Worker?.Latest?.Error!=null ||
             !forecast.PlanningState(actual.Party.Select(player=>player.NetId)).Matches(
                 actual.PlanningState(actual.Party.Select(player=>player.NetId))))
         {

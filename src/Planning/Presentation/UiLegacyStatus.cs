@@ -168,7 +168,7 @@ internal static partial class Ui
         {
             string details=raw[(separator+1)..].Trim();
             if(details.StartsWith("compact:",StringComparison.Ordinal))
-                return CompactWarning(details);
+                return Text("compact.error.title",CompactWarning(details));
             if(legacyStatuses.TryGetValue(details,out var reason))
                 return Text(keyForPrefix)+Text(reason);
             if(keyForPrefix=="status.055")
@@ -211,6 +211,8 @@ internal static partial class Ui
         {
             subject=kind=="effect"?RouteEffectName(detail):null;
             string source=detail.Split(" / ",2,StringSplitOptions.None)[0];
+            int typeEnd=source.IndexOf(": ",StringComparison.Ordinal);
+            if(typeEnd>0)source=source[(typeEnd+2)..];
             int prefix=source.IndexOf('.');
             if(subject==null && ModelEntry(prefix<0?source:source[(prefix+1)..]) is {} entry)
             {

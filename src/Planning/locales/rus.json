@@ -1,4 +1,5 @@
 {
+  "compact.error.title": "Ошибка расчёта: {0}",
   "compact.error.position": "Не удалось прочитать состояние боя",
   "compact.error.capacity": "Превышена ёмкость симуляции",
   "compact.error.effect": "Эффект не поддерживается",
