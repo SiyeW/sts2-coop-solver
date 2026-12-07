@@ -282,6 +282,36 @@ index e430708..b5f6727 100644
 -                ownerState.SetMaxHp(newMaxHp);
 +                ownerState.SetMaxHp(Math.Max(1, newMaxHp));
                  applied = true;
+diff --git a/src/CoopBots.Kernel/Vendor/Prediction/EndTurnPowerSupport.cs b/src/CoopBots.Kernel/Vendor/Prediction/EndTurnPowerSupport.cs
+index e458f86..ec5202c 100644
+--- a/src/CoopBots.Kernel/Vendor/Prediction/EndTurnPowerSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/EndTurnPowerSupport.cs
+@@ -149,3 +149,8 @@ internal static partial class EndTurnPowerSupport
+                                     && simulator.State.GetCreature(owner).CurrentHp <= power.Amount:
+-                    simulator.Kill(owner);
++                    if (!simulator.IsOverOrEnding)
++                    {
++                        var doomed = GetDoomed(simulator, combat, combat.GetCreaturesOnSide(side));
++                        if (doomed.Length > 0 && doomed[0] == owner)
++                            combat.DoomKill(simulator, doomed);
++                    }
+                     break;
+@@ -186,6 +191,3 @@ internal static partial class EndTurnPowerSupport
+     {
+-        Creature[] doomed = participants.Where(owner =>
+-                simulator.State.GetCreature(owner).IsAlive
+-                && combat.GetAmount<DoomPower>(owner) >= simulator.State.GetCreature(owner).CurrentHp)
+-            .ToArray();
++        Creature[] doomed = GetDoomed(simulator, combat, participants);
+         using (simulator.PushDamageSource(
+@@ -197,2 +199,7 @@ internal static partial class EndTurnPowerSupport
+ 
++    private static Creature[] GetDoomed(CombatPredictionSimulator simulator, SimulatedCombatState combat,
++        IEnumerable<Creature> creatures)
++        => creatures.Where(creature => simulator.State.GetCreature(creature).IsAlive
++            && combat.GetAmount<DoomPower>(creature) >= simulator.State.GetCreature(creature).CurrentHp).ToArray();
++
+     private static bool EvokeLastOrbs(
 diff --git a/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.StaticValues.cs b/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.StaticValues.cs
 index 387a9fb..7c7db81 100644
 --- a/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.StaticValues.cs
@@ -517,7 +547,7 @@ index aca148b..bd6add4 100644
 +                        baseDamage, ref fullyBlocked, ref playerUnblocked[seat], ref suckHits);
                      if (scratch.NeedsChoice)
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
-index 9c0ebd8..867b97d 100644
+index 9c0ebd8..3c725cd 100644
 --- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
 @@ -14,3 +14,3 @@ internal sealed partial class HotTeamState
@@ -551,18 +581,30 @@ index 9c0ebd8..867b97d 100644
 -            (state.Player.Flags & HotCreatureFlags.Alive) == 0)
 +            state.CurrentSide != side || state.RoundNumber != round)
              return false;
-@@ -423,3 +418,3 @@ internal sealed partial class HotTeamState
+@@ -312,3 +307,4 @@ internal sealed partial class HotTeamState
+     internal static void ApplyToLivingPlayers<T>(ref CombatHotState actor, ref HotColdSidecar? cold,
+-        HotRules rules, HotExecScratch scratch, T value, RecipientEffect<T> settle, bool includeCaster = true)
++        HotRules rules, HotExecScratch scratch, T value, RecipientEffect<T> settle, bool includeCaster = true,
++        bool continueAfterCombat = false)
+     {
+@@ -328,3 +324,4 @@ internal sealed partial class HotTeamState
+             ApplyToCardRecipient(ref actor, ref cold, rules, scratch, seat, value, settle);
+-            if (scratch.NeedsChoice || scratch.UnresolvedPowerOrigin || actor.TerminalOutcome != HotCombatOutcome.Ongoing)
++            if (scratch.NeedsChoice || scratch.UnresolvedPowerOrigin ||
++                !continueAfterCombat && actor.TerminalOutcome != HotCombatOutcome.Ongoing)
+                 break;
+@@ -423,3 +420,3 @@ internal sealed partial class HotTeamState
  
 -    internal ulong CardPlayWatchers(int source)
 +    internal ulong CardPlayWatchers(int source, bool attack)
      {
-@@ -429,3 +424,4 @@ internal sealed partial class HotTeamState
+@@ -429,3 +426,4 @@ internal sealed partial class HotTeamState
          {
 -            if (seats[seat].Alive && (seats[seat].WatchedSeats & sourceBit) != 0)
 +            if (seat != source && seats[seat].Alive &&
 +                (attack ? seats[seat].WatchesAttacks : (seats[seat].WatchedSeats & sourceBit) != 0))
                  matches |= 1UL << seat;
-@@ -446,2 +442,11 @@ internal sealed partial class HotTeamState
+@@ -446,2 +444,11 @@ internal sealed partial class HotTeamState
  
 +    internal ulong UnderworldOwners(int dealer)
 +    {
@@ -574,12 +616,12 @@ index 9c0ebd8..867b97d 100644
 +    }
 +
      internal static bool EndCardActorTurn(HotExecScratch scratch, int seat)
-@@ -503,4 +508,2 @@ internal sealed partial class HotTeamState
+@@ -503,4 +510,2 @@ internal sealed partial class HotTeamState
                  int previousCount = CopyEnemyPowers(in state, previous);
 -                if (!SupportsTeamTurnPhases(rules.Dominion))
 -                    return false;
  
-@@ -688,4 +691,7 @@ internal sealed partial class HotTeamState
+@@ -688,4 +693,7 @@ internal sealed partial class HotTeamState
          }
 +        bool defeatedInPlayerPhase = actorDied && state.CurrentSide == HotCombatSide.Player &&
 +            (state.CombatFlags & HotCombatFlags.OtherPlayerAlive) != 0;
@@ -588,19 +630,19 @@ index 9c0ebd8..867b97d 100644
 +            actor.Participates, actor.Ready || defeatedInPlayerPhase, actor.CanUndo,
 +            roundWorkspace, actor);
          scratch?.PossessedRefunds?.Clear();
-@@ -832,2 +838,6 @@ internal sealed partial class HotTeamState
+@@ -832,2 +840,6 @@ internal sealed partial class HotTeamState
          ulong watchedSeats = 0;
 +        bool watchesAttacks = (state.ActiveHookMask & (ulong)HotHookMask.AlliedCardPlayed) != 0 &&
 +            HotCombatEngine.GetPowerAmountById(in state, rules, 0, HotPowerId.SneakyPower) > 0;
 +        bool hasUnderworld = (state.ActiveHookMask & (ulong)HotHookMask.AfterDamageGiven) != 0 &&
 +            HotCombatEngine.GetPowerAmountById(in state, rules, 0, HotPowerId.UnderworldPower) > 0;
          if ((state.ActiveHookMask & (ulong)HotHookMask.AlliedCardPlayed) != 0)
-@@ -865,3 +875,3 @@ internal sealed partial class HotTeamState
+@@ -865,3 +877,3 @@ internal sealed partial class HotTeamState
          return new Seat(rules, bytes, localCold, poweredHits, alive, HotCombatEngine.HasPendingTurnSetup(in state), participates && alive,
 -            ready && alive, canUndo && alive, filledPotions,
 +            ready, canUndo && alive, filledPotions,
              RootPotionsUsed: previousSeat?.RootPotionsUsed ?? 0,
-@@ -870,3 +880,3 @@ internal sealed partial class HotTeamState
+@@ -870,3 +882,3 @@ internal sealed partial class HotTeamState
              OptionalPotionsUsed: previousSeat?.OptionalPotionsUsed ?? 0,
 -            WorkspaceRow: workspaceRow, HasTank: hasTank, HasIntercept: hasIntercept, CoveredBy: coveredBy, HasSurrounded: hasSurrounded, SoulSource: soulSource, WatchedSeats: watchedSeats, HookMask: hookMask);
 +            WorkspaceRow: workspaceRow, HasTank: hasTank, HasIntercept: hasIntercept, CoveredBy: coveredBy, HasSurrounded: hasSurrounded, SoulSource: soulSource, WatchedSeats: watchedSeats, WatchesAttacks: watchesAttacks, HasUnderworld: hasUnderworld, HookMask: hookMask);
@@ -622,6 +664,50 @@ index 3d6d26b..8823d05 100644
 +        value = events.Select(entry => entry.CardPlay).Distinct().Count();
 +#endif
          (_blockCardsPlayedThisTurn ??= [])[owner] = value;
+diff --git a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.Doom.cs b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.Doom.cs
+index 02e4436..6aa5d3a 100644
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.Doom.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.Doom.cs
+@@ -1,3 +1,3 @@
+ using MegaCrit.Sts2.Core.Entities.Creatures;
+-using MegaCrit.Sts2.Core.Entities.Players;
++using MegaCrit.Sts2.Core.Models.Powers;
+ using MegaCrit.Sts2.Core.Models.Relics;
+@@ -13,18 +13,23 @@ internal sealed partial class SimulatedCombatState
+             return;
+-        Dictionary<Player, int> fatalCounts = [];
+-        foreach (Player player in Players)
+-        {
+-            int count = creatures.Count(creature => creature != player.Creature
+-                && EffectivePowers()
+-                    .Where(power => power.Owner == creature)
+-                    .All(power => power.ShouldOwnerDeathTriggerFatal()));
+-            fatalCounts[player] = count;
+-        }
++        var candidates = creatures.Where(creature =>
++#if !COOPSOLVER_GAME_STABLE
++            creature.IsEnemy &&
++#endif
++            GetAmount<MinionPower>(creature) <= 0)
++            .Select(creature => (Creature: creature, Reattaches: GetAmount<ReattachPower>(creature) > 0))
++            .ToArray();
+         foreach (Creature creature in creatures)
+         {
+-            if (!simulator.Kill(creature))
++            if (simulator.State.GetCreature(creature).IsAlive && !simulator.Kill(creature))
+                 return;
+         }
+-        foreach ((Player player, int count) in fatalCounts)
++
++        var fatal = candidates.Where(candidate => !candidate.Reattaches || GetTeammatesOf(candidate.Creature)
++            .All(other => other == candidate.Creature || GetAmount<ReattachPower>(other) <= 0
++                || simulator.State.GetCreature(other).IsDead)).Select(candidate => candidate.Creature).ToArray();
++        foreach (var player in Players)
+         {
++            if (simulator.State.GetCreature(player.Creature).IsDead)
++                continue;
++            int count = fatal.Count(creature => creature != player.Creature);
+             if (count <= 0)
 diff --git a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.RelicTurnStart.cs b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.RelicTurnStart.cs
 index 08bac72..56531dd 100644
 --- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.RelicTurnStart.cs
@@ -1561,7 +1647,7 @@ index 79f9d45..c3fea28 100644
              Span<ushort> whistleUids = stackalloc ushort[HotLimits.MaxCards];
              int whistleCount = 0;
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs
-index f5e9eb0..2184e88 100644
+index f5e9eb0..c96649e 100644
 --- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs
 @@ -104,7 +104,8 @@ internal static class HotMonsters
@@ -1881,6 +1967,15 @@ index f5e9eb0..2184e88 100644
  
      private static void PrepareSteamEruption(ref CombatHotState s, HotRules rules, byte slot)
      {
+@@ -3692,7 +3739,7 @@ internal static class HotMonsters
+         s.Enemies[slot].CurrentMoveNode = reviveNode >= 0 ? reviveNode : SyntheticReviveNodeSentinel;
+     }
+ 
+-    private static bool AreAllOtherReattachSegmentsDead(in CombatHotState s, HotRules rules, byte selfSlot)
++    internal static bool AreAllOtherReattachSegmentsDead(in CombatHotState s, HotRules rules, byte selfSlot)
+     {
+         ushort reattachDefId = rules.GetPowerDefId(HotPowerId.ReattachPower);
+         if (reattachDefId == 0)
 @@ -4420,8 +4467,17 @@ internal static class HotMonsters
          HotPileKind pile,
          int count,
@@ -2111,9 +2206,51 @@ index 4f182ac..cde579b 100644
  
          int n = Math.Min(pool.Length, MaxStackPoolCards);
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRegentNecro.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRegentNecro.cs
-index fb01063..7e965f0 100644
+index fb01063..14058cf 100644
 --- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRegentNecro.cs
 +++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRegentNecro.cs
+@@ -2078,27 +2078,27 @@ internal static class HotRegentNecro
+ 
+             case HotPowerId.DoomPower:
+             {
+-                if (amount <= 0)
++                if (amount <= 0 || HotCombatEngine.IsOverOrEnding(in s))
+                     return true;
+ 
+-                if (hook == HotHookMask.BeforeTurnEnd && args.Side == HotCombatSide.Enemy && ownerSlot >= 3)
++                if (hook == HotHookMask.BeforeTurnEnd && args.Side == HotCombatSide.Enemy && ownerSlot >= 3
++                    && IsDoomed(ref s, rules, ownerSlot))
+                 {
+-                    int enemyIdx = ownerSlot - 3;
+-                    if (enemyIdx < s.EnemyCount
+-                        && (s.Enemies[enemyIdx].Vital.Flags & HotCreatureFlags.Alive) != 0
+-                        && s.Enemies[enemyIdx].Vital.CurrentHp <= amount)
++                    Span<byte> doomed = stackalloc byte[HotLimits.MaxEnemies];
++                    int count = 0;
++                    for (int r = 0; r < s.RosterCount; r++)
+                     {
+-                        ReadOnlySpan<byte> single = stackalloc byte[1] { ownerSlot };
+-                        DoomKillCreatures(ref s, ref cold, rules, scratch, single);
++                        byte slot = (byte)(3 + s.ActiveEnemyRoster[r]);
++                        if (IsDoomed(ref s, rules, slot))
++                            doomed[count++] = slot;
+                     }
+-                    return true;
++                    if (count > 0 && doomed[0] == ownerSlot)
++                        DoomKillCreatures(ref s, ref cold, rules, scratch, doomed[..count]);
+                 }
+-
+-                if (hook == HotHookMask.AfterTurnEnd && args.Side == HotCombatSide.Player && ownerSlot == 0)
++                else if (hook == HotHookMask.AfterTurnEnd && args.Side == HotCombatSide.Player && ownerSlot == 0
++                    && IsDoomed(ref s, rules, ownerSlot))
+                 {
+-                    if ((s.Player.Flags & HotCreatureFlags.Alive) != 0 && s.Player.CurrentHp <= amount)
+-                        HotCombatEngine.KillCreature(ref s, ref cold, rules, scratch, 0);
+-                    return true;
++                    SettleAlliedDoom(ref s, ref cold, rules, scratch);
+                 }
+                 return true;
+             }
 @@ -2324,14 +2324,20 @@ internal static class HotRegentNecro
  
              case HotPowerId.SandpitPower:
@@ -2140,6 +2277,188 @@ index fb01063..7e965f0 100644
                  }
                  return true;
              }
+@@ -2632,43 +2638,141 @@ internal static class HotRegentNecro
+         HotCombatEngine.HealCreature(ref s, ref cold, rules, scratch, targetSlot: 1, amount: amount);
+     }
+ 
+-    /// <summary>
+-    /// Exact match of <c>SimulatedCombatState.DoomKill</c>: counts fatal non-player kills
+-    /// before killing each doomed creature, then triggers <c>BookRepairKnife</c> healing.
+-    /// </summary>
++    private static bool IsDoomed(ref CombatHotState s, HotRules rules, byte slot)
++    {
++        if (!HotCombatEngine.IsCreatureSlotValid(in s, slot))
++            return false;
++        ref readonly var creature = ref HotCombatEngine.GetCreatureRef(ref s, slot);
++        return (creature.Flags & HotCreatureFlags.Alive) != 0 && creature.CurrentHp > 0
++            && HotCombatEngine.GetPowerAmountById(in s, rules, slot, HotPowerId.DoomPower) >= creature.CurrentHp;
++    }
++
+     internal static void DoomKillCreatures(
+         ref CombatHotState s,
+         ref HotColdSidecar? cold,
+         HotRules rules,
+         HotExecScratch scratch,
+-        ReadOnlySpan<byte> creatureSlots)
++        ReadOnlySpan<byte> enemySlots)
+     {
+-        if (creatureSlots.IsEmpty)
++        if (enemySlots.IsEmpty)
+             return;
+ 
++        Span<uint> combatIds = stackalloc uint[enemySlots.Length];
++        Span<bool> minions = stackalloc bool[enemySlots.Length];
++        Span<bool> segments = stackalloc bool[enemySlots.Length];
++        for (int i = 0; i < enemySlots.Length; i++)
++        {
++            byte slot = enemySlots[i];
++            combatIds[i] = s.Enemies[slot - 3].Vital.CombatId;
++            minions[i] = HotCombatEngine.GetPowerAmountById(in s, rules, slot, HotPowerId.MinionPower) > 0;
++            segments[i] = HotCombatEngine.GetPowerAmountById(in s, rules, slot, HotPowerId.ReattachPower) > 0;
++        }
++        for (int i = 0; i < enemySlots.Length; i++)
++        {
++            byte slot = enemySlots[i];
++            if (s.Enemies[slot - 3].Vital.CombatId != combatIds[i])
++                continue;
++            HotCombatEngine.KillCreature(ref s, ref cold, rules, scratch, slot);
++            if (scratch.NeedsChoice || scratch.UnresolvedPowerOrigin)
++                return;
++        }
++
+         int fatalCount = 0;
+-        for (int i = 0; i < creatureSlots.Length; i++)
++        for (int i = 0; i < enemySlots.Length; i++)
+         {
+-            byte slot = creatureSlots[i];
+-            if (slot != 0 && ShouldDeathTriggerFatal(in s, rules, slot))
++            // Doom checks Fatal after the whole kill batch. Segments can become
++            // fatal together. Removed minions retain their native Minion power.
++            if (!minions[i] && (!segments[i]
++                    || HotMonsters.AreAllOtherReattachSegmentsDead(in s, rules, (byte)(enemySlots[i] - 3))))
+                 fatalCount++;
+         }
++        ApplyBookRepairKnife(ref s, ref cold, rules, scratch, fatalCount);
++    }
+ 
+-        for (int i = 0; i < creatureSlots.Length; i++)
++    private static void SettleAlliedDoom(ref CombatHotState s, ref HotColdSidecar? cold,
++        HotRules rules, HotExecScratch scratch)
++    {
++        var team = HotTeamState.ActionWorld(scratch);
++        int playerCount = team?.PlayerCount ?? 1;
++        Span<(int Seat, byte Slot, uint CreatureId, bool Minion)> doomed =
++            stackalloc (int, byte, uint, bool)[3 * playerCount];
++        int count = AddDoomedAllies(ref s, rules, doomed);
++        if (team != null)
++        {
++            CombatHotState view = default;
++            for (int seat = 0; seat < playerCount; seat++)
++            {
++                if (seat == s.PlayerSeat || !team.IsAlive(seat))
++                    continue;
++                HotRules seatRules = team.Read(seat, ref view, out _);
++                count += AddDoomedAllies(ref view, seatRules, doomed[count..]);
++            }
++        }
++
++        var batch = doomed[..count];
++        batch.Sort(static (left, right) => left.CreatureId.CompareTo(right.CreatureId));
++        if (batch.IsEmpty || batch[0].Seat != s.PlayerSeat || batch[0].Slot != 0)
++            return;
++
++        int fatalCount = 0;
++        ulong ownDeaths = 0;
++        foreach (var target in batch)
+         {
+-            HotCombatEngine.KillCreature(ref s, ref cold, rules, scratch, creatureSlots[i]);
+-            if (scratch.NeedsChoice)
++            HotTeamState.ApplyToCardRecipient(ref s, ref cold, rules, scratch, target.Seat, (target.Slot, target.CreatureId),
++                static (ref CombatHotState view, ref HotColdSidecar? viewCold, HotRules viewRules,
++                    HotExecScratch work, (byte Slot, uint CreatureId) victim) =>
++                {
++                    if (HotCombatEngine.IsCreatureSlotValid(in view, victim.Slot)
++                        && HotCombatEngine.GetCreatureRef(ref view, victim.Slot).CombatId == victim.CreatureId)
++                        HotCombatEngine.KillCreature(ref view, ref viewCold, viewRules, work, victim.Slot);
++                });
++            if (scratch.NeedsChoice || scratch.UnresolvedPowerOrigin)
+                 return;
++            if (!target.Minion)
++            {
++                fatalCount++;
++                if (target.Slot == 0)
++                    ownDeaths |= 1UL << target.Seat;
++            }
+         }
++#if COOPSOLVER_GAME_STABLE
++        ApplyBookRepairKnife(ref s, ref cold, rules, scratch, fatalCount, ownDeaths);
++#endif
++    }
+ 
+-        if (fatalCount > 0 && rules.HasRelic(HotRelicId.BookRepairKnife))
++    private static int AddDoomedAllies(ref CombatHotState s, HotRules rules,
++        Span<(int Seat, byte Slot, uint CreatureId, bool Minion)> doomed)
++    {
++        int count = 0;
++        for (byte slot = 0; slot < 3; slot++)
+         {
+-            ushort relicDefId = rules.GetRelicDefId(HotRelicId.BookRepairKnife);
+-            int healPerKill = relicDefId != 0 && rules.Relics[relicDefId].PrimaryValue > 0
+-                ? rules.Relics[relicDefId].PrimaryValue
+-                : 3;
+-            HotCombatEngine.HealCreature(ref s, ref cold, rules, scratch, targetSlot: 0, amount: healPerKill * fatalCount);
++            if (IsDoomed(ref s, rules, slot))
++            {
++                doomed[count++] = (s.PlayerSeat, slot, HotCombatEngine.GetCreatureRef(ref s, slot).CombatId,
++                    HotCombatEngine.GetPowerAmountById(in s, rules, slot, HotPowerId.MinionPower) > 0);
++            }
+         }
++        return count;
++    }
++
++    private static void ApplyBookRepairKnife(ref CombatHotState s, ref HotColdSidecar? cold,
++        HotRules rules, HotExecScratch scratch, int fatalCount, ulong ownDeaths = 0)
++    {
++        if (fatalCount == 0)
++            return;
++        HotTeamState.ApplyToLivingPlayers(ref s, ref cold, rules, scratch, (Count: fatalCount, OwnDeaths: ownDeaths),
++            static (ref CombatHotState player, ref HotColdSidecar? playerCold, HotRules playerRules,
++                HotExecScratch work, (int Count, ulong OwnDeaths) victims) =>
++            {
++                if (!playerRules.HasRelic(HotRelicId.BookRepairKnife) || (player.Player.Flags & HotCreatureFlags.Alive) == 0)
++                    return;
++                int count = victims.Count - (int)((victims.OwnDeaths >> player.PlayerSeat) & 1);
++                ushort relicDefId = playerRules.GetRelicDefId(HotRelicId.BookRepairKnife);
++                int healPerKill = relicDefId != 0 && playerRules.Relics[relicDefId].PrimaryValue > 0
++                    ? playerRules.Relics[relicDefId].PrimaryValue
++                    : 3;
++                HotCombatEngine.HealCreature(ref player, ref playerCold, playerRules, work, targetSlot: 0, amount: healPerKill * count);
++            }, continueAfterCombat: true);
+     }
+ 
+     /// <summary>
+@@ -3007,21 +3111,6 @@ internal static class HotRegentNecro
+         return count;
+     }
+ 
+-    private static bool ShouldDeathTriggerFatal(in CombatHotState s, HotRules rules, byte creatureSlot)
+-    {
+-        int powerCount = s.PowerCount;
+-        for (int i = 0; i < powerCount; i++)
+-        {
+-            ref readonly HotPower p = ref s.Powers[i];
+-            if (p.OwnerSlot != creatureSlot || p.Amount == 0 || p.PowerDefId >= rules.Powers.Length)
+-                continue;
+-            HotPowerId id = rules.Powers[p.PowerDefId].PowerId;
+-            if (id is HotPowerId.MinionPower or HotPowerId.ReattachPower or HotPowerId.AdaptablePower or HotPowerId.IllusionPower)
+-                return false;
+-        }
+-        return true;
+-    }
+-
+     private static bool IsTemporaryPowerId(HotPowerId id)
+         => id is HotPowerId.CrushUnderPower
+             or HotPowerId.DyingStarPower
 diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.CardPlay.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.CardPlay.cs
 index 3c576ae..c4c4962 100644
 --- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.CardPlay.cs
