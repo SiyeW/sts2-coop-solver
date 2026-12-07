@@ -571,17 +571,14 @@ internal sealed partial class Advisor
                     hudFrame with {Opening=opening,Realtime=realtime,OpeningShare=SearchCapacity.OpeningPercent};
                 if(!searchEnabled && !resultsHidden && pauseReason!=null)hudFrame=hudFrame with {PauseReason=pauseReason};
                 hudFrame=hudFrame with {TreeBytes=TreeBytes,MemoryBlocked=searchEnabled && Memory.ReclamationBlocked,
-                    SearchError=searchEnabled?(sharedOpening?CurrentWorkerError:a.CurrentWorkerError):null};
+                    SearchError=sharedOpening?CurrentWorkerError:a.CurrentWorkerError};
                 if(System.Threading.Volatile.Read(ref restarting)==0)
                 {
                     SyncPotionRoutes();
                     if(!sharedOpening)liveAdvisor!.SyncPotionRoutes();
                 }
-                if(searchEnabled)
-                {
-                    string? other=ReferenceEquals(a,this)?liveAdvisor!.CurrentWorkerError:CurrentWorkerError;
-                    if(!sharedOpening && other!=null)hudFrame=AddWarnings(hudFrame,new[]{(ReferenceEquals(a,this)?"实战搜索出错：":"开局搜索出错：")+other});
-                }
+                if(!sharedOpening && (ReferenceEquals(a,this)?liveAdvisor!.CurrentWorkerError:CurrentWorkerError) is {} other)
+                    hudFrame=AddWarnings(hudFrame,new[]{(ReferenceEquals(a,this)?"实战搜索出错：":"开局搜索出错：")+other});
                 hudFrame=AddWarnings(hudFrame,captureWarnings,tickError,playbackNotice);
                 string? shareBoard=net is NetHostGameService?ShareBoard(room):null;
                 var raw=resultsHidden?hudFrame:hudFrame with {PotionMenu=ChoiceMenu(room),LiveBoard=shareBoard};
