@@ -67,11 +67,12 @@ internal sealed partial class Advisor
                 if(potions.Rows.Any(r=>ReferenceEquals(r.Value.Line,row.Value) || r.Cost.Dominates(row.Cost)))continue;
                 var result=RouteRecord(row.Value);
                 if(!potions.Offer(row.Cost,new(result,row.Value),CompareDisplay))continue;
-                if(publish && owner?.exchange is {} source && livePosition!=null)source.OfferAlternative(livePosition,result.Seed!);
+                if(publish && (owner??this).exchange is {} source && (Follow?livePosition:source.At(0)) is {} position)
+                    source.OfferAlternative(position,result.Seed!);
             }
         }
         if(SearchPresentation is {} snapshot)
-            Import(snapshot.Options,ref lastOffers,Follow);
+            Import(snapshot.Options,ref lastOffers,true);
         if(!Follow)Import(exchange?.OpeningOptions,ref lastPromotions,false);
     }
 

@@ -10,8 +10,45 @@ namespace CoopSolver;
 
 internal sealed partial class Advisor
 {
-    private PausedRoute? pausedRoute;
+    private PausedRoute? pausedRoute,retainedLiveRoute;
     private KernelSession? pausedOrigin;
+
+    private void CheckRetainedLiveRoute()
+    {
+        if(owner is not {searchEnabled:true} controller || root==null || capturedWitness==null ||
+            pendingSuffix!=null || pendingCheckVisible || savedResult!=null)return;
+        var seed=controller.localRoutes?.ForPosition(capturedWitness)?.Seed;
+        if(livePosition==null && seed?.Terminal!=true)return;
+        retainedLiveRoute=new PausedRoute(root,null,controller.exchange,livePosition,controller.SeedDirectory,
+            capturedWitness,false,localSeed:seed);
+    }
+
+    private void ReadRetainedLiveRoute()
+    {
+        if(retainedLiveRoute is not {} lookup)return;
+        if(!ReferenceEquals(root,lookup.Root) || owner?.searchEnabled!=true)
+        {
+            CancelRetainedLiveRoute();
+            return;
+        }
+        if(lookup.Done)
+        {
+            meter.InheritGraphWork(lookup.BranchWork);
+            retainedLiveRoute=null;
+        }
+        if(lookup.Result is {} result && !ReferenceEquals(result,lookup.Published))
+        {
+            lookup.Published=result;
+            RenderLine(result);
+        }
+    }
+
+    private void CancelRetainedLiveRoute()
+    {
+        if(retainedLiveRoute!=null)retainedLiveRoute.Cancelled=true;
+        retainedLiveRoute=null;
+    }
+
     private readonly List<TapeGroup> pausedInputs=new();
     private void TrackPausedInput(KernelSession fresh,KernelSession? previous)
     {

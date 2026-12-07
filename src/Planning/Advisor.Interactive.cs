@@ -422,14 +422,14 @@ internal sealed partial class Advisor
         IReadOnlyList<RouteDependencies.Edge>? dependencies=null)
     {
         if(!inputs.Any(input=>input.Kind is "end" or "undo"))return inputs.Count!=0;
-        if(origin==null || line is not {Ending.Verified:true})
+        if(origin==null || line is not {HasVerifiedRoute:true})
             return inputs.Any(input=>input.Kind is not ("end" or "undo"));
 
         // Readiness changes can be ordered differently from the replay. Only
         // actions that a player still owed before their planned ready step
         // can make that player's early ready a departure.
         int closing=Array.FindIndex(line.Steps,StartsTurn);
-        int length=closing<0?line.Steps.Length:closing;
+        int length=closing<0?line.Steps.Length:closing+1;
         var readySeats=new HashSet<ulong>();
         var required=new List<int>();
         var readySteps=new Dictionary<ulong,int>();
@@ -648,7 +648,7 @@ internal sealed partial class Advisor
         }
         foreach(var side in new[]{this,liveAdvisor!})
         {
-            side.ClearWorkerError();side.CancelPausedRoute();
+            side.ClearWorkerError();side.CancelPausedRoute();side.CancelRetainedLiveRoute();
             side.engine?.RetireForRestart();side.engine=null;side.boundRoot=null;side.meter=new SimulationMeter();
             side.savedResult=null;side.archivedSeed=null;side.pendingRouteArchive=null;
             side.shownLine=side.pendingSuffix=side.lastPublication=null;
@@ -688,9 +688,14 @@ internal sealed partial class Advisor
         if(!running)
         {
             engine?.Pump(false);
-            if(Follow && owner?.searchEnabled==false)UpdatePausedRoute();
+            if(Follow && owner?.searchEnabled==false)
+            {
+                CancelRetainedLiveRoute();
+                UpdatePausedRoute();
+            }
             return;
         }
+        if(Follow)ReadRetainedLiveRoute();
         bool memoryWaiting=Follow && owner?.Memory.Waiting(active:true)==true;
         if(memoryWaiting)UpdatePausedRoute();
         if(CurrentWorkerError!=null)return;
@@ -699,15 +704,9 @@ internal sealed partial class Advisor
         if(!memoryWaiting){CancelPausedRoute();pausedInputs.Clear();pausedOrigin=null;}
         if(!ReferenceEquals(boundRoot,root))
         {
-            boundRoot=root;generation++;lastPublication=null;presentedSearch=null;
-            engine??=new InteractiveSearch();
             var first=owner??this;
-            bool atOpening=!Follow || capturedWitness!=null && capturedWitness==first.openingWitness;
-            if(Follow && livePosition!=null)first.exchange?.Track(livePosition,meter);
-            engine.Evaluation=first.evaluation;
-            var packedInput=resumedInput??PackedGameplaySearch.Capture(board,root,pendingSuffix,memory:first.Memory,battle:first.packedBattle);
-            if (packedInput?.Battle is {} retained)first.packedBattle=retained;
-            engine.Bind(generation,root,actors,Follow,meter,pendingSuffix,atOpening?first.SeedDirectory:null,first.attempt,atOpening?(first.savedResult?.Seed??first.archivedSeed):first.localRoutes?.ForPosition(capturedWitness)?.Seed,first.exchange,livePosition,first.Memory,packedInput);pendingSuffix=null;
+            BindInteractive(root,resumedInput??PackedGameplaySearch.Capture(board,root,pendingSuffix,
+                memory:first.Memory,battle:first.packedBattle));
         }
         var update=engine!.Latest;
         if(update?.Generation==generation)
@@ -743,6 +742,21 @@ internal sealed partial class Advisor
         // Don't queue work faster than the render loop can consume. Both
         // modes share one serial worker regardless of UI refresh frequency.
         engine.Pump(true);
+    }
+
+    private void BindInteractive(KernelSession current,PackedGameplaySearch.Input? packedInput)
+    {
+        boundRoot=current;generation++;lastPublication=null;presentedSearch=null;
+        engine??=new InteractiveSearch();
+        var first=owner??this;
+        bool atOpening=!Follow || capturedWitness!=null && capturedWitness==first.openingWitness;
+        if(Follow && livePosition!=null)first.exchange?.Track(livePosition,meter);
+        engine.Evaluation=first.evaluation;
+        if(packedInput?.Battle is {} retained)first.packedBattle=retained;
+        var seed=atOpening?(first.savedResult?.Seed??first.archivedSeed):first.localRoutes?.ForPosition(capturedWitness)?.Seed;
+        engine.Bind(generation,current,actors,Follow,meter,pendingSuffix,atOpening?first.SeedDirectory:null,
+            first.attempt,seed,first.exchange,livePosition,first.Memory,packedInput);
+        pendingSuffix=null;
     }
 
     private void ReadRequestedSuffix(bool verified,bool failed)

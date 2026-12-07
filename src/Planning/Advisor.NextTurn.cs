@@ -8,9 +8,10 @@ namespace CoopSolver;
 
 internal sealed partial class Advisor
 {
-    private sealed class NextTurnSearch(PendingHand boundary)
+    private sealed class NextTurnSearch(PendingHand boundary,InteractiveSearch.Line? suffix)
     {
         internal readonly PendingHand Boundary=boundary;
+        internal readonly InteractiveSearch.Line? Suffix=suffix;
         internal readonly SimulationMeter Meter=new();
         internal volatile KernelSession? Forecast;
         internal volatile bool Cancelled;
@@ -36,13 +37,22 @@ internal sealed partial class Advisor
         return state.Reusable?next:null;
     }
 
-    private void StartNextTurnSearch(PendingHand boundary)
+    private void StartNextTurnSearch(PendingHand boundary,PresentedRoute? route)
     {
         ClearNextTurnSearch();
         if(owner is not {} controller || controller.FollowingHost || !controller.searchEnabled ||
             SearchCapacity.OpeningPercent==100 || controller.Memory.Waiting(active:true) ||
             boundary.Root is not {} source || boundary.Move is not {Kind:MoveKind.End} move)return;
-        var search=new NextTurnSearch(boundary);
+        InteractiveSearch.Line? suffix=null;
+        if(CompletesRound(route) && route is {Line:{} line,Proof:{} proof})
+        {
+            int used=proof.View.Actions.Length;
+            if(used<line.Steps.Length)
+                suffix=line with {Steps=line.Steps[used..],Recipes=line.Recipes.Skip(used).ToArray(),
+                    Trail=Array.Empty<KernelPlanningState>(),Kills=null,Rounds=null,FirstHp=null,Formations=null,
+                    BridgeAfter=0,JoinProof=null,RequireJoin=false,OrderProof=null,RequireSameEnding=false};
+        }
+        var search=new NextTurnSearch(boundary,suffix);
         nextTurnSearch=search;
         InteractiveSearch.Dispatcher.Post(()=>{
             if(search.Cancelled)return;
@@ -82,7 +92,7 @@ internal sealed partial class Advisor
             var worker=new InteractiveSearch{Evaluation=controller.evaluation};
             worker.Bind(next.Generation,forecast,forecast.Party.Where(player=>
                 forecast.Hp(player.Creature)>0 && !forecast.IsReady(player)).ToArray(),true,next.Meter,
-                null,null,controller.attempt,null,null,null,controller.Memory);
+                next.Suffix,null,controller.attempt,null,null,null,controller.Memory);
             next.Worker=worker;
         }
         next.Worker.Pump(true);
@@ -102,7 +112,8 @@ internal sealed partial class Advisor
     {
         if(nextTurnSearch is not {} next || owner is not {} controller)return;
         if(!followWanted || next.Boundary.ObservedMenus.Count!=0 || next.Worker is not {} worker ||
-            worker.Latest?.Error!=null || next.Forecast is not {} forecast || forecast.TurnNumber!=actual.TurnNumber)
+            worker.Latest?.Error!=null || next.Forecast is not {} forecast || forecast.TurnNumber!=actual.TurnNumber ||
+            pendingSuffix is {} pending && (next.Suffix==null || !pending.Steps.SequenceEqual(next.Suffix.Steps)))
         {
             ClearNextTurnSearch();
             return;
@@ -114,16 +125,26 @@ internal sealed partial class Advisor
             return;
         }
 
-        // Exact equality also checks the identity of the physical cards. Keep the
-        // worker's frozen root so its tree, accumulated work and replay are usable.
+        // Exact equality includes physical card identities. Both the forecast
+        // and any retained compact transitions belong to this actual board.
         nextTurnSearch=null;
-        engine?.Release();
-        engine=worker;root=boundRoot=forecast;generation=next.Generation;meter=next.Meter;
-        if(livePosition!=null)controller.exchange?.Track(livePosition,meter);
         if(next.Plan!=null){preparedNextPlan=next.Plan;preparedNextRound=forecast.TurnNumber;}
+        meter=next.Meter;
+        if(PackedGameplaySearch.Capture(board,actual,pendingSuffix,memory:controller.Memory,
+            battle:controller.packedBattle,retainedOnly:true) is {} retained)
+        {
+            // Prefer the already explored compact branch. A route completed
+            // during the transition can still seed it at the same exact board.
+            pendingSuffix??=worker.Latest?.Result??worker.Latest?.Preview;
+            worker.Release();
+            BindInteractive(actual,retained);
+            controller.nextHud=0;
+            return;
+        }
+        engine?.Release();
+        engine=worker;root=boundRoot=forecast;generation=next.Generation;
+        if(livePosition!=null)controller.exchange?.Track(livePosition,meter);
         presentedSearch=null;lastPublication=null;pendingSuffix=null;
-        if(worker.Latest?.Result==null && pendingCheckVisible)
-            RejectLiveRoute(deviated:!pendingInputMatched);
         controller.nextHud=0;
     }
 }
