@@ -148,9 +148,9 @@ internal sealed class InteractiveSearch
     private int[]? passHp,defendedHp;
     internal Output? Latest=>Volatile.Read(ref output);
     internal FightEvaluation Evaluation {get;set;}=new();
-    internal void Bind(int generation,KernelSession root,Player[] actors,bool follow,SimulationMeter meter,Line? suffix,string? seedDir,string attempt,SeedRoute? seed,BattleExchange? exchange,BattleExchange.Position? position,SearchMemoryBudget? memory=null,PackedGameplaySearch.Input? packedInput=null)
+    internal void Bind(int generation,KernelSession root,Player[] actors,bool follow,SimulationMeter meter,Line? suffix,string? seedDir,string attempt,SeedRoute? seed,BattleExchange? exchange,BattleExchange.Position? position,SearchMemoryBudget? memory=null,PackedGameplaySearch.Input? packedInput=null,KernelSession? samePosition=null)
     {
-        meter.BeginRoot(root);
+        meter.BeginRoot(root,samePosition);
         if (packedInput?.RetainedRootWork is { Length: > 0 } retained)
             meter.SetPackedTransitions(root,0,retained.Length);
         Volatile.Write(ref wanted,new(generation,root,actors,follow,meter,suffix,seedDir,attempt,seed,exchange,position,exchange?.Memory??memory??fallbackMemory,Evaluation,packedInput));
@@ -264,7 +264,7 @@ internal sealed class InteractiveSearch
                 finally {previous?.Dispose();}
                 if(request.Suffix!=null || request.Follow && (planner.MemoryRoot.BestTerminal!=null || request.Position?.Anchor?.BestTerminal!=null))
                     checkSuffix=CheckCached(request).GetEnumerator();
-                warmup=planner.DefensiveOpening().GetEnumerator();
+                warmup=Warmup(request,planner).GetEnumerator();
             }
             var p=planner!;
             // Recovery rebases the tree across slices. Searches that retain a
@@ -633,6 +633,29 @@ internal sealed class InteractiveSearch
         if(!potionPhase)
         {potionPhase=true;reference=new TournamentRun(request.Root,request.Root.Party,request.Actors,Options(true,candidate),80000);}
     }
+    private IEnumerable<bool> Warmup(Request request,AnytimeSearch search)
+    {
+        if(line==null && previewLine==null && GoalResult.KindAt(request.Root)==CombatGoal.None)
+        {
+            var root=request.Root;
+            var trial=new RolloutRun(root.ForkForReplay(),root.Party,request.Actors,
+                new RolloutOptions(RolloutPolicyKind.Defend){InvestmentLookahead=false,SequenceLookahead=false});
+            while(!trial.Done && trial.State.RoundsAdvanced==root.RoundsAdvanced)
+            {
+                trial.Step();
+                yield return false;
+            }
+            var outcome=trial.Result??trial.SettledPrefix();
+            if((trial.State.RoundsAdvanced>root.RoundsAdvanced || trial.State.HasTerminal) && outcome.Actions.Count>0)
+            {
+                var path=outcome.Actions.Select(action=>new AnytimeSearch.Edge(null,action)).ToArray();
+                foreach(var tick in ReplayKnown(root,null,null,(verified,_)=>Consider(verified),
+                    path,allowUnfinished:true))yield return tick;
+            }
+        }
+        foreach(var tick in search.DefensiveOpening())yield return tick;
+    }
+
     private void CompleteRequestedSuffix(bool verified)
     {
         requestedSuffixVerified=verified;
@@ -695,10 +718,10 @@ internal sealed class InteractiveSearch
     internal delegate bool ReplayStep(KernelSession parent, ref KernelSession child, int index,
         out KernelTeamSearch.Action? action, out TreeStep? recipe);
 
-    internal static IEnumerable<bool> ReplayKnown(KernelSession root,Line? suffix,SeedRoute? seed,Action<Line,KernelSession> accept,IReadOnlyList<AnytimeSearch.Edge>? edges=null,Action? checkedOrder=null)
+    internal static IEnumerable<bool> ReplayKnown(KernelSession root,Line? suffix,SeedRoute? seed,Action<Line,KernelSession> accept,IReadOnlyList<AnytimeSearch.Edge>? edges=null,Action? checkedOrder=null,bool allowUnfinished=false)
     {
         int length=suffix?.Steps.Length??edges?.Count??seed!.Steps.Length;
-        return ReplayRoute(root,length,ReplaySaved,accept,suffix,checkedOrder,allowUnfinished:suffix?.VerifiedPrefix==true);
+        return ReplayRoute(root,length,ReplaySaved,accept,suffix,checkedOrder,allowUnfinished:allowUnfinished || suffix?.VerifiedPrefix==true);
 
         bool ReplaySaved(KernelSession state, ref KernelSession child, int index,
             out KernelTeamSearch.Action? action, out TreeStep? recipe)
@@ -789,8 +812,7 @@ internal sealed class InteractiveSearch
         int bottles=state.Party.Sum(state.HeldPotionCount);
         if (actual.Count == 0 || !state.HasTerminal && !allowUnfinished ||
             suffix?.RequireJoin == true && !joined) yield break;
-        bool checkingPrefix=suffix?.VerifiedPrefix==true;
-        if(checkingPrefix && (actual.Count!=length || risks.Count!=0))yield break;
+        if(allowUnfinished && (actual.Count!=length || risks.Count!=0))yield break;
         var record=state.HasTerminal?DeathSaves.WithInventory(TerminalRecord.Capture(state,state.Party,true,""),root,state):null;
         if((orderMatches || suffix?.RequireSameEnding==true) && suffix?.Ending is {} expected)
         {
@@ -813,7 +835,7 @@ internal sealed class InteractiveSearch
         accept(new(steps,states.ToArray(),record,state.TurnNumber,hp,enemies.Count,enemies.Hp,bottles,ReplayCoverage.RouteDetails(risks.ToArray(),actual),
             suffix?.Score??0,suffix?.FoundAt??-1,suffix?.FoundNodes??0,firstHp,recipes,
             Kills:deaths.Freeze(),Rounds:deaths.Rounds(),Formations:deaths.Formations())
-        {VerifiedPrefix=checkingPrefix && record==null,
+        {VerifiedPrefix=allowUnfinished && record==null,
             RoundReplay=roundReplay?.Complete(steps,recipes,state,includeFinal:risks.Count==0)},state);
     }
 }

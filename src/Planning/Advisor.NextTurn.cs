@@ -96,14 +96,15 @@ internal sealed partial class Advisor
             next.Worker=worker;
         }
         next.Worker.Pump(true);
-        if(forecast.Party.Count>1 &&
-            next.Worker.Latest is {Error:null} update &&
-            (update.Result??update.Preview) is {Steps.Length:>0} candidate &&
+        if(next.Worker.Latest is {Error:null} update &&
+            (update.Result??update.Preview) is {HasVerifiedRoute:true,Steps.Length:>0} candidate &&
             !ReferenceEquals(candidate,next.PreparedLine))
         {
             next.PreparedLine=candidate;
             next.Plan=MakeHud(candidate,FormatSteps(room,candidate.Steps,forecast.TurnNumber,forecast,targetNames),"",forecast);
-            controller.dependencyGraphs.Request(NextRoundGraphWorker,next.Plan,forecast.TurnNumber,out _,interactive:false);
+            if(forecast.Party.Count>1)
+                controller.dependencyGraphs.Request(NextRoundGraphWorker,next.Plan,forecast.TurnNumber,out _,interactive:false);
+            controller.nextHud=0;
         }
         return true;
     }
@@ -112,8 +113,7 @@ internal sealed partial class Advisor
     {
         if(nextTurnSearch is not {} next || owner is not {} controller)return;
         if(!followWanted || next.Boundary.ObservedMenus.Count!=0 || next.Worker is not {} worker ||
-            worker.Latest?.Error!=null || next.Forecast is not {} forecast || forecast.TurnNumber!=actual.TurnNumber ||
-            pendingSuffix is {} pending && (next.Suffix==null || !pending.Steps.SequenceEqual(next.Suffix.Steps)))
+            worker.Latest?.Error!=null || next.Forecast is not {} forecast || forecast.TurnNumber!=actual.TurnNumber)
         {
             ClearNextTurnSearch();
             return;
@@ -125,19 +125,30 @@ internal sealed partial class Advisor
             return;
         }
 
-        // Exact equality includes physical card identities. Both the forecast
-        // and any retained compact transitions belong to this actual board.
+        var packed=PackedGameplaySearch.Capture(board,actual,pendingSuffix,memory:controller.Memory,
+            battle:controller.packedBattle);
+        if(packed==null && pendingSuffix is {} pending &&
+            (next.Suffix==null || !pending.Steps.SequenceEqual(next.Suffix.Steps)))
+        {
+            ClearNextTurnSearch();
+            return;
+        }
+
+        // Exact equality includes physical card identities. Keep the work
+        // from the transition even when the actual board can use compact search.
         nextTurnSearch=null;
         if(next.Plan!=null){preparedNextPlan=next.Plan;preparedNextRound=forecast.TurnNumber;}
         meter=next.Meter;
-        if(PackedGameplaySearch.Capture(board,actual,pendingSuffix,memory:controller.Memory,
-            battle:controller.packedBattle,retainedOnly:true) is {} retained)
+        if(packed!=null)
         {
-            // Prefer the already explored compact branch. A route completed
-            // during the transition can still seed it at the same exact board.
-            pendingSuffix??=worker.Latest?.Result??worker.Latest?.Preview;
+            var update=worker.Latest;
+            if(pendingSuffix==null && update?.Result is {Ending.Verified:true} result)
+                RenderLine(result);
+            pendingSuffix??=update?.Result??update?.Preview;
             worker.Release();
-            BindInteractive(actual,retained);
+            BindInteractive(actual,packed,forecast);
+            if(update?.Preview is {VerifiedPrefix:true} preview)
+                presentedSearch=new(generation,null,update.Metrics,null){Preview=preview};
             controller.nextHud=0;
             return;
         }

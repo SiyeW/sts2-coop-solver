@@ -586,10 +586,24 @@ internal sealed partial class Advisor
                 string? shareBoard=net is NetHostGameService?ShareBoard(room):null;
                 var raw=resultsHidden?hudFrame:hudFrame with {PotionMenu=ChoiceMenu(room),LiveBoard=shareBoard};
                 bool liveGraphSettled=currentLive;
-                var openingRoute=turnOpening && livePlan==null && !liveSide.routeDiverged &&
-                    captureWarnings.Length==0 && tickError==null ? liveSide.CompletedRoundFor(routeTurn)?.Plan : null;
-                var openingGraph=openingRoute==null?null:dependencyGraphs.Snapshot(openingRoute)
-                    .FirstOrDefault(graph=>graph.Round==routeTurn && !graph.Conservative);
+                HudPlan? openingRoute=null;
+                if(turnOpening && livePlan==null && captureWarnings.Length==0 && tickError==null)
+                {
+                    var candidates=new[]{
+                        liveSide.CompletedRoundFor(routeTurn)?.Plan,
+                        liveSide.nextTurnSearch is {Boundary.ObservedMenus.Count:0,Plan:{} forecast} && forecast.Start==routeTurn
+                            ?forecast:null
+                    };
+                    foreach(var candidate in candidates)
+                    {
+                        if(candidate==null)continue;
+                        var openingGraph=dependencyGraphs.Snapshot(candidate)
+                            .FirstOrDefault(graph=>graph.Round==routeTurn && !graph.Conservative);
+                        if(candidate.Party.Length>1 && openingGraph==null)continue;
+                        openingRoute=candidate;
+                        break;
+                    }
+                }
                 if(root!=null && ReferenceEquals(board,room))
                     openingHistory.Record(meter,opening.Visits,opening,openingEnd?.RemainingEnemyHp);
                 if(sharedOpening?root!=null && ReferenceEquals(board,room):IsCurrentLivePosition(liveSide,room))
@@ -629,7 +643,7 @@ internal sealed partial class Advisor
                         bool captureRejected=captureWarnings.Length!=0 || tickError!=null;
                         frame=frame.HoldLive(captureRejected?LiveRouteHold.Unverified:LiveRouteHold.Settling);
                     }
-                    bool showTurnOpening=live && !frame.Hidden && pending==null && openingGraph!=null &&
+                    bool showTurnOpening=live && !frame.Hidden && pending==null && openingRoute!=null &&
                         Equals(second.Manual,livePotion.Manual);
                     if(showTurnOpening)frame=frame with {Plan=openingRoute,LiveBoard=null,TurnOpeningRoute=true};
                     if(live && pending?.Root is {} choiceRoot && frame.Plan is {} menuPlan)
