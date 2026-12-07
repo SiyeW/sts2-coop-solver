@@ -49,7 +49,7 @@ internal sealed partial class Advisor
 
     private OpeningResult? PlaybackSelection()
     {
-        if(!UseWorker || resultsHidden || SelectingHand || hudFrame?.Realtime?.End==null)return null;
+        if(resultsHidden || SelectingHand || hudFrame?.Realtime?.End==null)return null;
         var result=playbackCandidate;
         return PlaybackCanUse(result)?result:null;
     }

@@ -1,4 +1,9 @@
 {
+  "compact.error.position": "현재 전투 상태를 읽지 못했습니다",
+  "compact.error.capacity": "압축 엔진의 용량을 초과했습니다",
+  "compact.error.effect": "지원하지 않는 효과입니다",
+  "compact.error.replay": "경로를 다시 실행하지 못했습니다",
+  "compact.error.action": "실제 행동에서 이어서 계산하지 못했습니다",
   "settings.author": "제작-{0}",
   "settings.project_github": "프로젝트 GitHub",
   "settings.bug_report": "버그 신고",

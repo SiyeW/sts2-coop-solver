@@ -1,4 +1,9 @@
 {
+  "compact.error.position": "現在の盤面を読み取れません",
+  "compact.error.capacity": "コンパクトエンジンの容量を超えました",
+  "compact.error.effect": "未対応の効果です",
+  "compact.error.replay": "ルートの再現に失敗しました",
+  "compact.error.action": "実際の行動を引き継げません",
   "settings.author": "作者-{0}",
   "settings.project_github": "プロジェクトのGitHub",
   "settings.bug_report": "バグ報告",

@@ -1,4 +1,9 @@
 {
+  "compact.error.position": "Mevcut durum okunamadı",
+  "compact.error.capacity": "Kompakt motorun kapasitesi aşıldı",
+  "compact.error.effect": "Bu efekt desteklenmiyor",
+  "compact.error.replay": "Rota yeniden yürütülemedi",
+  "compact.error.action": "Yapılan eylemden devam edilemedi",
   "settings.author": "Yazar-{0}",
   "settings.project_github": "Projenin GitHub sayfası",
   "settings.bug_report": "Hata bildir",

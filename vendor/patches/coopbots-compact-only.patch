@@ -1,0 +1,232 @@
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/SearchPolicySnapshot.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/SearchPolicySnapshot.cs
+index a963c97..7686cd8 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/SearchPolicySnapshot.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/SearchPolicySnapshot.cs
+@@ -1,5 +1,8 @@
+ namespace CoopBots.Kernel.ReferenceHot;
+ 
++internal delegate bool HotRootChoiceFilter(in CombatHotState state,HotColdSidecar? cold,HotRules rules,
++    HotAction action,ReadOnlySpan<HotChoiceSelection> choices);
++
+ internal sealed record SearchPolicySnapshot(
+     SolverSearchProfile Profile,
+     SolverPotionPolicy PotionPolicy,
+@@ -20,6 +23,9 @@ internal sealed record SearchPolicySnapshot(
+     public bool PredictPotionReward { get; init; }
+     internal HotTeamPotionPolicies? TeamPotions { get; init; }
+     internal HotOpeningMenu[]? OpeningMenus { get; init; }
++    internal HotAction? RequiredFirst { get; init; }
++    internal HotRootChoiceFilter? RootChoiceFilter { get; init; }
++    internal Action<string>? ObserveCapacityFailure { get; init; }
+     internal bool CaptureReplayState { get; init; }
+     internal Action<Func<SolverResult>>? ObservePhaseRoute { get; init; }
+     internal HotExecutionGraph.Reader? RetainedExecution { get; init; }
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotParallelExpander.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotParallelExpander.cs
+index 4be83be..1d5ad7d 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotParallelExpander.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotParallelExpander.cs
+@@ -128,6 +128,7 @@ internal sealed class HotExpansionWorkspace : IDisposable
+     public int WaveEndTurnPrefixCaptures;
+     public int WaveEndTurnPrefixReuses;
+     public int WaveCapacityExceededDrops;
++    public HotColdSidecar? ObservedRootCold;
+     public int WaveBranchTruncations;
+     public long WaveAllocatedBytes;
+ 
+@@ -1058,8 +1059,9 @@ internal sealed class HotParallelExpander : IDisposable
+                 HotAction.EndTurn(),
+                 default);
+         }
+-        catch (HotCapacityExceededException)
++        catch (HotCapacityExceededException error)
+         {
++            policy.ObserveCapacityFailure?.Invoke(error.Message);
+             ws.WaveCapacityExceededDrops++;
+             staged = default;
+             return false;
+@@ -1165,6 +1167,25 @@ internal sealed class HotParallelExpander : IDisposable
+         HotColdSidecar? parentCold, HotRules rules, in HotSearchPolicy policy, in HotEvalLookup evalLookup,
+         short[] rootPotionCosts, in HotWaveExpansionConfig config, in HotIncumbentBound frozenIncumbent)
+     {
++        if(parent.ParentId<0 && policy.RequiredFirst is {} required)
++        {
++            if(config.StandPatOnly || ws.ParentState.PlayerSeat!=required.PlayerSeat)return;
++            if(required.Kind==HotActionKind.UsePotion &&
++                (required.SlotOrHandIdx>=ws.ParentState.PotionSlotCount || ws.ParentState.Potions[required.SlotOrHandIdx]==0))
++                return;
++            ws.ObservedRootCold=parentCold;
++            byte used=required.Kind==HotActionKind.UsePotion?(byte)1:(byte)0;
++            ushort bit=used!=0 && required.PlayerSeat==0 &&
++                (ws.ParentState.CombatGeneratedPotionMask & (1<<required.SlotOrHandIdx))==0
++                ?(ushort)(1<<required.SlotOrHandIdx):(ushort)0;
++            if(required.Kind==HotActionKind.EndTurn && parentCold?.Team==null)
++                ExpandEndTurnAction(ws,in parent,parentCold,rules,in policy,in evalLookup,in config,in frozenIncumbent);
++            else
++                ExpandActionWithChoices(ws,in parent,parentCold,rules,in policy,in evalLookup,in config,in frozenIncumbent,
++                    required,0,bit,0,used,0);
++            return;
++        }
++
+         var team = parentCold?.Team;
+         var potionActor = team != null ? config.TeamPotions?.ForSeat(ws.ParentState.PlayerSeat) : null;
+         ref readonly HotSearchPolicy potionPolicy = ref (potionActor == null ? ref policy : ref potionActor.Policy);
+@@ -1193,8 +1214,9 @@ internal sealed class HotParallelExpander : IDisposable
+                     ? HotCombatEngine.EnumerateLegalActions(in ws.ParentState, parentCold, rules, ws.ActionBuf, allowPotions)
+                     : team.EnumerateProjectedActions(in ws.ParentState, parentCold, rules, ws.ActionBuf, allowPotions);
+         }
+-        catch (HotCapacityExceededException)
++        catch (HotCapacityExceededException error)
+         {
++            policy.ObserveCapacityFailure?.Invoke(error.Message);
+             ws.WaveCapacityExceededDrops++;
+             return;
+         }
+@@ -1253,8 +1275,9 @@ internal sealed class HotParallelExpander : IDisposable
+                         explicitPotionDelta: 0,
+                         ambergrisDelta: 0);
+                 }
+-                catch (HotCapacityExceededException)
++                catch (HotCapacityExceededException error)
+                 {
++                    policy.ObserveCapacityFailure?.Invoke(error.Message);
+                     ws.WaveCapacityExceededDrops++;
+                 }
+                 continue;
+@@ -1273,8 +1296,9 @@ internal sealed class HotParallelExpander : IDisposable
+                         ExpandActionWithChoices(ws, in parent, parentCold, rules, in policy, in evalLookup,
+                             in config, in frozenIncumbent, action, 0, 0, 0, 0, 0);
+                 }
+-                catch (HotCapacityExceededException)
++                catch (HotCapacityExceededException error)
+                 {
++                    policy.ObserveCapacityFailure?.Invoke(error.Message);
+                     ws.WaveCapacityExceededDrops++;
+                 }
+                 continue;
+@@ -1332,8 +1356,9 @@ internal sealed class HotParallelExpander : IDisposable
+                         explicitPotionDelta: 0,
+                         ambergrisDelta: 0);
+                 }
+-                catch (HotCapacityExceededException)
++                catch (HotCapacityExceededException error)
+                 {
++                    policy.ObserveCapacityFailure?.Invoke(error.Message);
+                     ws.WaveCapacityExceededDrops++;
+                 }
+             }
+@@ -1401,8 +1426,9 @@ internal sealed class HotParallelExpander : IDisposable
+                         explicitPotionDelta: 1,
+                         ambergrisDelta: isAmbergris);
+                 }
+-                catch (HotCapacityExceededException)
++                catch (HotCapacityExceededException error)
+                 {
++                    policy.ObserveCapacityFailure?.Invoke(error.Message);
+                     ws.WaveCapacityExceededDrops++;
+                 }
+             }
+@@ -2195,8 +2221,9 @@ internal sealed class HotParallelExpander : IDisposable
+                         ? HotCombatEngine.StepStartPlayerTurn(ref ws.WorkingState, ref branchCold, rules, ws.Scratch, pfx.AsSpan())
+                         : ExecuteRetainedStep(ws, ref branchCold, rules, in policy, action, pfx.AsSpan());
+                 }
+-                catch (HotCapacityExceededException)
++                catch (HotCapacityExceededException error)
+                 {
++                    policy.ObserveCapacityFailure?.Invoke(error.Message);
+                     ws.WaveCapacityExceededDrops++;
+                     continue;
+                 }
+@@ -2242,8 +2269,9 @@ internal sealed class HotParallelExpander : IDisposable
+                             ws.Scratch,
+                             ws.ChoiceSubOptBuf);
+                     }
+-                    catch (HotCapacityExceededException)
++                    catch (HotCapacityExceededException error)
+                     {
++                        policy.ObserveCapacityFailure?.Invoke(error.Message);
+                         ws.WaveCapacityExceededDrops++;
+                         continue;
+                     }
+@@ -2446,8 +2474,9 @@ internal sealed class HotParallelExpander : IDisposable
+                             : ExecuteRetainedStep(ws, ref branchCold, rules, in policy, action, greedyPfx.AsSpan());
+                     }
+                 }
+-                catch (HotCapacityExceededException)
++                catch (HotCapacityExceededException error)
+                 {
++                    policy.ObserveCapacityFailure?.Invoke(error.Message);
+                     ws.WaveCapacityExceededDrops++;
+                     continue;
+                 }
+@@ -3692,6 +3721,10 @@ internal sealed class HotParallelExpander : IDisposable
+             return;
+         }
+ 
++        if(parent.ParentId<0 && policy.RootChoiceFilter is {} accepts &&
++            !accepts(in ws.ParentState,ws.ObservedRootCold,rules,action,choices))
++            return;
++
+         byte autoPotionDelta;
+         if (childCold?.Team is {} team && parent.Cold?.Team is {} beforeTeam)
+         {
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotPlanMaterializer.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotPlanMaterializer.cs
+index 8ad4a84..a060f2b 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotPlanMaterializer.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotPlanMaterializer.cs
+@@ -788,7 +788,7 @@ internal static class HotPlanMaterializer
+         }
+     }
+ 
+-    private static List<PlanCardChoice> MaterializeChoicesForAction(
++    internal static List<PlanCardChoice> MaterializeChoicesForAction(
+         in CombatHotState stateBefore,
+         HotColdSidecar? coldBefore,
+         HotRules rules,
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotRouteQuality.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotRouteQuality.cs
+index 77a512d..536a497 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotRouteQuality.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotRouteQuality.cs
+@@ -121,6 +121,9 @@ internal readonly struct HotSearchPolicy
+     public readonly bool CanStopAtHpTarget;
+     public readonly bool IncludeTurnSetup;
+     internal readonly HotOpeningMenu[]? OpeningMenus;
++    internal readonly HotAction? RequiredFirst;
++    internal readonly HotRootChoiceFilter? RootChoiceFilter;
++    internal readonly Action<string>? ObserveCapacityFailure;
+     public readonly bool IsActEndingBoss;
+     public readonly bool IsBossEncounter;
+     public readonly bool IsEliteEncounter;
+@@ -274,6 +277,9 @@ internal readonly struct HotSearchPolicy
+ 
+         IncludeTurnSetup = policy.IncludeTurnSetup;
+         OpeningMenus = policy.OpeningMenus;
++        RequiredFirst = policy.RequiredFirst;
++        RootChoiceFilter = policy.RootChoiceFilter;
++        ObserveCapacityFailure = policy.ObserveCapacityFailure;
+         IsActEndingBoss = root.IsActEndingBoss;
+         IsBossEncounter = rules.IsBossEncounter || root.IsActEndingBoss;
+         IsEliteEncounter = rules.IsEliteEncounter;
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs
+index 25fabfc..671aaa1 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs
+@@ -1822,7 +1822,7 @@ internal static partial class HotSearchCoordinator
+                     && turnLayer == 0
+                     && activeFrontier.Count > 0
+                     && !budget.IsCanceled;
+-                if (!stopTargetReached
++                if ((hotPolicy.RequiredFirst==null || turnLayer>0) && !stopTargetReached
+                     && activeFrontier.Count > 0
+                     && !budget.IsCanceled
+                     && ((nextTurnCandidates.Count < effectiveTurnBoundaryWidth && !budget.IsTimeExpired) || emergencyTurn0StandPat))
+@@ -1898,7 +1898,9 @@ internal static partial class HotSearchCoordinator
+                         ref hasCompletedTurnOngoing);
+                 }
+ 
+-                if (onCompletedTurnPreview != null && !hasVictory && hasCompletedTurnOngoing)
++                if (onCompletedTurnPreview != null && !hasVictory && hasCompletedTurnOngoing &&
++                    (hotPolicy.RequiredFirst is not {Kind:HotActionKind.EndTurn} ||
++                     nodeArena.GetRef(bestCompletedTurnOngoingId).ActionCount>1))
+                 {
+                     onCompletedTurnPreview(bestCompletedTurnOngoingId, bestCompletedTurnOngoingKey, stats, searchedTurns);
+                     onCompletedTurnPreview = null;

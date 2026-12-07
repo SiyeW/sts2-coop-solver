@@ -193,23 +193,24 @@ internal sealed partial class Advisor
         internal KernelSession? Root=root;
         internal Move? Move=move;
         internal KernelChoice[] Choices=choices;
+        internal PackedGameplaySearch.Input? Compact;
+        internal string? CompactError;
         internal readonly SimulationMeter MenuMeter=new();
         internal HandChoiceProbe? Probe;
         internal InteractiveSearch.Line? LastMenuLine;
         internal PotionRoute<DisplayedPotion>[] PotionRows=System.Array.Empty<PotionRoute<DisplayedPotion>>();
         internal object? LastOptions;
-        internal SeedRoute? Incumbent;
         private readonly Dictionary<(ulong Owner,int Ordinal,bool End),
             (NativeAutoMenu.Offer Offer,NativeAutoMenu.ConfirmedAnswer? Answer)> observedMenus=new();
         internal BattleExchange? Battle;
         internal BattleExchange.Position? Before;
-        internal void StartProbe(SearchMemoryBudget memory,string? directory,FightEvaluation evaluation)
+        internal void StartProbe(SearchMemoryBudget memory)
         {
             if(Probe==null && Root!=null && Move!=null)
             {
                 var known=observedMenus.ToArray();
-                Probe=new(Root,Move,MenuMeter,memory,Battle,Before,directory,Incumbent,evaluation,
-                    known.Length==0?null:choices=>MatchesObservedMenus(known,choices));
+                Probe=new(Root,Move,MenuMeter,memory,Compact,CompactError,
+                    known.Length==0?null:choices=>MatchesObservedMenus(known,choices),Battle,Before);
             }
         }
         internal InteractiveSearch.Line? Rendered;
@@ -383,9 +384,15 @@ internal sealed partial class Advisor
             if(id!=null)startedPotions[bottleAction]=(id,move?.Target??NativePotionTarget(bottleAction,nativePotion));
         }
         var pending=new PendingHand(action,source,move,same && ReferenceEquals(source,view.root)?HandChoiceProbe.Choices(planned):System.Array.Empty<KernelChoice>());
+        if(!FollowingHost && searchEnabled && SearchCapacity.OpeningPercent<100 && source!=null && move!=null && room!=null)
+        {
+            pending.Compact=ReferenceEquals(source,view.root)?view.engine?.InputFor(source):null;
+            pending.Compact??=PackedGameplaySearch.Capture(room,source,previous,memory:Memory,battle:packedBattle,
+                onUnavailable:error=>pending.CompactError=error);
+            if(pending.Compact?.Battle is {} retained)packedBattle=retained;
+        }
         pending.Potion=nativePotion;
         pending.Battle=exchange;
-        pending.Incumbent=view.displayedPotion?.Result.Seed??view.savedResult?.Seed;
         if(same && ReferenceEquals(source,view.root) && previous?.Ending is {Verified:true} &&
             (presented?.Plan??view.displayedPotion?.Result.Hud??view.savedResult?.Hud) is {} current && pending.Choices.Length>0)
         {pending.Rendered=step==0?previous:null;pending.Display=current;}
@@ -416,7 +423,7 @@ internal sealed partial class Advisor
             if(source!=null && move!=null && room!=null)
             {
                 turnStartPending?.Probe?.Cancel();turnStartPending=pending;turnStartRoom=room;
-                liveAdvisor!.StartNextTurnSearch(pending,startingRoute);
+                liveAdvisor!.StartNextTurnSearch(pending);
             }
             else liveAdvisor?.ClearNextTurnSearch();
             return;
@@ -462,11 +469,11 @@ internal sealed partial class Advisor
         foreach(var s in WaitingChoices)
         {
             RefreshVisibleOffer(s);
-            bool wantProbe=searchEnabled && SearchCapacity.OpeningPercent<100 && !manuallyPaused;
+            bool wantProbe=!FollowingHost && searchEnabled && SearchCapacity.OpeningPercent<100 && !manuallyPaused;
             if(wantProbe && s.Probe==null && s.Root!=null && s.Move!=null)
             {
                 s.Before=s.Battle?.Current(SlCache.Witness(s.Root));
-                s.StartProbe(Memory,SeedDirectory,evaluation);
+                s.StartProbe(Memory);
             }
             s.Probe?.SetPaused(!wantProbe);
             var answer=s.Probe?.Latest;
@@ -498,23 +505,23 @@ internal sealed partial class Advisor
             var preferred=livePotion.Pick(MenuWithPrefix(s.PotionRows));
             if(preferred?.Value.Line is {} chosen &&
                 (answer?.Route?.Ending is not {Verified:true} incoming || chosen.Ending!.Victory && !incoming.Victory ||
-                 chosen.Ending!.Victory==incoming.Victory && (livePotion.Manual!=null || AnytimeSearch.CompareLines(chosen,answer.Route)>=0)) && HandChoiceProbe.FirstChoices(chosen) is {Length:>0} picks)
+                 chosen.Ending!.Victory==incoming.Victory && (livePotion.Manual!=null || RouteComparison.CompareLines(chosen,answer.Route)>=0)) && HandChoiceProbe.FirstChoices(chosen) is {Length:>0} picks)
             {
                 answer=new(picks.ToArray(),chosen);
                 s.Rendered=chosen;s.Display=preferred.Value.Result.Hud;
             }
             if(s.Rendered is {Ending:{Victory:true,Verified:true} old} kept &&
-                (answer?.Route?.Ending is not {} candidate || AnytimeSearch.ComparePlans(candidate,answer.Route.Steps.Length,
+                (answer?.Route?.Ending is not {} candidate || RouteComparison.ComparePlans(candidate,answer.Route.Steps.Length,
                     old,kept.Steps.Length,answer.Route.Rounds,kept.Rounds)<0))
                 answer=new(HandChoiceProbe.FirstChoices(kept),kept);
-            var choices=answer?.Route?.Ending?.Verified==true?answer.Choices:
+            var choices=answer?.Route?.HasVerifiedRoute==true?answer.Choices:
                 s.Rendered?.Ending?.Verified==true?HandChoiceProbe.FirstChoices(s.Rendered):s.Display!=null?s.Choices:System.Array.Empty<KernelChoice>();
             if(!s.Accepts(choices))choices=System.Array.Empty<KernelChoice>();
             s.ActiveRecommendations=choices;
 
             if(choices.Length==0)continue;
             var displaySide=sharedOpening?this:liveAdvisor!;
-            if(answer?.Route is {Ending:{Verified:true}} line && !ReferenceEquals(line,s.Rendered) && s.Root!=null &&
+            if(answer?.Route is {HasVerifiedRoute:true} line && !ReferenceEquals(line,s.Rendered) && s.Root!=null &&
                 CombatManager.Instance.DebugOnlyGetState() is {} room)
             {
                 var text=FormatSteps(room,line.Steps,s.Root.TurnNumber,s.Root,displaySide.targetNames);

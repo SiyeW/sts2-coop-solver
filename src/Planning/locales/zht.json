@@ -1,4 +1,9 @@
 {
+  "compact.error.position": "緊湊引擎無法讀取目前盤面",
+  "compact.error.capacity": "超出緊湊引擎容量",
+  "compact.error.effect": "緊湊引擎無法模擬此效果",
+  "compact.error.replay": "緊湊路線未通過重算",
+  "compact.error.action": "緊湊引擎無法接續實戰動作",
   "settings.author": "作者-{0}",
   "settings.project_github": "專案GitHub",
   "settings.bug_report": "Bug回報",

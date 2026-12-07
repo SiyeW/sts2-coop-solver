@@ -77,7 +77,7 @@ internal sealed class RouteGraphBook
         int count=(round.Transition??(round.End-1))+1;
         int oldCount=(oldRound.Transition??(oldRound.End-1))+1-oldRound.Start;
         if(count!=oldCount || !current.Line.Steps.Take(count)
-            .Zip(previous.Line.Steps.Skip(oldRound.Start),AnytimeSearch.Edge.SameAction).All(same=>same))
+            .Zip(previous.Line.Steps.Skip(oldRound.Start),RouteComparison.SameAction).All(same=>same))
             return;
         var seats=current.Root.Party.Select(player=>player.NetId).ToArray();
         var predicted=expected.PlanningState(seats);

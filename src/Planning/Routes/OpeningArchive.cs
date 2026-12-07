@@ -16,7 +16,7 @@ internal sealed record OpeningResult(TerminalRecord? Ending,int Steps,double Par
         if(Ending==null && previous.Ending!=null)return false;
         if(Ending!=null && previous.Ending==null)return true;
         int order=Ending==null?PartialScore.CompareTo(previous.PartialScore):
-            AnytimeSearch.ComparePlans(Ending,Steps,previous.Ending!,previous.Steps,Hud?.Rounds,previous.Hud?.Rounds);
+            RouteComparison.ComparePlans(Ending,Steps,previous.Ending!,previous.Steps,Hud?.Rounds,previous.Hud?.Rounds);
         if(order!=0)return order>0;
         if(Seed==null)return false;
         if(previous.Seed==null)return true;
