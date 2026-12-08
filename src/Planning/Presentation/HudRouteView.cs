@@ -330,8 +330,13 @@ internal sealed class HudRouteView
         int firstStep=page.Lines.FirstOrDefault(line=>line.Step>=0)?.Step??0;
         var started=menu?.Round==page.Number?menu.StartedSteps(page.Lines
             .Where(line=>line.Step>=0).Select(line=>(line.Step-firstStep,line.Move)),seats,executed):null;
+        bool hideUnfinishedReady=lastPlan is {VerifiedPrefix:true} && OwnOnly && !originalOrderOnly &&
+            !page.Lines.Any(line=>line.Seat+1==localSeat && line.Step>=0 && !line.End &&
+                executed?.Includes(page.Number,line.Step-firstStep)!=true &&
+                started?.ContainsKey(line.Step-firstStep)!=true);
         foreach(var line in page.Lines)
         {
+            if(hideUnfinishedReady && line.End)continue;
             if(!originalOrderOnly && seats.Length>1 && line.Seat>=0 && line.Seat+1!=localSeat ||
                 line.Step>=0 && (executed?.Includes(page.Number,line.Step-firstStep)==true ||
                     started?.ContainsKey(line.Step-firstStep)==true))continue;

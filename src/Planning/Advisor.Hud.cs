@@ -172,7 +172,7 @@ internal sealed partial class Advisor
     private HudPlan? VerifiedPreviewPlan()
     {
         var preview=pausedRoute?.Result??SearchPresentation?.Preview;
-        if(root==null || board==null || preview is not {VerifiedPrefix:true})
+        if(root==null || board==null || preview is not {HasActionablePreview:true})
         {
             lastPreviewLine=null;
             lastPreviewPlan=null;
