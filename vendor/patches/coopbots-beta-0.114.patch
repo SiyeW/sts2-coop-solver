@@ -5138,7 +5138,7 @@ index 0000000..d2933c8
 +        var player = context.CardPlay.Player;
 +        if (player.Creature != power.Owner) return;
 +        var combat = (SimulatedCombatState)context.CombatState;
-+        int count = SimulatedCombatState.MelodyTags.Count(tag => combat.IsFirstMelodyPlay(context.CardPlay, tag)) * power.Amount;
++        int count = SimulatedCombatState.MelodyTags.Count(tag => context.CardPlay.Card.Tags.Contains(tag) && combat.MelodyStartedCount(player, tag) == 1) * power.Amount;
 +        if (count == 0) return;
 +        if (autoPlay) context.Simulator.AutoPlayFromDrawPile(player, count, CardPilePosition.Top);
 +        else context.Simulator.Draw(player, count);
@@ -5223,10 +5223,10 @@ index b9cf946..82c845e 100644
          registry.Register<FreeAttackPower>(HandleFreeAttackPower);
          registry.Register<FreePowerPower>(HandleFreePowerPower);
 diff --git a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Card/ShouldPlayMirrors.cs b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Card/ShouldPlayMirrors.cs
-index a84e4bc..1f8cbf2 100644
+index a84e4bc..0d4c3c1 100644
 --- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Card/ShouldPlayMirrors.cs
 +++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Card/ShouldPlayMirrors.cs
-@@ -34,6 +34,12 @@ internal static class ShouldPlayMirrors
+@@ -34,6 +34,12 @@
      private static Registry CreateRegistry()
      {
          var registry = new Registry(ShouldPlay);
@@ -5239,15 +5239,21 @@ index a84e4bc..1f8cbf2 100644
  
          registry.Register<ChainsOfBindingPower>(HandleChainsOfBindingPower);
          registry.Register<RingingPower>(HandleRingingPower);
-@@ -87,7 +93,7 @@ internal static class ShouldPlayMirrors
+@@ -86,9 +92,11 @@
+ 
      private static bool HandleVelvetChoker(VelvetChoker relic, ShouldPlayMirrorContext context)
      {
-         return context.Card.Preview.Owner != relic.Owner ||
+-        return context.Card.Preview.Owner != relic.Owner ||
 -            context.StateStore.Get(relic, static value => new CounterPredictionState(value._cardsPlayedThisTurn)).Value <
-+            context.StateStore.Get(relic, static _ => new CounterPredictionState(0)).Value <
-             relic.DynamicVars.Cards.IntValue;
+-            relic.DynamicVars.Cards.IntValue;
++        if (context.Card.Preview.Owner != relic.Owner)
++            return true;
++        SimulatedCombatState combat = context.CombatState as SimulatedCombatState
++            ?? throw new InvalidOperationException("Velvet Choker requires branch card-play start history.");
++        return combat.GetCardPlayStartsThisTurn(relic.Owner.Creature) < relic.DynamicVars.Cards.IntValue;
      }
  }
+ 
 diff --git a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Damage/AfterDamageGivenMirrors.cs b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Damage/AfterDamageGivenMirrors.cs
 index 00a81c8..0c92f91 100644
 --- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Damage/AfterDamageGivenMirrors.cs
@@ -5913,10 +5919,10 @@ index 680ed63..977bac7 100644
          HookMirrors.BeforeAttack(this, command);
          return command;
 diff --git a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.AutoPlay.cs b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.AutoPlay.cs
-index 9ac5d55..1a57036 100644
+index 9ac5d55..72ccd86 100644
 --- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.AutoPlay.cs
 +++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.AutoPlay.cs
-@@ -118,7 +118,7 @@ internal sealed partial class CombatPredictionSimulator
+@@ -118,7 +118,7 @@
          Player player,
          int count,
          CardPilePosition position,
@@ -5925,60 +5931,15 @@ index 9ac5d55..1a57036 100644
      {
          if (IsOverOrEnding)
          {
-@@ -130,10 +130,10 @@ internal sealed partial class CombatPredictionSimulator
-         IReadOnlyList<PredictedCard> cards = MoveCardsForAutoPlay(player, count, position);
+@@ -127,7 +127,7 @@
+ 
+         using IDisposable? scope = (State.CombatState as ICombatPredictionCardExecutionSink)
+             ?.BeginCardExecutionScope();
+-        IReadOnlyList<PredictedCard> cards = MoveCardsForAutoPlay(player, count, position);
++        IReadOnlyList<PredictedCard> cards = MoveCardsForAutoPlay(player, count, position, upgrade);
          if (HasPendingChoice)
          {
--            AppendExecutionContinuation(new AutoPlayCardsExecutionFrame(cards, forceExhaust, 0));
-+            AppendExecutionContinuation(new AutoPlayCardsExecutionFrame(cards, forceExhaust, 0, upgrade));
-             return;
-         }
--        ContinueAutoPlayCards(cards, forceExhaust, 0);
-+        ContinueAutoPlayCards(cards, forceExhaust, 0, upgrade);
-     }
- 
-     // Mirrors CardPileCmd.AutoPlayFromDrawPile until the card is moved to the play pile.
-diff --git a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.AutoPlayContinuation.cs b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.AutoPlayContinuation.cs
-index 998be27..56f332c 100644
---- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.AutoPlayContinuation.cs
-+++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.AutoPlayContinuation.cs
-@@ -33,16 +33,17 @@ internal sealed partial class CombatPredictionSimulator
-         return true;
-     }
- 
--    private bool ContinueAutoPlayCards(IReadOnlyList<PredictedCard> cards, bool forceExhaust, int nextIndex)
-+    private bool ContinueAutoPlayCards(IReadOnlyList<PredictedCard> cards, bool forceExhaust, int nextIndex, bool upgrade)
-     {
-         for (int index = nextIndex; index < cards.Count; index++)
-         {
-             PredictedCard card = cards[index];
-             if (State.GetCreature(card.Preview.Owner.Creature).IsDead) break;
-+            if (upgrade && card.Preview.IsUpgradable) card.Upgrade();
-             card.MutablePreview.ExhaustOnNextPlay = forceExhaust;
-             AutoPlay(card, nestedChoiceSourceId: card.Preview.Id.Entry);
-             if (!HasPendingChoice) continue;
--            AppendExecutionContinuation(new AutoPlayCardsExecutionFrame(cards, forceExhaust, index + 1));
-+            AppendExecutionContinuation(new AutoPlayCardsExecutionFrame(cards, forceExhaust, index + 1, upgrade));
-             return false;
-         }
-         return true;
-@@ -58,7 +59,7 @@ internal sealed partial class CombatPredictionSimulator
-             => simulator.ContinueMoveCardsForAutoPlay(Player, Count, Position, Cards, NextIndex);
-     }
- 
--    private sealed record AutoPlayCardsExecutionFrame(IReadOnlyList<PredictedCard> Cards, bool ForceExhaust, int NextIndex)
-+    private sealed record AutoPlayCardsExecutionFrame(IReadOnlyList<PredictedCard> Cards, bool ForceExhaust, int NextIndex, bool Upgrade)
-         : ICombatPredictionExecutionFrame
-     {
-         public void PrepareFork(PredictionForkContext context)
-@@ -70,6 +71,6 @@ internal sealed partial class CombatPredictionSimulator
-         public ICombatPredictionExecutionFrame Fork(PredictionForkContext context)
-             => this with { Cards = Cards is List<PredictedCard> list ? context.RequireRemap(list)
-                 : Cards.Select(context.RequireRemap).ToArray() };
--        public bool Resume(CombatPredictionSimulator simulator) => simulator.ContinueAutoPlayCards(Cards, ForceExhaust, NextIndex);
-+        public bool Resume(CombatPredictionSimulator simulator) => simulator.ContinueAutoPlayCards(Cards, ForceExhaust, NextIndex, Upgrade);
-     }
- }
+             AppendExecutionContinuation(new AutoPlayCardsExecutionFrame(cards, forceExhaust, 0));
 diff --git a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.CardPile.cs b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.CardPile.cs
 index be146c3..f41006a 100644
 --- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.CardPile.cs
@@ -8310,40 +8271,6 @@ index 844429e..bbb1f40 100644
      public bool IsPaleBlueDotActivated(PaleBlueDotPower power)
      {
          if (_paleBlueDotActivated?.TryGetValue(power, out bool activated) == true)
-diff --git a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.ReactiveRelics.cs b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.ReactiveRelics.cs
-index b4b23ce..0f440ae 100644
---- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.ReactiveRelics.cs
-+++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.ReactiveRelics.cs
-@@ -37,7 +37,7 @@ internal sealed partial class SimulatedCombatState
-         out bool extraTurn,
-         out bool hasActiveEmotionChip)
-     {
--        extraTurn = GetAmount<AmbergrisPower>(player.Creature) > 0;
-+        extraTurn = GetAmount<ExtraTurnPower>(player.Creature) > 0;
-         hasActiveEmotionChip = false;
-         foreach (RelicModel relic in RelicsOf(player))
-         {
-@@ -60,7 +60,7 @@ internal sealed partial class SimulatedCombatState
-         bool paelsEyeTriggers,
-         out bool extraTurn)
-     {
--        extraTurn = GetAmount<AmbergrisPower>(player.Creature) > 0;
-+        extraTurn = GetAmount<ExtraTurnPower>(player.Creature) > 0;
-         if (!paelsEyeTriggers)
-             return true;
- 
-@@ -105,9 +105,9 @@ internal sealed partial class SimulatedCombatState
- 
-     public void ConsumeExtraTurnSources(Player player)
-     {
--        int ambergris = GetAmount<AmbergrisPower>(player.Creature);
-+        int ambergris = GetAmount<ExtraTurnPower>(player.Creature);
-         if (ambergris > 0)
--            SetAmount<AmbergrisPower>(player.Creature, ambergris - 1);
-+            SetAmount<ExtraTurnPower>(player.Creature, ambergris - 1);
-         foreach (PaelsEye relic in RelicsOf(player).OfType<PaelsEye>().Where(static relic => !relic.IsMelted))
-         {
-             StatefulRelicState state = GetStatefulRelicState(relic);
 diff --git a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.Relics.cs b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.Relics.cs
 index 5c92d9b..1729133 100644
 --- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.Relics.cs
