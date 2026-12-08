@@ -1,5 +1,27 @@
 # 更新记录
 
+## 0.10.49
+
+<div lang="zh-CN">
+
+### 简体中文
+
+- 重做战斗搜索。完整路线算出前，可以先查看已算出的部分路线。
+- 改进出牌、选牌和切换回合时的路线衔接，继续利用已经算过的分支。
+- 修正部分卡牌、药水、遗物和敌人效果的模拟，处理稳定版和Beta的规则差异。
+
+</div>
+
+<div lang="en">
+
+### English
+
+- Reworked combat search. You can now see a partial route while the solver looks for a complete one.
+- Improved how routes carry over when playing cards, making choices, and changing turns. Search can reuse branches it has already explored.
+- Corrected the simulation of several card, potion, relic, and enemy effects, including rules that differ between the stable and beta game versions.
+
+</div>
+
 ## 0.10.48
 
 <div lang="zh-CN">
