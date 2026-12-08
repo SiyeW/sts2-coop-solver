@@ -171,16 +171,17 @@ internal sealed partial class Advisor
         return next.Count>previous.Count?next.ToArray():null;
     }
 
-    private bool PrepareOrderedMove(KernelSession actual,KernelSession previous,HudPlan? earlierPlan,OrderedMove? active)
+    private bool PrepareOrderedMove(KernelSession actual,KernelSession previous,HudPlan? earlierPlan,OrderedMove? active,bool terminal)
     {
         if(completedInputs.Count==0 || owner==null)return false;
+        bool Eligible(InteractiveSearch.Line candidate)=>(candidate.Ending is {Verified:true})==terminal;
         if(owner.presentedRoute is {Line:{} displayed,Proof:{} certificate} presented &&
-            ReferenceEquals(presented.Origin,previous) &&
+            Eligible(displayed) && ReferenceEquals(presented.Origin,previous) &&
             ContinueOrderedMove(actual,presented.Plan,displayed,previous,certificate,Array.Empty<int>()))return true;
-        if(active!=null && ReferenceEquals(active.Observed,previous) && ReferenceEquals(active.Tail,shownLine) &&
+        if(active!=null && Eligible(active.Original) && ReferenceEquals(active.Observed,previous) && ReferenceEquals(active.Tail,shownLine) &&
             ContinueOrderedMove(actual,active.Plan,active.Original,active.Origin,active.Turn,active.Consumed,
                 active.Tail.OrderProof?.PlayedCards))return true;
-        if(earlierPlan!=null && shownLine!=null &&
+        if(earlierPlan!=null && shownLine!=null && Eligible(shownLine) &&
             owner.dependencyGraphs.TryGet(earlierPlan,previous,shownLine,previous.TurnNumber,out var found) &&
             found is {Entry:{Graph:{Verified:true},Round:{Start:0}}} &&
             ContinueOrderedMove(actual,earlierPlan,shownLine,previous,found,Array.Empty<int>()))return true;
@@ -188,12 +189,12 @@ internal sealed partial class Advisor
             for(int i=displayedRounds.Count-1;i>=0;i--)
             {
                 var prior=displayedRounds[i];
-                if(prior.Proof.Entry.Round.Start==0 &&
+                if(Eligible(prior.Line) && prior.Proof.Entry.Round.Start==0 &&
                     ContinueOrderedMove(actual,prior.Plan,prior.Line,previous,prior.Proof,Array.Empty<int>()))return true;
             }
         // Without a verified action graph we can still move readiness around
         // the recorded order of cards and potions.
-        return earlierPlan!=null && shownLine is {Ending.Verified:true} line &&
+        return terminal && earlierPlan!=null && shownLine is {Ending.Verified:true} line &&
             completedInputs.Any(input=>input.Kind=="end") &&
             ContinueOrderedMove(actual,earlierPlan,line,previous,null,Array.Empty<int>());
     }
@@ -341,7 +342,7 @@ internal sealed partial class Advisor
                 routeDiverged=false;
                 return;
             }
-            if(PrepareOrderedMove(fresh,previousRoot,earlierPlan,activeOrder))
+            if(PrepareOrderedMove(fresh,previousRoot,earlierPlan,activeOrder,terminal:true))
             {
                 if(readyOnly && !canDeviate && previousRoot.TurnNumber==fresh.TurnNumber)
                     pendingReadyWork=priorWork;
@@ -353,15 +354,17 @@ internal sealed partial class Advisor
             for(int i=0;i<shownLine.Trail.Length && i+1<shownLine.Steps.Length;i++)
                 if(shownLine.Trail[i].Matches(actual)){used=i+1;break;}
         if(used==0 && ReferenceEquals(recommendationsRoot,previousRoot) &&
-            (shownLine==null || !MatchesInputPrefix(shownLine,previousRoot)))
+            (shownLine is not {Ending.Verified:true} || !MatchesInputPrefix(shownLine,previousRoot)))
         {
             var earlier=previousRecommendations.LastOrDefault(line=>MatchesInputPrefix(line,previousRoot));
             if(earlier!=null)shownLine=earlier;
         }
-        ClearRecommendations();
+        // Try the verified opening win before accepting a speculative prefix.
+        if(shownLine is not {Ending.Verified:true} && TryContinueOpeningRoute())return;
         if(shownLine==null)
         {
-            if(TryContinueOpeningRoute())return;
+            if(previousRoot!=null && PrepareOrderedMove(fresh,previousRoot,earlierPlan,activeOrder,terminal:false))return;
+            ClearRecommendations();
             if(transitionPlan!=null)RejectLiveRoute(deviated:false);
             else {savedResult=null;liveMessage="正在搜索当前盘面";}
             return;
@@ -375,6 +378,7 @@ internal sealed partial class Advisor
         }
         if(used>0)
         {
+            ClearRecommendations();
             var rest=shownLine with {Kills=null,Rounds=null,Steps=shownLine.Steps.Skip(used).ToArray(),Trail=shownLine.Trail.Skip(used).ToArray(),Recipes=shownLine.Recipes.Skip(used).ToArray(),FirstHp=null};
             savedResult=null;shownLine=rest;pendingSuffix=rest;pendingCheckVisible=true;
             pendingInputMatched=true;
@@ -382,6 +386,13 @@ internal sealed partial class Advisor
             return;
         }
         if(TryContinueOpeningRoute())return;
+        if(previousRoot!=null && PrepareOrderedMove(fresh,previousRoot,earlierPlan,activeOrder,terminal:false))
+        {
+            if(readyOnly && !canDeviate && previousRoot.TurnNumber==fresh.TurnNumber)
+                pendingReadyWork=priorWork;
+            return;
+        }
+        ClearRecommendations();
         // Test one nearby alternative only when the player actually deviates.
         // No end-turn, forced choice or potion is crossed, and an ambiguous
         // duplicate is never removed by guessing. All remaining steps are replayed.

@@ -163,10 +163,14 @@ internal sealed partial class Advisor
         meter.PreserveVerifiedReadyWork(next.Meter.Actions);
         if(verified is {HasVerifiedRoute:true})
         {
-            pendingSuffix??=verified;
-            if(verified.Ending?.Verified==true)RenderLine(verified);
+            if(verified.Ending?.Verified==true)
+            {
+                if(pendingSuffix is not {Ending.Verified:true})pendingSuffix=verified;
+                RenderLine(verified);
+            }
             else
             {
+                pendingSuffix??=verified;
                 pendingCheckVisible=false;
                 routeDiverged=false;
             }

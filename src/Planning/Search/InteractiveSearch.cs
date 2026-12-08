@@ -93,6 +93,19 @@ internal sealed class InteractiveSearch
         internal bool VerifiedPrefix {get;init;}
         internal RouteDependencySession.Replay? RoundReplay {get;init;}
         internal bool HasVerifiedRoute=>VerifiedPrefix || Ending is {Verified:true};
+        internal bool HasActionablePreview
+        {
+            get
+            {
+                if(!VerifiedPrefix)return false;
+                foreach(var step in Steps)
+                {
+                    if(!step.EndTurn)return true;
+                    if(step.TurnStartChoices is {StartsPlayerPhase:true})break;
+                }
+                return false;
+            }
+        }
         internal CoopBots.Kernel.ReferenceHot.SolverResult? PackedResult { get; init; }
     }
     internal sealed record PlayedCopy(CardModel? Physical,CardCopy? Selector);
@@ -243,8 +256,8 @@ internal sealed class InteractiveSearch
         {
             lastResult=result;
             bool unfinished = result.CombatOutcome == CoopBots.Kernel.ReferenceHot.HotCombatOutcome.Ongoing;
-            if (unfinished && line == null && previewLine == null)
-                previewLine = PackedRouteReplay.VerifyPrefix(request.Root, result);
+            if (unfinished && line == null && PackedRouteReplay.VerifyPrefix(request.Root, result) is {} preview)
+                Consider(preview);
 
             var candidate = unfinished ? null : PackedRouteReplay.Convert(request.Root,result,out replayError,keepReplayedEnding:true);
             if(candidate is {Risks.Length:>0} risky)
@@ -345,7 +358,7 @@ internal sealed class InteractiveSearch
     {
         if(candidate.VerifiedPrefix)
         {
-            previewLine??=candidate;
+            if(candidate.HasActionablePreview)previewLine=candidate;
             return;
         }
         if(candidate.Ending is not {Verified:true})return;

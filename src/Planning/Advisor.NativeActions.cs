@@ -423,6 +423,8 @@ internal sealed partial class Advisor
             if(source!=null && move!=null && room!=null)
             {
                 turnStartPending?.Probe?.Cancel();turnStartPending=pending;turnStartRoom=room;
+                if(previous is not {Ending.Verified:true} && view.shownLine is {Ending.Verified:true} verified)
+                    previous=verified;
                 liveAdvisor!.StartNextTurnSearch(pending,previous??view.SearchPresentation?.Preview);
             }
             else liveAdvisor?.ClearNextTurnSearch();
