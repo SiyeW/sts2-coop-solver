@@ -10,9 +10,10 @@ internal enum TurnKillEffect { None, Orb, Poison, Doom }
 internal sealed record HudKill(int Step,string Name,bool IsTarget,ulong? CreditedSeat=null,TurnKillEffect Effect=TurnKillEffect.None,
     uint? EnemyId=null,HudTarget? Target=null)
 {
+    internal HudTargetLabel? Label(HudPlan? plan,IReadOnlyDictionary<uint,HudTargetLabel>? names=null)=>
+        EnemyId is uint id && names?.TryGetValue(id,out var live)==true?live:HudTargetLabel.For(Target,Name,plan);
     internal string Caption(HudPlan? plan,IReadOnlyDictionary<uint,HudTargetLabel>? names=null)=>
-        (EnemyId is uint id && names?.TryGetValue(id,out var live)==true?live:
-            HudTargetLabel.For(Target,Name,plan))?.Text()??"";
+        Label(plan,names)?.Text()??"";
 }
 internal sealed record HudRoundHp(int Round,int[] Loss,int[] EndHp,int[]? Damage=null,Dictionary<int,int>? CardDamage=null,int? EnemyHp=null,Dictionary<int,int>? EnergyAfter=null,Dictionary<int,int[]>? StepDamage=null,Dictionary<int,string>? DamageNotes=null,Dictionary<int,int>? UnassignedDamage=null,Dictionary<int,int[]>? EndLoss=null,Dictionary<int,Revival[]>? Revives=null,int[]? Recovered=null,int[]? Potions=null,bool IncludesBlockDamage=false)
 {
@@ -95,6 +96,8 @@ internal sealed record HudPlan(int Start,int End,HudSeat[] Party,string Steps,st
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public GoalResult? BattleGoal {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public HudSeat[]? BattleParty {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool VerifiedPrefix {get;init;}
     [System.Text.Json.Serialization.JsonIgnore]
@@ -110,11 +113,17 @@ internal sealed record HudPlan(int Start,int End,HudSeat[] Party,string Steps,st
 }
 internal sealed record HudBest(long Visits,long? Pv,long Rate,int Round,int? End,HudSeat[] Party,string Outcome,string? Discovered=null,bool Checking=false,bool Exhausted=false,bool MinimumLossProven=false,int? ProofPercent=null,bool MemoryWaiting=false,int ProofDone=0,int ProofTotal=0,bool ProofBlocked=false,double? ProofCoverage=null,long LossRevision=0,PotionCost[]? Options=null,string? PotionKey=null,GoalResult? Goal=null,bool ZeroLossProven=false)
 {
+    public bool HpLossProven {get;init;}
+    internal int AnyPotionLossFloor {get;init;}
+    internal int NoPotionLossFloor {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool LossIncreased {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool WorkPending {get;init;}
     internal HudBest WithoutRoute()=>this with {
         Party=System.Array.Empty<HudSeat>(),End=null,Outcome="",Discovered=null,Options=null,Pv=null,Goal=null,
-        MinimumLossProven=false,ZeroLossProven=false,ProofPercent=null,ProofCoverage=null,ProofBlocked=false
+        MinimumLossProven=false,ZeroLossProven=false,HpLossProven=false,AnyPotionLossFloor=0,NoPotionLossFloor=0,
+        ProofPercent=null,ProofCoverage=null,ProofBlocked=false
     };
 }
 internal enum LiveRouteHold { None, Settling, Unverified, WaitingForHost, WaitingForPayload }
@@ -124,13 +133,20 @@ internal sealed record HudFrame(long Visits,long? Pv,int Round,string State,stri
     string? LiveBoard=null,LiveRouteHold LiveHold=LiveRouteHold.None,ChoiceAdvice ChoiceStatus=ChoiceAdvice.Unknown,
     bool MemoryBlocked=false,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
-    bool TurnOpeningRoute=false)
+    bool OpeningChoiceRoute=false,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    bool TurnOpeningRoute=false,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    HudBattleCue? BattleCue=null)
 {
-    internal bool CanCarryRoute=>Live && !Hidden && !RouteDiverged && LiveHold!=LiveRouteHold.Unverified &&
+    internal bool CanCarryRoute=>Live && !Hidden && !RouteDiverged && !OpeningChoiceRoute && LiveHold!=LiveRouteHold.Unverified &&
         State is not ("主机已关闭广播" or "等待房主共享" or "共享路线过大");
 
     [System.Text.Json.Serialization.JsonIgnore]
     internal HudFrame? CarriedRoutes {get;init;}
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public long? LiveChartVisits {get;init;}
 
     internal bool NeedsRouteGraph(int round)=>Plan==null ||
         Graphs?.FirstOrDefault(report=>report.Round==round) is null or {GraphOmitted:true}
@@ -156,7 +172,7 @@ internal sealed record HudFrame(long Visits,long? Pv,int Round,string State,stri
     }
 
     internal HudFrame CarryRoute(HudPlan plan,HudExecuted? progress)=>this with {
-        Plan=plan,Executed=progress,LiveHold=LiveRouteHold.Settling,LiveSettling=true
+        Plan=plan,Executed=progress,LiveHold=LiveRouteHold.Settling,LiveSettling=true,BattleCue=null
     };
 
     internal HudFrame CarryRoute(HudPlan plan,HudGraph graph,HudExecuted? progress,string? board,
@@ -176,8 +192,8 @@ internal sealed record HudFrame(long Visits,long? Pv,int Round,string State,stri
     }
 
     internal HudFrame HoldLive(LiveRouteHold reason)=>Hidden?this:this with {
-        LiveHold=reason, TurnOpeningRoute=false, Realtime=Realtime?.WithoutRoute(), Plan=Live?null:Plan, Graphs=Live?null:Graphs,
-        Pv=Live?null:Pv, Executed=Live?null:Executed, History=Live?null:History
+        LiveHold=reason, TurnOpeningRoute=false, OpeningChoiceRoute=false, BattleCue=null, Realtime=Realtime?.WithoutRoute(), Plan=Live?null:Plan, Graphs=Live?null:Graphs,
+        Pv=Live?null:Pv, Executed=Live?null:Executed
     };
 
     internal HudFrame ForLocalBoard(int round,string board)
@@ -272,7 +288,7 @@ internal sealed record HudExecuted(int Round,int[] Steps,
 internal sealed record HudGraphAction(int Step,int Seat,string Name,string? Target=null,string? Choices=null,
     int Damage=0,int? Energy=null,int? EndLoss=null,bool TargetKilled=false,string? OtherKills=null,uint? EnemyTargetId=null,
     string? EnergyAlternatives=null,string? DamageAlternatives=null,HudMove? Move=null,HudTarget[]? Defeated=null,
-    int[]? EnergyValues=null,int[]? DamageValues=null,string? CardStateDigest=null)
+    int[]? EnergyValues=null,int[]? DamageValues=null,string? CardStateDigest=null,int? CardOccurrence=null)
 {
     internal static string DigestCardState(string key)=>System.Convert.ToBase64String(
         System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(key)));

@@ -174,7 +174,7 @@ internal sealed class InlineMenus
             if(!menu.Compact && item!=null && menu.Anchor.Text!=item.Text)menu.Anchor.Text=item.Text;
         }
         if(open==null)return;
-        if(!open.Anchor.IsVisibleInTree() || open.Anchor.Disabled || Input.IsKeyPressed(Key.Escape)){Close();return;}
+        if(!open.Anchor.IsVisibleInTree() || open.Anchor.Disabled){Close();return;}
         UpdateEntries(open);
         Position(open);
     }

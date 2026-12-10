@@ -46,6 +46,29 @@ internal static class RouteComparison
     internal static int CompareLines(InteractiveSearch.Line a,InteractiveSearch.Line b)=>
         ComparePlans(a.Ending!,a.Steps.Length,b.Ending!,b.Steps.Length,a.Rounds,b.Rounds);
 
+    internal static int CompareRecommendations(TerminalRecord a,int stepsA,TerminalRecord b,int stepsB,
+        HudRoundHp[]? roundsA=null,HudRoundHp[]? roundsB=null,GoalResult? goalA=null,GoalResult? goalB=null)
+    {
+        if(!SearchCapacity.KeepEqualRecommendations)return ComparePlans(a,stepsA,b,stepsB,roundsA,roundsB);
+        int primary=Compare(a,b);
+        if(primary!=0 || !a.Victory || !b.Victory)return primary;
+        goalA??=GoalResult.For(a);goalB??=GoalResult.For(b);
+        if(goalA!=null && goalB!=null && goalA.Kind==goalB.Kind)
+        {
+            int objective=goalB.CompareLoss(goalA);
+            if(objective!=0)return objective;
+        }
+        if(roundsA!=null && roundsB!=null && a.PostCombatHp.SequenceEqual(b.PostCombatHp))
+        {
+            int lossA=roundsA.Sum(round=>round.Loss.Sum()),lossB=roundsB.Sum(round=>round.Loss.Sum());
+            if(lossA!=lossB)return ComparePlans(a,stepsA,b,stepsB,roundsA,roundsB);
+        }
+        return 0;
+    }
+
+    internal static int CompareRecommendedLines(InteractiveSearch.Line a,InteractiveSearch.Line b)=>
+        CompareRecommendations(a.Ending!,a.Steps.Length,b.Ending!,b.Steps.Length,a.Rounds,b.Rounds);
+
     private static bool SameList<T>(IReadOnlyList<T>? a,IReadOnlyList<T>? b)=>
         ReferenceEquals(a,b) || a!=null && b!=null && a.SequenceEqual(b);
     internal static bool SameChoices(IReadOnlyList<KernelChoice>? a,IReadOnlyList<KernelChoice>? b)

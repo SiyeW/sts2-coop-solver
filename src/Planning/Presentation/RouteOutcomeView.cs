@@ -12,7 +12,7 @@ internal sealed class RouteOutcomeView
     private readonly HBoxContainer values=new(){MouseFilter=Control.MouseFilterEnum.Ignore};
     private readonly Label result,enemy,consequence;
     private HudPlan? currentPlan;
-    private string? currentStatus;
+    private bool currentStatusOnly;
     private bool currentCharts;
     private string? currentLanguage;
 
@@ -43,7 +43,8 @@ internal sealed class RouteOutcomeView
 
     private Vector2 backSize;
     private void SizeButton()=>Button.CustomMinimumSize=values.Visible?
-        values.GetCombinedMinimumSize()+new Vector2(2*TextInset,4):backSize.Max(new Vector2(0,HudTypography.ControlHeight));
+        values.GetCombinedMinimumSize()+new Vector2(2*TextInset,4):
+        currentCharts?backSize.Max(new Vector2(0,HudTypography.ControlHeight)):new(30,HudTypography.ControlHeight);
 
     private Label AddValue(string name)
     {
@@ -51,47 +52,35 @@ internal sealed class RouteOutcomeView
         values.AddChild(label);return label;
     }
 
-    internal void Set(HudPlan? plan,string? status=null,bool charts=false,Vector2 chartButtonSize=default)
+    internal static bool HasRoute(HudPlan? plan)=>plan!=null && plan.Steps.Split('\n',2)[0] is var title &&
+        !title.Contains("待复核") && !title.Contains("待复算");
+
+    internal void Set(HudPlan? plan,bool statusOnly=false,bool charts=false,Vector2 chartButtonSize=default)
     {
-        if(ReferenceEquals(currentPlan,plan) && currentStatus==status && currentCharts==charts &&
+        if(ReferenceEquals(currentPlan,plan) && currentStatusOnly==statusOnly && currentCharts==charts &&
             currentLanguage==Ui.Language && backSize==chartButtonSize)return;
-        currentPlan=plan;currentStatus=status;currentCharts=charts;currentLanguage=Ui.Language;backSize=chartButtonSize;
+        currentPlan=plan;currentStatusOnly=statusOnly;currentCharts=charts;currentLanguage=Ui.Language;backSize=chartButtonSize;
         Button.Text=charts?Ui.Text("ui.099"):"";
-        string title=plan?.Steps.Split('\n',2)[0]??"";
-        string state=status??(title.Contains("供对照")?Ui.Text("ui.101"):"");
-        bool hasRoute=plan!=null && !title.Contains("待复算");
-        Button.Visible=charts || state.Length>0 || hasRoute;
-        values.Visible=Button.Visible && !charts;
+        bool hasRoute=HasRoute(plan);
+        string? outcome=plan?.Outcome;
+        bool showResult=hasRoute && !statusOnly && outcome is "胜" or "败";
+        Button.Visible=charts || hasRoute;
+        values.Visible=showResult && !charts;
+        Button.Icon=hasRoute && !values.Visible && !charts?HudIcons.Chart:null;
+        Button.IconAlignment=HorizontalAlignment.Center;
+        Button.TooltipText=Button.Icon!=null?Ui.Text("ui.112"):"";
         if(!values.Visible)
         {
             result.Text=enemy.Text="";
             consequence.Hide();
             SizeButton();return;
         }
-        string? outcome=plan?.Outcome;
         bool won=outcome=="胜";
-        bool showResult=state.Length==0 && (won || outcome=="败");
-        var goal=showResult && won?(plan?.BattleGoal??plan?.Goal):null;
-        result.Text=state.Length>0?state:Ui.TrainingResult(goal)??Ui.Text(outcome switch
-        {
-            "胜"=>"ui.103",
-            "败"=>"ui.104",
-            _=>"status.038"
-        });
+        var goal=won?(plan?.BattleGoal??plan?.Goal):null;
+        result.Text=Ui.TrainingResult(goal)??Ui.Text(won?"ui.103":"ui.104");
         consequence.Text=Ui.RouteConsequence(goal)??"";
         consequence.Visible=consequence.Text.Length>0;
-        result.Modulate=goal is {TimedOut:true}?HudTypography.Loss:!showResult?Colors.White:outcome switch
-        {
-            "胜"=>new Color("#a6edbd"),
-            "败"=>HudTypography.Loss,
-            _=>Colors.White
-        };
-        enemy.Visible=showResult;
-        if(!showResult)
-        {
-            enemy.Text="";
-            SizeButton();return;
-        }
+        result.Modulate=won && goal is not {TimedOut:true}?new Color("#a6edbd"):HudTypography.Loss;
         var last=plan?.EndEnemyHp;
         if(last==null && plan?.Rounds is {} rounds)
             foreach(var round in rounds)if(round.Round==plan.End && round.EnemyHp.HasValue)last=round.EnemyHp;

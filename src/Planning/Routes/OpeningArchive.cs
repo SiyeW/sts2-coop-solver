@@ -10,16 +10,19 @@ namespace CoopSolver;
 
 internal sealed record OpeningResult(TerminalRecord? Ending,int Steps,double PartialScore,string Route,string Summary,string[] Risks,HudPlan? Hud=null,SeedRoute? Seed=null,int ResourceScoreVersion=0,HudGraph[]? RoundGraphs=null)
 {
-    internal bool Improves(OpeningResult? previous)
+    internal bool Improves(OpeningResult? previous,bool recommending=false)
     {
         if(previous==null)return true;
         if(Ending==null && previous.Ending!=null)return false;
         if(Ending!=null && previous.Ending==null)return true;
-        int order=Ending==null?PartialScore.CompareTo(previous.PartialScore):
+        int order=Ending==null?PartialScore.CompareTo(previous.PartialScore):recommending?
+            RouteComparison.CompareRecommendations(Ending,Steps,previous.Ending!,previous.Steps,Hud?.Rounds,previous.Hud?.Rounds,
+                Hud?.BattleGoal??Hud?.Goal,previous.Hud?.BattleGoal??previous.Hud?.Goal):
             RouteComparison.ComparePlans(Ending,Steps,previous.Ending!,previous.Steps,Hud?.Rounds,previous.Hud?.Rounds);
         if(order!=0)return order>0;
         if(Seed==null)return false;
         if(previous.Seed==null)return true;
+        if(recommending && SearchCapacity.KeepEqualRecommendations && Route!=previous.Route)return false;
         if(Hud?.Kills!=null && previous.Hud?.Kills==null)return true;
 
         var rounds=Hud?.Rounds;

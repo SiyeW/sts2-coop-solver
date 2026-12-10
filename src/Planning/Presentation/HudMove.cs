@@ -6,21 +6,30 @@ using CoopBots.Kernel;
 using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Localization;
+using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Models.Monsters;
 
 namespace CoopSolver;
 
-internal enum HudMoveKind { EndTurn, Card, Potion, Choice }
+internal enum HudMoveKind { EndTurn, Card, Potion, Choice, UndoEndTurn }
 internal enum HudOutcome { Unknown, Win, Loss }
 
-internal sealed record HudName(string Table,string Key)
+internal sealed record HudName(string Table,string Key,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    decimal? Count=null)
 {
-    internal static HudName? From(LocString? value)=>value==null?null:new(value.LocTable,value.LocEntryKey);
+    internal static HudName? From(LocString? value)=>value==null?null:new(value.LocTable,value.LocEntryKey,
+        value.Variables.TryGetValue("Count",out var number) && number is decimal count?count:null);
     internal string Read()
     {
         if(string.IsNullOrEmpty(Key))return Ui.Missing;
         if(!string.IsNullOrEmpty(Table) && LocManager.Instance!=null &&
             LocString.GetIfExists(Table,Key) is {} text)
+        {
+            if(Count is decimal count)text.Add("Count",count);
+            else if(Table=="monsters" && Key=="TEST_SUBJECT.name")return ModelDb.Monster<TestSubject>().Title.GetFormattedText();
             return text.GetFormattedText();
+        }
         return Key.Split('.')[0];
     }
 }
@@ -193,6 +202,7 @@ internal sealed record HudMove(int Seat,HudMoveKind Kind,HudCardLabel? Card=null
     internal string Text(bool legacy=false)
     {
         if(EndTurn)return legacy?"结束回合":Ui.Text("route.end_turn");
+        if(Kind==HudMoveKind.UndoEndTurn)return Ui.Text("route.undo_end_turn");
         if(Card!=null)return Card.Text(legacy);
         if(!IsPotion)return legacy?"选择":Ui.Text("route.choice");
         string title=Potion?.Read()??Ui.Missing;

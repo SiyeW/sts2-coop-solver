@@ -27,17 +27,22 @@ internal sealed class RouteDependencySession
         private KernelSession start;
         private int index;
 
-        internal ReplayRecorder(KernelSession origin)
+        internal ReplayRecorder(KernelSession origin,KernelSession start,InteractiveSearch.Line? completedPrefix)
         {
-            this.origin=start=origin;
+            this.origin=origin;
+            this.start=start;
             counts=new int[origin.Party.Count];
+            index=completedPrefix?.Steps.Length??0;
+            if(completedPrefix?.RoundReplay is {} previous)
+                foreach(var (offset,round) in previous.Rounds)
+                    rounds.Add(offset,round);
         }
 
         internal void Observe(KernelSession before,KernelSession after,int step,KernelTeamSearch.Action action)
         {
             if(action.TurnStartChoices is {StartsPlayerPhase:true})
             {
-                rounds.Add(index,new(step,start,new(before,kills.ToArray()),after.TurnNumber));
+                rounds.Add(index,new(step,start,new(before,kills.ToArray(),after),after.TurnNumber));
                 index=step+1;
                 start=after;
                 kills.Clear();
@@ -142,17 +147,17 @@ internal sealed class RouteDependencySession
             yield return false;
         }
         checkpoints.TryAdd(round.Start,state);
-        string? VerifyClosingAction(KernelSession end)
+        bool SettleRound(KernelSession end,out KernelSession settled,out string reason)
         {
             var i=round.Transition!.Value;
-            if(!RouteDependencies.ReplayAction(end,route.Steps[i],route.Recipes.ElementAtOrDefault(i),out var next,out var reason))
-                return "原路线未通过复算："+StepError(i,reason);
-            return next.TurnNumber==round.Number+1?null:
-                "原路线未通过复算："+StepError(i,"回合编号与记录不同");
+            if(!RouteDependencies.ReplayAction(end,route.Steps[i],route.Recipes.ElementAtOrDefault(i),out settled,out reason))
+            {reason=StepError(i,reason);return false;}
+            if(settled.TurnNumber==round.Number+1)return true;
+            reason=StepError(i,"回合编号与记录不同");return false;
         }
         foreach(var tick in RouteDependencies.AnalyzeSteps(state,actions,recipes,actionBudget,result=>
             complete(analyzed[number]=WithTransition(round,result,spent) with {ReusedOriginal=original!=null,Start=state}),
-            round.Transition.HasValue?VerifyClosingAction:null,original?.Original))yield return tick;
+            round.Transition.HasValue?SettleRound:null,original?.Original))yield return tick;
     }
 
     private Entry WithTransition(Round round,RouteDependencies.Result graph,int spent)

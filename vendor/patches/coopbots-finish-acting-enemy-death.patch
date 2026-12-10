@@ -1,0 +1,108 @@
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
+@@ -3091,6 +3091,39 @@
+         _knownEnemies.Remove(creature);
+         RemoveCreature(creature);
+     }
++    private Creature? _performingEnemyMove;
++    private bool _removeActingEnemyAfterMove;
++
++    internal EnemyMoveScope BeginEnemyMove(Creature enemy)
++    {
++        _performingEnemyMove = enemy;
++        _removeActingEnemyAfterMove = false;
++        return new EnemyMoveScope(this, enemy);
++    }
++
++    internal bool IsPerformingEnemyMove(Creature enemy) => ReferenceEquals(enemy, _performingEnemyMove);
++
++    internal bool DeferActingEnemyRemoval(Creature enemy)
++    {
++        if (!IsPerformingEnemyMove(enemy))
++            return false;
++        _removeActingEnemyAfterMove = true;
++        return true;
++    }
++
++    internal readonly struct EnemyMoveScope(SimulatedCombatState combat, Creature enemy) : IDisposable
++    {
++        public void Dispose()
++        {
++            if (!combat.IsPerformingEnemyMove(enemy))
++                return;
++            combat._performingEnemyMove = null;
++            if (combat._removeActingEnemyAfterMove)
++                combat.RemoveCreature(enemy);
++            combat._removeActingEnemyAfterMove = false;
++        }
++    }
++
+     public void RemoveCreature(Creature creature, bool unattach = true)
+     {
+         bool removed = _allies.Remove(creature) || _enemies.Remove(creature);
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.Damage.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.Damage.cs
+@@ -480,10 +480,9 @@
+                 .Where(c => State.GetCreature(c).IsAlive)
+                 .ToArray();
+ 
+-            if (shouldRemoveFromCombat && creature.Side == CombatSide.Enemy && State.Enemies.Contains(creature))
+-            {
+-                // Vanilla also checks creature.Monster.IsPerformingMove here, which is omitted in the simulator
+-                // because we do not simulate monster moves.
++            if (shouldRemoveFromCombat && creature.Side == CombatSide.Enemy && State.Enemies.Contains(creature)
++                && (State.CombatState is not SimulatedCombatState deferredState || !deferredState.DeferActingEnemyRemoval(creature)))
++            {
+                 State.RemoveCreature(creature);
+             }
+ 
+--- a/src/CoopBots.Kernel/Vendor/Prediction/CorePowerSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/CorePowerSupport.cs
+@@ -644,6 +644,7 @@
+             Creature enemy = enemies[enemyIndex];
+             if (enemy.CombatId is not uint combatId
+                 || processedDeaths.Contains(combatId)
++                || combat.IsPerformingEnemyMove(enemy)
+                 || simulator.State.GetCreature(enemy).IsAlive)
+             {
+                 continue;
+--- a/src/CoopBots.Kernel/KernelMonsterMoves.cs
++++ b/src/CoopBots.Kernel/KernelMonsterMoves.cs
+@@ -17,6 +17,7 @@
+         Func<TurnStartChoiceRequest, PlanCardChoice?>? resolveKnowledgeChoice = null)
+     {
+         if (targets.Count == 0) return true;
++        using var executingMove = combat.BeginEnemyMove(move.Owner);
+         if (move.Owner.Monster is ThievingHopper && move.Move.Id == "THIEVERY_MOVE")
+             foreach (var target in targets) MonsterMoveEffects.ApplyBeforeAttack(simulator, combat, move, target);
+         else MonsterMoveEffects.ApplyBeforeAttack(simulator, combat, move, targets[0]);
+@@ -52,6 +53,7 @@
+         MonsterMoveEffects.Apply(simulator, combat, move, targets[0], out _,
+             partyTargets: targets, autoResolveKnowledgeChoices: autoResolveKnowledgeChoices,
+             resolveKnowledgeChoice: resolveKnowledgeChoice);
++        executingMove.Dispose();
+         if (!CorePowerSupport.ApplyEnemyDeathPowers(simulator, combat, combat.KnownEnemies, deaths)) return false;
+         simulator.SynchronizePowerAmountPredictionStates();
+         PowerLifecycleSupport.ResolvePowerAmountChanges(simulator, combat);
+--- a/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveSemantics.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveSemantics.cs
+@@ -18,6 +18,7 @@
+         IReadOnlyList<PlanCardChoice>? plannedChoices = null)
+     {
+         SimCreatureState simulatedPlayer = simulator.State.GetCreature(player);
++        using var executingMove = combat.BeginEnemyMove(move.Owner);
+         MonsterMoveEffects.ApplyBeforeAttack(simulator, combat, move, player);
+         if (simulator.HasPendingChoice)
+             return simulatedPlayer.IsDead;
+@@ -92,9 +93,10 @@
+             player,
+             out bool killedOwner,
+             plannedChoices);
++        executingMove.Dispose();
+         if (simulator.HasPendingChoice)
+             return simulatedPlayer.IsDead;
+-        if (killedOwner
++        if ((killedOwner || simulator.State.GetCreature(move.Owner).IsDead)
+             && move.Owner.CombatId is uint moveOwnerCombatId
+             && !processedEnemyDeaths.Contains(moveOwnerCombatId))
+         {

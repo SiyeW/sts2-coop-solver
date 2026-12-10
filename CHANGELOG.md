@@ -6,9 +6,11 @@
 
 ### 简体中文
 
-- 重做战斗搜索。完整路线算出前，可以先查看已算出的部分路线。
-- 改进出牌、选牌和切换回合时的路线衔接，继续利用已经算过的分支。
-- 修正部分卡牌、药水、遗物和敌人效果的模拟，处理稳定版和Beta的规则差异。
+- 重做战斗搜索，接入并适配 CombatSolver 的搜索算法，大幅提高搜索效率。
+- 将搜索移到独立进程，减轻搜索对游戏画面和操作流畅度的影响。
+- 修复多项战斗模拟和路线复核的问题，减少搜索过程中出现的错误。
+- 优化路线的显示和更新逻辑，出牌和切换回合时的推荐路线显示更稳定。
+- 新增动作提示框，可高亮推荐的卡牌、药水、目标及选牌项，方便您按路线操作。
 
 </div>
 
@@ -16,9 +18,11 @@
 
 ### English
 
-- Reworked combat search. You can now see a partial route while the solver looks for a complete one.
-- Improved how routes carry over when playing cards, making choices, and changing turns. Search can reuse branches it has already explored.
-- Corrected the simulation of several card, potion, relic, and enemy effects, including rules that differ between the stable and beta game versions.
+- Reworked combat search and adapted CombatSolver’s search algorithm for CoopSolver, making searches much more efficient.
+- Moved search to a separate process so gameplay stays smoother while the solver is running.
+- Fixed numerous issues in combat simulation and route verification to reduce errors during search.
+- Improved how recommended plans are displayed and refreshed so they stay more stable as you play cards and change turns.
+- Added on-screen highlights for recommended cards, potions, targets, and card choices, making plans easier to follow.
 
 </div>
 

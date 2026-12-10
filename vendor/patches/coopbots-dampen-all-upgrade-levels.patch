@@ -1,0 +1,20 @@
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.Dampen.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.Dampen.cs
+@@ -32,7 +32,7 @@
+             if (!card.Preview.IsUpgraded)
+                 continue;
+             _dampenOriginalUpgrades.Add(card, card.Preview.CurrentUpgradeLevel);
+-            card.MutablePreview.DowngradeInternal();
++            card.MutablePreview.RemoveAllUpgradesInternal();
+         }
+     }
+ 
+@@ -68,7 +68,7 @@
+                      .Where(entry => entry.Key.Preview.Owner.Creature == target)
+                      .ToArray())
+         {
+-            while (card.Preview.CurrentUpgradeLevel < level)
++            for (int restored = 0; restored < level && card.Preview.IsUpgradable; restored++)
+             {
+                 card.MutablePreview.UpgradeInternal();
+                 card.MutablePreview.FinalizeUpgradeInternal();
