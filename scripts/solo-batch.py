@@ -141,8 +141,9 @@ def stage_game(args, scratch, port, probe):
         for item in package.infolist():
             within(mods, mods / item.filename)
         package.extractall(mods)
-    for name in ("SpireAdvisor", "STS2-RitsuLib"):
-        shutil.copytree(args.game / "mods" / name, mods / name)
+    if not args.combat_only:
+        for name in ("SpireAdvisor", "STS2-RitsuLib"):
+            shutil.copytree(args.game / "mods" / name, mods / name)
     artifact = mods / "ResearchProbe"
     artifact.mkdir()
     shutil.copy2(probe, artifact / "ResearchProbe.dll")
@@ -150,19 +151,20 @@ def stage_game(args, scratch, port, probe):
         "id": "ResearchProbe", "name": "CoopSolver solo batch", "author": "CoopSolver",
         "description": "Isolated single-player regression driver", "version": "1.0.0",
         "has_dll": True, "has_pck": False, "dependencies": [], "affects_gameplay": False,
-        "min_game_version": "0.114.0",
+        "min_game_version": json.loads((game / "release_info.json").read_bytes())["version"].lstrip("v"),
     })
     config_path = mods / "SpireAdvisor" / "SpireAdvisor.config.json"
-    cfg = json.loads(config_path.read_text(encoding="utf-8-sig"))
-    cfg.update(server_host="127.0.0.1", server_port=port, auto_manage_server=False,
-               models_dir=str(args.models), selected_model="auto", autoplay_enabled=True,
-               autoplay_auto_restart=False, start_visible=False, start_detailed=False,
-               highlight_enabled=False, show_topbar_winrate=False, log_decisions=False,
-               dump_frames=False, scan_interval_ms=100, autoplay_delay_map_ms=140,
-               autoplay_delay_macro_ms=140, autoplay_delay_card_select_ms=100,
-               autoplay_delay_auto_proceed_ms=100, autoplay_delay_shop_open_ms=125,
-               autoplay_double_click_guard_ms=700, background_keep_alive=True)
-    write_json(config_path, cfg)
+    if not args.combat_only:
+        cfg = json.loads(config_path.read_text(encoding="utf-8-sig"))
+        cfg.update(server_host="127.0.0.1", server_port=port, auto_manage_server=False,
+                   models_dir=str(args.models), selected_model="auto", autoplay_enabled=True,
+                   autoplay_auto_restart=False, start_visible=False, start_detailed=False,
+                   highlight_enabled=False, show_topbar_winrate=False, log_decisions=False,
+                   dump_frames=False, scan_interval_ms=100, autoplay_delay_map_ms=140,
+                   autoplay_delay_macro_ms=140, autoplay_delay_card_select_ms=100,
+                   autoplay_delay_auto_proceed_ms=100, autoplay_delay_shop_open_ms=125,
+                   autoplay_double_click_guard_ms=700, background_keep_alive=True)
+        write_json(config_path, cfg)
     account = user / "default" / "1"
     account.mkdir(parents=True)
     write_json(account / "settings.save", {
@@ -221,7 +223,8 @@ def run_one(args, batch, role, index, probe):
     case = batch / f"{index:02d}-{role.lower()}"
     case.mkdir()
     write_json(case / "inputs.json", {
-        "role": role, "seed": seed, "ascension": args.ascension, "weights": args.weights[role].name,
+        "role": role, "seed": seed, "ascension": args.ascension,
+        "weights": None if args.combat_only else args.weights[role].name,
         "transitionRange": [args.min_search, args.max_search], "cpu": args.cores, "memoryMb": args.memory,
     })
     # The game uses CreateProcess for the search worker. Leave room for the
@@ -333,7 +336,7 @@ def main():
     args = parser.parse_args()
     if os.name != "nt" or not 1 <= args.min_search <= args.max_search or args.runs_per_character < 1:
         parser.error("This runner requires Windows, a positive search range, and at least one run.")
-    for key in ("game", "package", "models", "inference_python"):
+    for key in ("game", "package"):
         setattr(args, key, getattr(args, key).resolve(strict=True))
     if args.resume:
         if len(args.characters) != 1 or args.runs_per_character != 1:
@@ -344,12 +347,15 @@ def main():
             parser.error("--combat-only requires a saved battle via --resume")
         args.max_battles=1
     args.weights = {}
-    for role in args.characters:
-        candidates = sorted((p for p in args.models.glob("*.pt") if p.name.upper().startswith(role)),
-                            key=lambda p: p.stat().st_mtime, reverse=True)
-        if not candidates:
-            parser.error(f"No local model for {role} in {args.models}")
-        args.weights[role] = candidates[0]
+    if not args.combat_only:
+        args.models = args.models.resolve(strict=True)
+        args.inference_python = args.inference_python.resolve(strict=True)
+        for role in args.characters:
+            candidates = sorted((p for p in args.models.glob("*.pt") if p.name.upper().startswith(role)),
+                                key=lambda p: p.stat().st_mtime, reverse=True)
+            if not candidates:
+                parser.error(f"No local model for {role} in {args.models}")
+            args.weights[role] = candidates[0]
     args.output.mkdir(parents=True, exist_ok=True)
     batch = args.output.resolve() / dt.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     batch.mkdir()

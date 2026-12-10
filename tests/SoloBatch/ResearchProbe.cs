@@ -126,7 +126,8 @@ public static class ResearchProbe
             var patch=new Harmony("local.coopsolver.solo-batch");
             patch.Patch(AccessTools.Method(advisorType,"TickHud"),postfix:new HarmonyMethod(typeof(ResearchProbe),nameof(ObserveAdvisor)));
             patch.Patch(AccessTools.PropertyGetter(advisorType,"NativeUi"),postfix:new HarmonyMethod(typeof(ResearchProbe),nameof(AllowHud)));
-            patch.Patch(AccessTools.Method("SpireAdvisor.Game.AutoPlay:Tick"),prefix:new HarmonyMethod(typeof(ResearchProbe),nameof(GateAi)));
+            if(AccessTools.TypeByName("SpireAdvisor.Game.AutoPlay") is {} autoplayType)
+                patch.Patch(AccessTools.Method(autoplayType,"Tick"),prefix:new HarmonyMethod(typeof(ResearchProbe),nameof(GateAi)));
             patch.Patch(AccessTools.Method("CoopSolver.RouteTrace:Write"),prefix:new HarmonyMethod(typeof(ResearchProbe),nameof(WatchTrace)));
             patch.Patch(AccessTools.Method(typeof(RunManager),"OnEnded"),postfix:new HarmonyMethod(typeof(ResearchProbe),nameof(EndRun)));
             if(Environment.GetEnvironmentVariable("COOP_BATCH_INTENTS")=="1")
@@ -157,8 +158,11 @@ public static class ResearchProbe
                 var player=Player.CreateForNewRun(character,UnlockState.all,1);
                 var acts=ActModel.GetRandomList(new Rng(StringHelper.GetDeterministicHashCode(seed),"act_selection"),UnlockState.all,false);
                 Log("run-start",new {role,seed,ascension});
-                await NGame.Instance!.StartNewSingleplayerRun(player,true,acts.ToArray(),
-                    Array.Empty<ModifierModel>(),seed,GameMode.Standard,false,ascension);
+                var start=AccessTools.Method(typeof(NGame),"StartNewSingleplayerRun");
+                object?[] arguments=start.GetParameters()[0].ParameterType==typeof(Player)
+                    ?new object?[]{player,true,acts.ToArray(),Array.Empty<ModifierModel>(),seed,GameMode.Standard,false,ascension}
+                    :new object?[]{character,true,acts.ToArray(),Array.Empty<ModifierModel>(),seed,GameMode.Standard,ascension,null};
+                await (System.Threading.Tasks.Task)start.Invoke(NGame.Instance,arguments)!;
             }
 
             long lastChange=Environment.TickCount64,searchStart=0,lastProgress=0;
@@ -171,7 +175,7 @@ public static class ResearchProbe
             {
                 long now=Environment.TickCount64;
                 var run=RunManager.Instance.DebugOnlyGetState();
-                if(ended || RunManager.Instance.HasRunEnded)
+                if(ended || Read(RunManager.Instance,"HasRunEnded") is true)
                 {
                     if(phase!=0)
                     {
