@@ -40,7 +40,7 @@
 
 本Mod现已上架[Steam创意工坊](https://steamcommunity.com/sharedfiles/filedetails/?id=3846346247)。
 
-当前支持的游戏版本：**0.111.x / 0.114.x**
+当前支持的游戏版本：**Windows 0.111.x / 0.114.x**
 
 1. 从 [Releases](https://github.com/SiyeW/sts2-coop-solver/releases/latest) 下载最新版本的 CoopSolver。
 2. 在 Steam 库中右键点击《杀戮尖塔 2》，选择［管理］→［浏览本地文件］，打开游戏安装目录。
@@ -111,7 +111,7 @@ The resulting plan shows action dependencies between players:
 
 CoopSolver is now available on the [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3846346247).
 
-Currently supported game versions: **0.111.x / 0.114.x**
+Currently supported game versions: **Windows 0.111.x / 0.114.x**
 
 1. Download the latest version of CoopSolver from [Releases](https://github.com/SiyeW/sts2-coop-solver/releases/latest).
 2. Right-click Slay the Spire 2 in your Steam library and select **Manage → Browse local files** to open the game installation directory.
