@@ -1,0 +1,21 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotPlanMaterializer.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotPlanMaterializer.cs
+@@ -804,7 +804,17 @@
+         {
+             CombatHotState probeState = stateBefore;
+             HotColdSidecar? probeCold = coldBefore;
+-            _ = HotCombatEngine.Step(ref probeState, ref probeCold, rules, probeScratch, action, choices[..cIdx]);
++            var probe = HotCombatEngine.Step(ref probeState, ref probeCold, rules, probeScratch, action, choices[..cIdx]);
++            // A settled action can leave trailing choices from a longer candidate prefix.
++            // Replay the full input to distinguish unused entries from a suspended action.
++            if (probe.Executed && !probe.NeedsChoice)
++            {
++                probeState = stateBefore;
++                probeCold = coldBefore;
++                var full = HotCombatEngine.Step(ref probeState, ref probeCold, rules, probeScratch, action, choices);
++                if (full.Executed && !full.NeedsChoice && probeScratch.ChoiceCursor <= cIdx)
++                    break;
++            }
+ 
+             int choiceSeat=probeScratch.PendingChoicePlayerSeat;
+             HotRules choiceRules=choiceSeat>=0 && probeScratch.TeamChoice is {} pause ? pause.Rules : rules;

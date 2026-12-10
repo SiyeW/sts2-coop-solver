@@ -5,14 +5,16 @@ using System.Threading.Tasks;
 
 namespace CoopSolver;
 
-// A background packed wave owns the same serial simulation lane as native
-// search and graph replay. The dispatcher stays on its usual weighted queue.
+// The dispatcher grants a CPU reservation without waiting for the worker.
+// With one CPU its weighted queue alternates waves between the two searches.
 internal sealed class PackedWorkLease(bool follow, Func<bool> canRun, SearchTreeMemory memory)
 {
     private sealed class Slice
     {
         internal readonly TaskCompletionSource Granted=new(TaskCreationOptions.RunContinuationsAsynchronously);
-        internal readonly TaskCompletionSource Released=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly long RequestedAt=Stopwatch.GetTimestamp();
+        internal long StartedAt;
+        internal int Workers;
         internal bool Queued;
     }
 
@@ -40,8 +42,11 @@ internal sealed class PackedWorkLease(bool follow, Func<bool> canRun, SearchTree
         }
         long queuedAt=Stopwatch.GetTimestamp();
         slice.Granted.Task.Wait(token);
-        Interlocked.Add(ref queuedTicks,Stopwatch.GetTimestamp()-queuedAt);
+        long waited=Stopwatch.GetTimestamp()-queuedAt;
+        Interlocked.Add(ref queuedTicks,waited);
         Interlocked.Increment(ref grants);
+        if(waited>=Stopwatch.Frequency)
+            RouteTrace.Write("search_wave_wait",new {live=follow,waitMs=waited*1000d/Stopwatch.Frequency,workers=slice.Workers});
         activeTime.Start();
     }
 
@@ -56,33 +61,19 @@ internal sealed class PackedWorkLease(bool follow, Func<bool> canRun, SearchTree
         slice.Queued=true;
         InteractiveSearch.Dispatcher.Post(()=>
         {
-            long start;
             lock(gate)
             {
                 slice.Queued=false;
                 if(!ReferenceEquals(waiting,slice) || !canRun())return;
-                int capacity=SearchCapacity.ReservePackedWave();
+                int capacity=SearchCapacity.ReservePackedWave(follow,InteractiveSearch.Dispatcher.IsSplit);
                 if(capacity==0)return;
-                if(!SearchFramePacing.TryStart())
-                {
-                    SearchCapacity.ReleasePackedWave();
-                    return;
-                }
-                Volatile.Write(ref workers,SearchFramePacing.UnderPressure?1:capacity);
+                slice.Workers=capacity;
+                slice.StartedAt=Stopwatch.GetTimestamp();
+                Volatile.Write(ref workers,capacity);
                 waiting=null;
-                start=Stopwatch.GetTimestamp();
                 slice.Granted.TrySetResult();
             }
-            try
-            {
-                slice.Released.Task.GetAwaiter().GetResult();
-            }
-            finally
-            {
-                SearchFramePacing.Finish(start);
-                SearchCapacity.ReleasePackedWave();
-            }
-        },follow);
+        },follow,queuedSince:slice.RequestedAt);
     }
 
     internal void Finish()
@@ -100,6 +91,13 @@ internal sealed class PackedWorkLease(bool follow, Func<bool> canRun, SearchTree
             current=null;
             if(ReferenceEquals(waiting,ended))waiting=null;
         }
-        ended?.Released.TrySetResult();
+        if(ended is {Workers:>0})
+        {
+            long elapsed=Stopwatch.GetTimestamp()-ended.StartedAt;
+            InteractiveSearch.Dispatcher.Charge(follow,elapsed);
+            SearchCapacity.ReleasePackedWave(follow,ended.Workers);
+            if(elapsed>=Stopwatch.Frequency)
+                RouteTrace.Write("search_long_wave",new {live=follow,elapsedMs=elapsed*1000d/Stopwatch.Frequency,workers=ended.Workers});
+        }
     }
 }

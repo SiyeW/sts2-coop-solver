@@ -12,13 +12,14 @@ internal static class HudWire
 {
     internal static HudFrame Send(HudFrame frame,bool structured)
     {
-        if(!structured)return frame with {Plan=Legacy(frame.Plan),Graphs=Graphs(frame.Graphs,false),PotionMenu=null};
+        if(!structured)return frame with {Plan=Legacy(frame.Plan),Graphs=Graphs(frame.Graphs,false),PotionMenu=null,BattleCue=null};
         var phase=Identify(frame.State);
         var plan=frame.Plan;
         if(plan?.Moves!=null)
             plan=plan with
             {
                 Steps="", Result="", Terms=null, Language=null, Party=Seats(plan.Party),
+                BattleParty=plan.BattleParty is {} battleParty?Seats(battleParty):null,
                 Kills=plan.Kills?.Select(kill=>kill.Target!=null?kill with {Name=""}:kill).ToArray(),
             };
         return frame with
@@ -45,7 +46,7 @@ internal static class HudWire
             {
                 Party=structured?Seats(graph.Party):graph.Party,
                 Actions=graph.Actions.Select(action=>structured?Structured(action):
-                    action with {Move=null,Defeated=null,EnergyValues=null,DamageValues=null,CardStateDigest=null}).ToArray(),
+                    action with {Move=null,Defeated=null,EnergyValues=null,DamageValues=null,CardStateDigest=null,CardOccurrence=null}).ToArray(),
             }
         }).ToArray();
 

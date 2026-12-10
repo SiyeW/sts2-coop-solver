@@ -1,0 +1,10 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRelics.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRelics.cs
+@@ -2610,6 +2610,7 @@
+                 if (s.HandCount > 0)
+                 {
+                     scratch.BeginChoiceGroup(HotChoiceGroupFlags.None);
++                    scratch.BindOpeningMenu(in s, cold, rules, "TOASTY_MITTENS", 1, 1);
+                     if (!HotCombatEngine.RequestChoice(ref s, ref cold, scratch, HotChoiceKind.HandCard, sourceCardDefId: 0, minCount: 1, maxCount: 1, out HotChoiceSelection sel))
+                         return;
+                     scratch.EndChoiceGroup(ref s, ref cold);

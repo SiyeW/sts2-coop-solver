@@ -1,0 +1,54 @@
+--- a/src/CoopBots.Kernel/Vendor/Prediction/TurnStartPowerSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/TurnStartPowerSupport.cs
+@@ -519,8 +519,14 @@
+             combat.Apply<DoomPower>(target, countdown.Amount, countdown.Owner);
+         }
+ 
+-        if (side != CombatSide.Enemy)
+-            return !simulator.HasPendingChoice;
++        return !simulator.HasPendingChoice;
++    }
++
++    // Native runs late listeners after ordinary side-start effects, including poison.
++    public static bool TriggerAfterEnemySideTurnStartLate(
++        CombatPredictionSimulator simulator,
++        SimulatedCombatState combat)
++    {
+         foreach (SandpitPower sandpit in combat.EffectivePowers().OfType<SandpitPower>().ToArray())
+         {
+             if (sandpit.Amount <= 0)
+--- a/src/CoopBots.Kernel/KernelTurns.cs
++++ b/src/CoopBots.Kernel/KernelTurns.cs
+@@ -611,6 +611,8 @@
+         if (!CorePowerSupport.TriggerPoison(simulator, Combat, Combat.Enemies.ToArray())) return EnemyPhaseFail("poison-apply");
+         TriggeredPowerSupport.CompensateHistorySince(simulator, Combat, poisonStart);
+         if (!SettleDeaths()) return EnemyPhaseFail("settle-deaths");
++        if (!TurnStartPowerSupport.TriggerAfterEnemySideTurnStartLate(simulator, Combat))
++            return EnemyPhaseFail("side-turn-start-late");
+         bool Over() => simulator.CheckWinCondition(Combat.GetPlayerTurnNumber(players[0]));
+         if (Over()) return true;
+         var performed = new Dictionary<Creature, MoveState>();
+--- a/src/CoopBots.Kernel/Vendor/Runtime/LiveEndTurnRiskEvaluator.cs
++++ b/src/CoopBots.Kernel/Vendor/Runtime/LiveEndTurnRiskEvaluator.cs
+@@ -160,6 +160,9 @@
+         {
+             return BuildProjection(hpBefore, simulatedPlayer, []);
+         }
++
++        if (!TurnStartPowerSupport.TriggerAfterEnemySideTurnStartLate(simulator, combat) || simulatedPlayer.IsDead)
++            return BuildProjection(hpBefore, simulatedPlayer, []);
+ 
+         Creature[] actingEnemies = combat.Enemies.ToArray();
+         List<ForecastMove> moves = new(actingEnemies.Length);
+--- a/src/CoopBots.Kernel/Vendor/Search/CombatBeamSolver.Expansion.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/CombatBeamSolver.Expansion.cs
+@@ -3282,6 +3282,9 @@
+                     return SearchBoundaryReason.PendingChoice;
+                 }
+             }
++            if (!TurnStartPowerSupport.TriggerAfterEnemySideTurnStartLate(simulator, simulatedCombat))
++                return SearchBoundaryReason.PendingChoice;
++
+             // Vanilla checks after the entire enemy-side start, not between listeners.
+             if (simulator.CheckWinCondition(simulatedCombat.GetPlayerTurnNumber(_player)))
+                 return SearchBoundaryReason.None;

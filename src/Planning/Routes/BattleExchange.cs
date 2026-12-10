@@ -41,6 +41,9 @@ internal sealed partial class BattleExchange
                 s.Owned(144+SearchTreeMemory.Survey.Buffer(pos.Continuations.Capacity,8)+32L*pos.Continuations.Count+32L*pos.Counters.Count);
                 s.Text(pos.Witness);s.Seed(pos.Read(null));
                 if(pos.IncomingSteps is {} steps)foreach(var step in steps)s.Step(step);
+                if(pos.Incoming is {} group)
+                    foreach(var input in group.Actions)
+                        s.Saved(input.MenuStep);
                 foreach(var cont in pos.Continuations)s.Seed(cont.Route);
             }
             foreach(var pending in promotions)s.Seed(pending.Route);
@@ -224,11 +227,12 @@ internal sealed partial class BattleExchange
     private IEnumerator<bool>? activePromotion;
     private bool scheduledPromotion;
     private readonly string? logDirectory;
+    private string? lastPromotionFailure;
     internal void PumpPromotions(SimulationMeter? meter)
     {
         lock(positions)
         {
-            if(scheduledPromotion || activePromotion==null && promotions.Count==0 || Memory.Waiting())return;
+            if(scheduledPromotion || activePromotion==null && promotions.Count==0)return;
             scheduledPromotion=true;
         }
         InteractiveSearch.Dispatcher.Post(()=>{
@@ -258,6 +262,8 @@ internal sealed partial class BattleExchange
     }
     internal void Failure(string message)
     {
+        if(System.Threading.Interlocked.Exchange(ref lastPromotionFailure,message)!=message)
+            RouteTrace.Write("opening_promotion_failed",new {root=RouteTrace.RootId(Opening),reason=message});
         if(logDirectory==null)return;
         try
         {
@@ -336,7 +342,9 @@ internal sealed partial class BattleExchange
             undoneReadyWork=0;menuSuffixes.Clear();menuCombinations.Clear();
             foreach(var p in positions)
             {
-                p.IncomingSteps=null;p.Counters.Clear();p.Connected=false;
+                // These receipts describe the actual battle tape, not the
+                // retired search tree. They are still valid at this root.
+                p.Counters.Clear();
                 p.Continuations.Clear();p.Offer(null);
             }
         }
@@ -468,6 +476,8 @@ internal sealed partial class BattleExchange
             yield break;
         }
         var ending=DeathSaves.WithInventory(TerminalRecord.Capture(state,Opening.Party,true,""),Opening,state);
+        RouteTrace.Write("opening_promotion_verified",new {root=RouteTrace.RootId(Opening),
+            steps=actions.Count,round=state.TurnNumber,loss=ending.IrreversibleLoss});
         PublishLine(new(actions.ToArray(),trail.ToArray(),ending,state.TurnNumber,
             ending.PostCombatHp.ToArray(),ending.RemainingEnemies,ending.RemainingEnemyHp,bottles,ReplayCoverage.RouteDetails(risks.ToArray(),actions),0,
             ConnectedWork,0,firstHp,recipes.ToArray(),Kills:events.Freeze(),Rounds:events.Rounds(),Formations:events.Formations()));

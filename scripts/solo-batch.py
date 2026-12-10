@@ -1,0 +1,398 @@
+"""Run the real Windows game with isolated run data and a local SpireAdvisor server."""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+from ctypes import wintypes
+import datetime as dt
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import zipfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+ROLES = ("IRONCLAD", "SILENT", "DEFECT", "REGENT", "NECROBINDER", "FOOL")
+ERRORS = {
+    "packed_replay_error", "search_error", "auto_play_position_mismatch", "auto_play_choice_departure",
+    "opening_promotion_failed", "playback-stopped", "playback-stalled", "playback-unavailable", "ai-stalled", "harness-error",
+}
+NATIVE_ERRORS = re.compile(
+    r"Unhandled exception|\[ERROR\].*(?:exception|failed to (?:load|initialize|execute)|exception starting)",
+    re.IGNORECASE,
+)
+ADVISOR_VOCAB_MANIFEST_NOISE = re.compile(
+    r"trying to deserialize mod manifest json at path .*[/\\]SpireAdvisor[/\\]vocab[/\\]"
+    r"(?:v01131[/\\])?removal-ratings\.json:",
+    re.IGNORECASE,
+)
+RETAIN_LOG_BYTES = 1_000_000
+
+
+def write_json(path, value):
+    path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def stage_file(source: Path, dest: Path):
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if source.name in ("SlayTheSpire2.pck", "SlayTheSpire2.exe"):
+        try:
+            dest.symlink_to(source)
+        except OSError:
+            os.link(source, dest)
+    else:
+        try:
+            os.link(source, dest)
+        except OSError:
+            shutil.copy2(source, dest)
+
+
+def within(parent: Path, child: Path):
+    if not child.resolve().is_relative_to(parent.resolve()):
+        raise ValueError(f"Temporary path escaped the batch directory: {child}")
+
+
+class JobLimits(ctypes.Structure):
+    _fields_ = [
+        ("per_process_time", ctypes.c_int64), ("per_job_time", ctypes.c_int64),
+        ("flags", wintypes.DWORD), ("working_set_min", ctypes.c_size_t),
+        ("working_set_max", ctypes.c_size_t), ("active_process_limit", wintypes.DWORD),
+        ("affinity", ctypes.c_size_t), ("priority", wintypes.DWORD),
+        ("scheduling", wintypes.DWORD), ("io", ctypes.c_uint64 * 6),
+        ("process_memory", ctypes.c_size_t), ("job_memory", ctypes.c_size_t),
+        ("peak_process_memory", ctypes.c_size_t), ("peak_job_memory", ctypes.c_size_t),
+    ]
+
+
+class RunProcesses:
+    def __init__(self):
+        self.api = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.api.CreateJobObjectW.argtypes = (ctypes.c_void_p, wintypes.LPCWSTR)
+        self.api.CreateJobObjectW.restype = wintypes.HANDLE
+        self.api.SetInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+        self.api.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+        self.api.CloseHandle.argtypes = (wintypes.HANDLE,)
+        self.handle = self.api.CreateJobObjectW(None, None)
+        if not self.handle:
+            raise ctypes.WinError(ctypes.get_last_error())
+        limits = JobLimits()
+        limits.flags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        # JobObjectExtendedLimitInformation
+        if not self.api.SetInformationJobObject(self.handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+            error = ctypes.WinError(ctypes.get_last_error())
+            self.api.CloseHandle(self.handle)
+            raise error
+        self.processes = []
+
+    def start(self, *args, **kwargs):
+        process = subprocess.Popen(*args, **kwargs)
+        if not self.api.AssignProcessToJobObject(self.handle, int(process._handle)):
+            error = ctypes.WinError(ctypes.get_last_error())
+            process.kill()
+            process.wait(timeout=10)
+            raise error
+        self.processes.append(process)
+        return process
+
+    def close(self):
+        if not self.handle:
+            return
+        self.api.CloseHandle(self.handle)
+        self.handle = None
+        for process in self.processes:
+            process.wait(timeout=10)
+
+
+def free_port():
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        return listener.getsockname()[1]
+
+
+def stage_game(args, scratch, port, probe):
+    game = scratch / "game"
+    user = scratch / "roaming" / "CoopSolverSoloBatch"
+    local = scratch / "local"
+    temp = scratch / "temp"
+    for path in (game, user, local, temp):
+        path.mkdir(parents=True)
+    for source in args.game.iterdir():
+        if source.is_file() and source.suffix.lower() in {".exe", ".dll", ".pck", ".json"}:
+            stage_file(source, game / source.name)
+    for source in (args.game / "data_sts2_windows_x86_64").rglob("*"):
+        if source.is_file():
+            stage_file(source, game / source.relative_to(args.game))
+    (game / "override.cfg").write_text(
+        '[application]\nconfig/use_custom_user_dir=true\nconfig/custom_user_dir_name="CoopSolverSoloBatch"\n',
+        encoding="utf-8",
+    )
+    mods = game / "mods"
+    mods.mkdir()
+    with zipfile.ZipFile(args.package) as package:
+        for item in package.infolist():
+            within(mods, mods / item.filename)
+        package.extractall(mods)
+    for name in ("SpireAdvisor", "STS2-RitsuLib"):
+        shutil.copytree(args.game / "mods" / name, mods / name)
+    artifact = mods / "ResearchProbe"
+    artifact.mkdir()
+    shutil.copy2(probe, artifact / "ResearchProbe.dll")
+    write_json(artifact / "ResearchProbe.json", {
+        "id": "ResearchProbe", "name": "CoopSolver solo batch", "author": "CoopSolver",
+        "description": "Isolated single-player regression driver", "version": "1.0.0",
+        "has_dll": True, "has_pck": False, "dependencies": [], "affects_gameplay": False,
+        "min_game_version": "0.114.0",
+    })
+    config_path = mods / "SpireAdvisor" / "SpireAdvisor.config.json"
+    cfg = json.loads(config_path.read_text(encoding="utf-8-sig"))
+    cfg.update(server_host="127.0.0.1", server_port=port, auto_manage_server=False,
+               models_dir=str(args.models), selected_model="auto", autoplay_enabled=True,
+               autoplay_auto_restart=False, start_visible=False, start_detailed=False,
+               highlight_enabled=False, show_topbar_winrate=False, log_decisions=False,
+               dump_frames=False, scan_interval_ms=100, autoplay_delay_map_ms=140,
+               autoplay_delay_macro_ms=140, autoplay_delay_card_select_ms=100,
+               autoplay_delay_auto_proceed_ms=100, autoplay_delay_shop_open_ms=125,
+               autoplay_double_click_guard_ms=700, background_keep_alive=True)
+    write_json(config_path, cfg)
+    account = user / "default" / "1"
+    account.mkdir(parents=True)
+    write_json(account / "settings.save", {
+        "language": "zhs", "fullscreen": False, "seen_ea_disclaimer": True, "skip_intro_logo": True,
+        "volume_master": 0, "volume_bgm": 0, "volume_sfx": 0, "volume_ambience": 0,
+        "mod_settings": {"mods_enabled": True, "mod_list": []},
+    })
+    write_json(account / "profile.save", {"schema_version": 2, "last_profile_id": 1})
+    for profile in (account / "profile1", account / "modded" / "profile1"):
+        save = profile / "saves"
+        save.mkdir(parents=True)
+        write_json(save / "progress.save", {"schema_version": 24, "enable_ftues": False})
+        write_json(save / "prefs.save", {"upload_data": False, "mute_in_background": False})
+    (user / "coop-solver-window.cfg").write_text(
+        f"[search]\ncores={args.cores}\ntree_limit_mb={args.memory}\n", encoding="utf-8",
+    )
+    return game, user, local, temp
+
+
+def summarize(case, scratch, events):
+    errors = [e for e in events if e["kind"] in ERRORS]
+    log = scratch / "game.log"
+    if log.exists():
+        with log.open(encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                if NATIVE_ERRORS.search(line) and not ADVISOR_VOCAB_MANIFEST_NOISE.search(line):
+                    errors.append({"kind": "native-error", "battle": 0, "detail": {"error": line.strip()}})
+    terminal = next((e["detail"] for e in reversed(events) if e["kind"] == "run-end"), {})
+    checkpoints = [e for e in events if e["kind"] in ("battle-start", "opening-pick", "playback-start", "battle-end")]
+    if not terminal:
+        terminal = {"outcome": "process-exit"}
+        errors.append({"kind": "missing-terminal", "battle": 0, "detail": {}})
+    write_json(case / "result.json", {"terminal": terminal, "errors": len(errors), "battles": checkpoints})
+    if not errors:
+        return terminal, errors
+    failed_battles = {e.get("battle") for e in errors}
+    write_json(case / "errors.json", errors)
+    with zipfile.ZipFile(case / "evidence.zip", "w", compression=zipfile.ZIP_DEFLATED) as evidence:
+        for index in sorted(i for i in failed_battles if isinstance(i, int)):
+            save = scratch / "snapshots" / f"{index}.save"
+            if save.is_file():
+                evidence.write(save, f"battle-{index}.save")
+        related = [e for e in events if e.get("battle") in failed_battles or e["kind"] in ("run-start", "run-end")]
+        evidence.writestr("events.json", json.dumps(related, ensure_ascii=False, indent=2))
+        for log in ("game.log", "advisor-server.log"):
+            path = scratch / log
+            if path.exists():
+                with path.open("rb") as stream:
+                    stream.seek(max(0, path.stat().st_size - RETAIN_LOG_BYTES))
+                    evidence.writestr(log, stream.read(RETAIN_LOG_BYTES))
+    return terminal, errors
+
+
+def run_one(args, batch, role, index, probe):
+    seed = args.seed if args.resume else f"{args.seed}{index:02d}"
+    case = batch / f"{index:02d}-{role.lower()}"
+    case.mkdir()
+    write_json(case / "inputs.json", {
+        "role": role, "seed": seed, "ascension": args.ascension, "weights": args.weights[role].name,
+        "transitionRange": [args.min_search, args.max_search], "cpu": args.cores, "memoryMb": args.memory,
+    })
+    # The game uses CreateProcess for the search worker. Leave room for the
+    # nested compat executable even when evidence is stored in a deep folder.
+    scratch_parent = batch
+    while len(str(scratch_parent)) > 140:
+        scratch_parent = scratch_parent.parent
+    with tempfile.TemporaryDirectory(prefix="coop-solo-run-", dir=scratch_parent) as directory:
+        scratch = Path(directory)
+        within(scratch_parent, scratch)
+        port = free_port()
+        game, user, local, temp = stage_game(args, scratch, port, probe)
+        if args.resume:
+            for profile in ("modded/profile1", "profile1"):
+                shutil.copy2(args.resume, user / "default" / "1" / profile / "saves/current_run.save")
+        trace = scratch / "events.jsonl"
+        write_json(scratch / "case.json", {"role": role, "seed": seed, "port": port})
+        env = dict(os.environ, APPDATA=str(user.parent), LOCALAPPDATA=str(local),
+                   TEMP=str(temp), TMP=str(temp),
+                   COOP_BATCH_EVENTS=str(trace), COOP_BATCH_ROLE=role, COOP_BATCH_SEED=seed,
+                   COOP_BATCH_SAVE=str(user / "default/1/modded/profile1/saves/current_run.save"),
+                   COOP_BATCH_ASCENSION=str(args.ascension), COOP_BATCH_MIN=str(args.min_search),
+                   COOP_BATCH_MAX=str(args.max_search), COOP_BATCH_MAX_BATTLES=str(args.max_battles),
+                   COOP_BATCH_INSTANT=str(int(args.instant)),
+                   COOP_BATCH_INTENTS=str(int(args.trace_intents)),
+                   OMP_NUM_THREADS="1", MKL_NUM_THREADS="1", PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1")
+        mod = game / "mods" / "SpireAdvisor"
+        processes = RunProcesses()
+        events = []
+        try:
+            with (scratch / "advisor-server.log").open("wb") as server_log:
+                if not args.combat_only:
+                    server = processes.start(
+                        [str(args.inference_python), "-B", "-u", str(mod / "server/advisor_server.py"),
+                         "--host", "127.0.0.1", "--port", str(port), "--device", "cpu",
+                         "--ckpt", str(args.weights[role]), "--vocab-dir", str(mod / "vocab")],
+                        cwd=mod, env=env, stdin=subprocess.DEVNULL,
+                        stdout=server_log, stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW,
+                    )
+                    until = time.monotonic()+50
+                    while time.monotonic() < until and server.poll() is None:
+                        try:
+                            with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+                                break
+                        except OSError:
+                            time.sleep(0.25)
+                    else:
+                        raise RuntimeError("SpireAdvisor server failed to become ready")
+                command = [str(game / "SlayTheSpire2.exe"), "--headless", "--audio-driver", "Dummy",
+                           "--force-steam", "off", "-clientId", "1", "--max-fps", "60",
+                           "--log-file", str(scratch / "game.log")]
+                process = processes.start(command, cwd=game, env=env, stdin=subprocess.DEVNULL,
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                           creationflags=subprocess.CREATE_NO_WINDOW|subprocess.BELOW_NORMAL_PRIORITY_CLASS)
+                deadline = time.monotonic() + args.run_seconds
+                offset = 0
+                def collect():
+                    nonlocal offset
+                    if not trace.is_file():
+                        return
+                    with trace.open("rb") as stream:
+                        stream.seek(offset)
+                        while line := stream.readline():
+                            if not line.endswith(b"\n"):
+                                break
+                            offset = stream.tell()
+                            event = json.loads(line)
+                            events.append(event)
+                            if event["kind"] in ("battle-start", "playback-start", "battle-end", "run-end"):
+                                print(json.dumps({"role": role, **event}, ensure_ascii=False), flush=True)
+                while process.poll() is None and time.monotonic() < deadline:
+                    collect()
+                    time.sleep(0.4)
+                if process.poll() is None:
+                    processes.close()
+                    events.append({"kind": "harness-error", "battle": events[-1]["battle"] if events else 0,
+                                   "detail": {"error": "run timeout"}})
+                collect()
+        except Exception as exc:
+            events.append({"kind": "harness-error", "battle": events[-1]["battle"] if events else 0,
+                           "detail": {"error": str(exc)}})
+        finally:
+            processes.close()
+        terminal, errors = summarize(case, scratch, events)
+        return {"role": role, "seed": seed, "terminal": terminal, "errors": len(errors), "case": case.name}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--game", type=Path, required=True)
+    parser.add_argument("--package", type=Path, required=True)
+    parser.add_argument("--models", type=Path, default=Path(os.environ["LOCALAPPDATA"]) / "SpireAdvisor" / "models")
+    parser.add_argument("--inference-python", type=Path, default=Path.home() / ".spireadvisor/venv/Scripts/python.exe")
+    parser.add_argument("--output", type=Path, default=ROOT / "work" / "solo-batch")
+    parser.add_argument("--characters", nargs="+", choices=ROLES, default=list(ROLES))
+    parser.add_argument("--runs-per-character", type=int, default=1)
+    parser.add_argument("--seed", default="COOPBATCH")
+    parser.add_argument("--ascension", type=int, default=0, choices=range(11))
+    parser.add_argument("--min-search", type=int, default=1_000_000)
+    parser.add_argument("--max-search", type=int, default=3_000_000)
+    parser.add_argument("--cores", type=int, default=4)
+    parser.add_argument("--memory", type=int, default=500)
+    parser.add_argument("--run-seconds", type=int, default=3600)
+    parser.add_argument("--max-battles", type=int, default=0, help="0 tests until victory, defeat, or a blocker")
+    parser.add_argument("--resume", type=Path, help="Read an opening save from an evidence archive into the isolated profile")
+    parser.add_argument("--combat-only", action="store_true", help="Replay just the saved battle without starting inference")
+    parser.add_argument("--instant", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--trace-intents", action="store_true", help="Keep native intent and stun events for a failed battle")
+    args = parser.parse_args()
+    if os.name != "nt" or not 1 <= args.min_search <= args.max_search or args.runs_per_character < 1:
+        parser.error("This runner requires Windows, a positive search range, and at least one run.")
+    for key in ("game", "package", "models", "inference_python"):
+        setattr(args, key, getattr(args, key).resolve(strict=True))
+    if args.resume:
+        if len(args.characters) != 1 or args.runs_per_character != 1:
+            parser.error("--resume requires exactly one character and run")
+        args.resume=args.resume.resolve(strict=True)
+    if args.combat_only:
+        if not args.resume:
+            parser.error("--combat-only requires a saved battle via --resume")
+        args.max_battles=1
+    args.weights = {}
+    for role in args.characters:
+        candidates = sorted((p for p in args.models.glob("*.pt") if p.name.upper().startswith(role)),
+                            key=lambda p: p.stat().st_mtime, reverse=True)
+        if not candidates:
+            parser.error(f"No local model for {role} in {args.models}")
+        args.weights[role] = candidates[0]
+    args.output.mkdir(parents=True, exist_ok=True)
+    batch = args.output.resolve() / dt.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    batch.mkdir()
+    data = args.game / "data_sts2_windows_x86_64"
+    probe = batch / "ResearchProbe.dll"
+    ps = shutil.which("pwsh") or shutil.which("powershell")
+    if not ps:
+        raise RuntimeError("PowerShell is required to compile the isolated game probe")
+    command = """
+      $ErrorActionPreference='Stop'
+      . $env:COOP_COMPILER
+      Compile-GameLibrary -Compiler (Get-GameCSharpCompiler) -GameData $env:COOP_GAME_DATA `
+        -Destination $env:COOP_PROBE -Sources $env:COOP_PROBE_SOURCE
+    """
+    subprocess.run([ps, "-NoProfile", "-Command", command], check=True, env=dict(
+        os.environ, COOP_COMPILER=str(ROOT / "scripts/game-compiler.ps1"), COOP_GAME_DATA=str(data),
+        COOP_PROBE=str(probe), COOP_PROBE_SOURCE=str(ROOT / "tests/SoloBatch/ResearchProbe.cs"),
+    ))
+    with args.package.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    write_json(batch / "build.json", {"package": str(args.package), "sha256": digest, "game": str(args.game)})
+    print(f"Batch directory: {batch}", flush=True)
+    results = []
+    for index, role in enumerate(args.characters * args.runs_per_character, start=1):
+        try:
+            result = run_one(args, batch, role, index, probe)
+        except (OSError, RuntimeError, subprocess.SubprocessError, zipfile.BadZipFile) as error:
+            case = batch / f"{index:02d}-{role.lower()}"
+            case.mkdir(exist_ok=True)
+            failure = {"kind": "harness-error", "battle": 0, "detail": {"error": str(error)}}
+            write_json(case / "errors.json", [failure])
+            terminal = {"outcome": "harness-error"}
+            write_json(case / "result.json", {"terminal": terminal, "errors": 1, "battles": []})
+            result = {"role": role, "seed": args.seed if args.resume else f"{args.seed}{index:02d}",
+                      "terminal": terminal, "errors": 1, "case": case.name}
+        results.append(result)
+        write_json(batch / "summary.json", results)
+        if result["errors"]:
+            with (batch/"errors.jsonl").open("a", encoding="utf-8") as stream:
+                for error in json.loads((batch/result["case"]/"errors.json").read_text(encoding="utf-8")):
+                    stream.write(json.dumps({"role": role, "case": result["case"], **error}, ensure_ascii=False)+"\n")
+    return int(any(item["errors"] for item in results))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

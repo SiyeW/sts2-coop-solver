@@ -1,0 +1,73 @@
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardOnPlayMirrors.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardOnPlayMirrors.cs
+@@ -57,6 +57,10 @@
+                 && adapted.TryInvoke(simulator, card, cardPlay, out MirrorDispatchResult replacement))
+                 return replacement;
+         }
++        // The native effects apply their debuff to the enemies present before damage.
++        var originalEnemies = card.MutablePreview is CrushUnder or DyingStar
++            ? simulator.State.HittableEnemies.ToArray()
++            : null;
+         MirrorDispatchResult result;
+         using (simulator.BeginExecutionDispatch())
+             result = Registry.Invoke(card.MutablePreview, new()
+@@ -66,9 +70,9 @@
+                 CardPlay = cardPlay
+             });
+         if (simulator.HasPendingChoice)
+-            simulator.AppendExecutionContinuation(new CardSpecExecutionFrame(card, cardPlay.Target));
++            simulator.AppendExecutionContinuation(new CardSpecExecutionFrame(card, cardPlay.Target, originalEnemies));
+         else
+-            ApplyRemainingCardSpec(simulator, card, cardPlay.Target);
++            ApplyRemainingCardSpec(simulator, card, cardPlay.Target, originalEnemies);
+         return result;
+     }
+ 
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardOnPlayMirrors.ExecutionContinuation.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardOnPlayMirrors.ExecutionContinuation.cs
+@@ -6,18 +6,20 @@
+ 
+ internal static partial class CardOnPlayMirrors
+ {
+-    private static bool ApplyRemainingCardSpec(CombatPredictionSimulator simulator, PredictedCard card, Creature? target)
++    private static bool ApplyRemainingCardSpec(CombatPredictionSimulator simulator, PredictedCard card, Creature? target,
++        IReadOnlyList<Creature>? originalEnemies)
+     {
+         using (simulator.BeginExecutionDispatch())
+             if (simulator.State.CombatState is SimulatedCombatState combat)
+-                CardEffectSpecRegistry.Apply(simulator, combat, card, target);
++                CardEffectSpecRegistry.Apply(simulator, combat, card, target, originalEnemies);
+         return !simulator.HasPendingChoice;
+     }
+ 
+-    private sealed record CardSpecExecutionFrame(PredictedCard Card, Creature? Target) : ICombatPredictionExecutionFrame
++    private sealed record CardSpecExecutionFrame(PredictedCard Card, Creature? Target,
++        IReadOnlyList<Creature>? OriginalEnemies) : ICombatPredictionExecutionFrame
+     {
+         public ICombatPredictionExecutionFrame Fork(PredictionForkContext context)
+             => this with { Card = context.RequireRemap(Card) };
+-        public bool Resume(CombatPredictionSimulator simulator) => ApplyRemainingCardSpec(simulator, Card, Target);
++        public bool Resume(CombatPredictionSimulator simulator) => ApplyRemainingCardSpec(simulator, Card, Target, OriginalEnemies);
+     }
+ }
+--- a/src/CoopBots.Kernel/Vendor/Prediction/CardEffectSpecRegistry.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/CardEffectSpecRegistry.cs
+@@ -176,7 +176,8 @@
+         CombatPredictionSimulator simulator,
+         SimulatedCombatState combat,
+         PredictedCard playedCard,
+-        Creature? target)
++        Creature? target,
++        IReadOnlyList<Creature>? originalEnemies = null)
+     {
+         CardModel card = playedCard.Preview;
+         Creature ownerCreature = playedCard.Preview.Owner.Creature;
+@@ -211,7 +212,7 @@
+                     }
+                     case CardEffectTarget.AllEnemies:
+                     {
+-                        foreach (Creature enemy in combat.HittableEnemies)
++                        foreach (Creature enemy in originalEnemies ?? combat.HittableEnemies)
+                         {
+                             ApplyPower(combat, effect.PowerType, enemy, amount, owner);
+                             if (simulator.HasPendingChoice)

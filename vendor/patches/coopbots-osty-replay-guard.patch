@@ -1,0 +1,33 @@
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.Damage.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.Damage.cs
+@@ -224,12 +224,24 @@
+         if (HasPendingChoice)
+             return false;
+ 
+-        var unblockedDamageTarget = Hook.ModifyUnblockedDamageTarget(
+-            State.CombatState,
+-            originalTarget,
+-            unblockedDamage,
+-            props,
+-            dealer);
++        var unblockedDamageTarget = originalTarget;
++        foreach (var listener in State.IterateHookListeners())
++        {
++            if (listener is MegaCrit.Sts2.Core.Models.Powers.DieForYouPower guard)
++            {
++                // The model still references the live pet. Use the HP in this
++                // replay branch when the pet intercepts an unblocked attack.
++                if (unblockedDamageTarget == guard.Owner.PetOwner?.Creature
++                    && props.IsPoweredAttack()
++                    && State.GetCreature(guard.Owner).IsAlive)
++                    unblockedDamageTarget = guard.Owner;
++            }
++            else
++            {
++                unblockedDamageTarget = listener.ModifyUnblockedDamageTarget(
++                    unblockedDamageTarget, unblockedDamage, props, dealer);
++            }
++        }
+         if (HasPendingChoice)
+             return false;
+ 

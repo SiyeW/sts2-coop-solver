@@ -1,0 +1,47 @@
+--- a/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveSemantics.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveSemantics.cs
+@@ -121,9 +121,9 @@
+             return;
+         }
+         combat.SetMonsterBool(move.Owner, "_isOffBalance", true);
+-        // The rock's Headbutt schedules a real STUNNED move followed by DIZZY_MOVE.
++        // Native Stun runs the DizzyMove callback during STUNNED and resumes Headbutt.
+         if (move.Move.Id == "HEADBUTT_MOVE")
+-            combat.ForceStunnedMove(move.Owner, "DIZZY_MOVE");
++            combat.ForceStunnedMove(move.Owner, "HEADBUTT_MOVE");
+     }
+ 
+     public static IReadOnlyList<DamageResult> DamagePlayer(
+--- a/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs
+@@ -265,7 +265,7 @@
+             }
+         }
+ 
+-        if (monster is BowlbugRock && id == "DIZZY_MOVE")
++        if (monster is BowlbugRock && (id == "STUNNED" || id == "DIZZY_MOVE"))
+         {
+             combat.SetMonsterBool(move.Owner, "_isOffBalance", false);
+             return true;
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs
+@@ -198,7 +198,7 @@
+                 {
+                     s.Enemies[slot].AiRegs[0] = 1;
+                     if (moveId == "HEADBUTT_MOVE")
+-                        ForceStunnedMove(ref s, rules, slot, "DIZZY_MOVE");
++                        ForceStunnedMove(ref s, rules, slot, "HEADBUTT_MOVE");
+                 }
+                 else
+                     ForceStunnedMove(ref s, rules, slot, null);
+@@ -975,6 +975,10 @@
+             else if (monsterId == HotMonsterId.Tunneler)
+             {
+                 s.Enemies[slot].Flags &= ~HotEnemyFlags.Stunned;
++            }
++            else if (monsterId == HotMonsterId.BowlbugRock)
++            {
++                s.Enemies[slot].AiRegs[0] = 0;
+             }
+         }
+ 

@@ -1,0 +1,209 @@
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/PassiveHpLossProof.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/PassiveHpLossProof.cs
+new file mode 100644
+--- /dev/null
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/PassiveHpLossProof.cs
+@@ -0,0 +1,66 @@
++namespace CoopBots.Kernel.ReferenceHot;
++
++// Raw HP damage does not decrease when a player heals. These bounds deliberately
++// say nothing about the economy score or ordering victories with the same damage.
++internal readonly record struct HpLossProofBounds(int AnyPotion, int NoPotion)
++{
++    internal HpLossProofBounds Merge(HpLossProofBounds other) =>
++        new(Math.Max(AnyPotion, other.AnyPotion), Math.Max(NoPotion, other.NoPotion));
++}
++
++// A cut consists of all remaining prefixes plus any victories already reached.
++// When search omits a continuation, retain the damage already paid on its prefix.
++internal sealed class PassiveHpLossProof(bool coversAnyPotion)
++{
++    private int any = int.MaxValue;
++    private int noPotion = int.MaxValue;
++    private int parkedAny = int.MaxValue;
++    private int parkedNoPotion = int.MaxValue;
++    private readonly HashSet<int> kept = [];
++
++    internal bool CoversAnyPotion => coversAnyPotion;
++    internal (int Any, int Without) Settled => (any, noPotion);
++
++    internal void Record(int loss, bool consumedPotion)
++    {
++        any = Math.Min(any, loss);
++        if (!consumedPotion) noPotion = Math.Min(noPotion, loss);
++    }
++
++    internal void Record(HotNodeArena arena, ReadOnlySpan<int> nodes)
++    {
++        foreach (int id in nodes)
++        {
++            ref readonly var node = ref arena.GetRef(id);
++            Record(node.HpLost, node.PotionCount != 0);
++        }
++    }
++
++    internal void RecordParked(HotNodeArena arena, List<int> candidates, ReadOnlySpan<int> retained)
++    {
++        if (candidates.Count == retained.Length) return;
++
++        kept.Clear();
++        foreach (int id in retained) kept.Add(id);
++        foreach (int id in candidates)
++        {
++            if (kept.Contains(id)) continue;
++            ref readonly var node = ref arena.GetRef(id);
++            parkedAny = Math.Min(parkedAny, node.HpLost);
++            if (node.PotionCount == 0) parkedNoPotion = Math.Min(parkedNoPotion, node.HpLost);
++        }
++    }
++
++    internal HpLossProofBounds Bound(HotNodeArena arena, List<int> boundary)
++    {
++        int all = Math.Min(any, parkedAny);
++        int none = Math.Min(noPotion, parkedNoPotion);
++        foreach (int id in boundary)
++        {
++            ref readonly var node = ref arena.GetRef(id);
++            all = Math.Min(all, node.HpLost);
++            if (node.PotionCount == 0) none = Math.Min(none, node.HpLost);
++        }
++        return new(coversAnyPotion && all != int.MaxValue ? all : 0, none == int.MaxValue ? 0 : none);
++    }
++}
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/SearchPolicySnapshot.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/SearchPolicySnapshot.cs
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/SearchPolicySnapshot.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/SearchPolicySnapshot.cs
+@@ -33,6 +33,7 @@
+     internal HotExecutionGraph.Reader? RetainedExecution { get; init; }
+     internal Action<System.Diagnostics.Stopwatch,CancellationToken>? RequestWave { get; init; }
+     internal Action<long>? ObserveTransitions { get; init; }
++    internal Action<HpLossProofBounds>? ObserveHpLossBounds { get; init; }
+     internal Action<int>? ObserveRolloutSteps { get; init; }
+     internal Func<int>? AvailableWorkers { get; init; }
+     internal bool UseNodeBudgets { get; init; }
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/SearchProcessWire.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/SearchProcessWire.cs
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/SearchProcessWire.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/SearchProcessWire.cs
+@@ -46,7 +46,7 @@
+     internal sealed record Footprint(Guid Layout,long Bytes);
+     internal sealed record Message(string Kind,long Job=0,long Reply=0,Search? Search=null,
+         SolverResult? Result=null,Choice? Choice=null,Work? Work=null,Memory? Memory=null,
+-        Footprint[]? Footprints=null,string? Error=null,bool Accepted=false,int Workers=0);
++        Footprint[]? Footprints=null,string? Error=null,bool Accepted=false,int Workers=0,HpLossProofBounds? LossBounds=null);
+ 
+     internal static readonly JsonSerializerOptions Json=MakeJson();
+ 
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs
+@@ -683,7 +683,7 @@
+                         rolloutHorizonTurns: rolloutHorizonTurns,
+                         allowDeathSaveRescue: allowDeathSaveRescue, alternatives: phaseAOptions,
+                         onFrontierPreview: onPreliminaryResult != null ? PublishFrontier : null,
+-                        deferred:deferred,observeTransitions:policy.ObserveTransitions);
++                        deferred:deferred,observeTransitions:policy.ObserveTransitions,observeLossBounds:policy.ObserveHpLossBounds);
+ 
+                     hadCapacityRejection |= phaseA.CapacityBounded || phaseA.RolloutStats.RolloutCapacityDrops != 0;
+                     AccumulatePassTotals(phaseA,
+@@ -860,7 +860,7 @@
+                     rolloutHorizonTurns: rolloutHorizonTurns,
+                     allowDeathSaveRescue: phaseBAllowDeathSaveRescue, alternatives: phaseBOptions,
+                     onFrontierPreview: onPreliminaryResult != null ? PublishFrontier : null,
+-                    deferred:deferred,observeTransitions:policy.ObserveTransitions);
++                    deferred:deferred,observeTransitions:policy.ObserveTransitions,observeLossBounds:policy.ObserveHpLossBounds);
+ 
+                 retention.RelaxZeroPotionReserve = false;
+                 retention.MinZeroPotionReservePercent = 0;
+@@ -1287,7 +1287,8 @@
+         bool allowDeathSaveRescue = false,
+         HotPhaseOptions? alternatives = null,
+         Action<int, HotRouteKey, HotWaveStats, int>? onFrontierPreview = null,
+-        HotDeferredFrontier? deferred=null,Action<long>? observeTransitions=null)
++        HotDeferredFrontier? deferred=null,Action<long>? observeTransitions=null,
++        Action<HpLossProofBounds>? observeLossBounds=null)
+     {
+         Stopwatch passClock = Stopwatch.StartNew();
+         int gen0Start = GC.CollectionCount(0);
+@@ -1470,6 +1471,15 @@
+         bool lastTurnHitPerTurnNodeCap = false;
+         bool anyTurnHitPerTurnNodeCap = false;
+         bool anyLossyTruncation = false;
++        // This is a view of the normal pass, with no extra calls to the simulator.
++        // A forced first action or unfinished opening menu has a different scope.
++        bool coversPaidPotions=allowPaidOptionalPotions ||
++            !(hotPolicy.TeamPotions?.HasPaidOptionalPotions ?? hotPolicy.PaidOptionalPotionCount>0);
++        var proof=observeLossBounds!=null && hotPolicy.RequiredFirst==null &&
++            !HotCombatEngine.HasPendingTurnSetup(in rootState) && !hotPolicy.HasForcedDirectives &&
++            !hotPolicy.HasAnyStrategyTargets && !hotPolicy.BrightestFlameEffectiveMaxHpLimit.HasValue &&
++            hotPolicy.TheftPolicy!=SolverTheftPolicy.PreserveResources && maxPotionUses<0
++            ?new PassiveHpLossProof(allowZeroCostOptionalPotions && coversPaidPotions):null;
+         bool hitPostVictoryTurnCap = false;
+         bool hitProgressStall = false;
+ 
+@@ -1750,7 +1760,9 @@
+                     if (waveCount < activeFrontier.Count)
+                     {
+                         anyLossyTruncation = true;
+-                        deferred?.Park(nodeArena,System.Runtime.InteropServices.CollectionsMarshal.AsSpan(activeFrontier)[waveCount..]);
++                        var remaining=System.Runtime.InteropServices.CollectionsMarshal.AsSpan(activeFrontier)[waveCount..];
++                        deferred?.Park(nodeArena,remaining);
++                        proof?.Record(nodeArena,remaining);
+                     }
+ 
+                     nextStepCandidates.Clear();
+@@ -1762,6 +1774,7 @@
+                         .AsSpan(activeFrontier)[..waveCount];
+ 
+                     int truncationsBefore=stats.BranchTruncations;
++                    int capacityBefore=stats.CapacityExceededDrops, incumbentBefore=stats.IncumbentPrunes;
+                     long waveBegin = turnBoundaryRolloutsActive ? Stopwatch.GetTimestamp() : 0;
+                     expander.ExpandAndCommitWave(
+                         parentSlice,
+@@ -1786,6 +1799,18 @@
+                     observeTransitions?.Invoke(transitionOffset+stats.Transitions);
+ 
+                     deferred?.MarkExpanded(nodeArena,parentSlice,stats.BranchTruncations!=truncationsBefore,limitedActions:true);
++                    if(proof!=null)
++                    {
++                        proof.Record(nodeArena,System.Runtime.InteropServices.CollectionsMarshal.AsSpan(victories));
++                        // These cuts can omit a different damage/potion outcome. Use
++                        // the paid loss of a covering prefix, even when no child exists.
++                        if(stats.BranchTruncations!=truncationsBefore || stats.CapacityExceededDrops!=capacityBefore ||
++                            stats.IncumbentPrunes!=incumbentBefore)
++                            proof.Record(nodeArena,parentSlice);
++                        foreach(int id in parentSlice)
++                            if(nodeArena.GetRef(id).ActionsThisTurn>=HotBeamRetention.MaxActionsPerTurn)
++                                proof.Record(nodeArena.GetRef(id).HpLost,nodeArena.GetRef(id).PotionCount!=0);
++                    }
+                     if (waveBegin != 0)
+                         rolloutStats.MainWaveTicks += Stopwatch.GetTimestamp() - waveBegin;
+                     expandedThisTurn += waveCount;
+@@ -1843,6 +1868,7 @@
+                         anyLossyTruncation = true;
+ 
+                     deferred?.ParkExcluded(nodeArena,nextStepCandidates,pruneOutBuf.AsSpan(0,kept));
++                    proof?.RecordParked(nodeArena,nextStepCandidates,pruneOutBuf.AsSpan(0,kept));
+                     activeFrontier.Clear();
+                     for (int i = 0; i < kept; i++)
+                         activeFrontier.Add(pruneOutBuf[i]);
+@@ -1899,6 +1925,13 @@
+                 if (activeFrontier.Count > 0 && !stopTargetReached && boundaryReason == SearchBoundaryReason.None)
+                     anyLossyTruncation = true;
+ 
++                if(proof!=null && !stopTargetReached && boundaryReason==SearchBoundaryReason.None &&
++                    !lastTurnHitPerTurnNodeCap && activeFrontier.Count==0)
++                {
++                    var bound=proof.Bound(nodeArena,nextTurnCandidates);
++                    if(bound.AnyPotion>0 || bound.NoPotion>0)observeLossBounds!(bound);
++                }
++
+                 // Per-potion-bucket StandPat probing (prevents unpenalized 0-potion nodes from starving potion buckets!).
+                 // Also run a compact emergency Turn-0 StandPat probe if TimeLimit cut Turn 0 short before any
+                 // completed-turn surviving route was found, so time-bounded turns still evaluate EndTurn cleanly.
+@@ -2169,6 +2202,7 @@
+                     anyLossyTruncation = true;
+ 
+                 deferred?.ParkExcluded(nodeArena,nextTurnCandidates,pruneOutBuf.AsSpan(0,nextKept));
++                proof?.RecordParked(nodeArena,nextTurnCandidates,pruneOutBuf.AsSpan(0,nextKept));
+                 currentTurnFrontier.Clear();
+                 bool layerProgressed = false;
+                 bool enemyHpDecreased = false;

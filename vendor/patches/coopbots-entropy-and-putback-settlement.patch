@@ -1,0 +1,52 @@
+--- a/src/CoopBots.Kernel/Vendor/Prediction/TurnStartChoiceSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/TurnStartChoiceSupport.cs
+@@ -364,8 +364,13 @@
+             case PlanChoiceEffect.Transform:
+                 foreach (PredictedCard card in selected)
+                 {
++#if COOPSOLVER_GAME_STABLE
++                    var transformRng = simulator.Rng.CombatCardSelection;
++#else
++                    var transformRng = simulator.Rng.CombatCardGeneration;
++#endif
+                     CardModel replacement = simulator.CreateRandomCardForTransform(
+-                        card.Preview, isInCombat: true, simulator.Rng.CombatCardSelection);
++                        card.Preview, isInCombat: true, transformRng);
+                     CardChoiceSupport.TransformCardToGeneratedReplacement(simulator, card, replacement);
+                     if (combat.HasPendingChoice)
+                     {
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRegentNecro.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRegentNecro.cs
+@@ -384,7 +384,7 @@
+                     return PauseForChoice(in s, out result);
+ 
+                 int putBack = Math.Min(GetVarInt(in card, def, "PutBack", 1), (int)s.HandCount);
+-                if (!PutHandCardsOnDrawTop(ref s, ref cold, scratch, cardDefId, putBack))
++                if (!PutHandCardsOnDrawTop(ref s, ref cold, rules, scratch, cardDefId, putBack))
+                     return PauseForChoice(in s, out result);
+                 return Complete(in s, scratch, out result);
+             }
+@@ -654,7 +654,7 @@
+                     return PauseForChoice(in s, out result);
+ 
+                 int putBack = Math.Min(GetVarInt(in card, def, "PutBack", 1), (int)s.HandCount);
+-                if (!PutHandCardsOnDrawTop(ref s, ref cold, scratch, cardDefId, putBack))
++                if (!PutHandCardsOnDrawTop(ref s, ref cold, rules, scratch, cardDefId, putBack))
+                     return PauseForChoice(in s, out result);
+                 return Complete(in s, scratch, out result);
+             }
+@@ -3225,11 +3225,13 @@
+     private static bool PutHandCardsOnDrawTop(
+         ref CombatHotState s,
+         ref HotColdSidecar? cold,
++        HotRules rules,
+         HotExecScratch scratch,
+         ushort sourceCardDefId,
+         int putBack)
+     {
+-        if (putBack <= 0 || s.HandCount <= 0)
++        if (putBack <= 0 || s.HandCount <= 0 || !HotCombatEngine.IsInProgress(in s)
++            || HotCombatEngine.IsCombatEnding(in s, rules))
+             return true;
+         Span<ushort> uids = stackalloc ushort[HotLimits.MaxCards];
+         int actual;

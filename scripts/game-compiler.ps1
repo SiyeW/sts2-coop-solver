@@ -7,7 +7,8 @@ function Get-GameCSharpCompiler {
 
 function Compile-GameLibrary(
     [string]$Compiler, [string]$GameData, [string]$Destination,
-    [string[]]$Sources, [string[]]$References = @(), [string[]]$Locales = @()
+    [string[]]$Sources, [string[]]$References = @(), [string[]]$Locales = @(),
+    [ValidateSet('library','exe')][string]$Target = 'library'
 ) {
     [void][IO.Directory]::CreateDirectory((Split-Path -Parent $Destination))
     $gameReferences = @(
@@ -15,10 +16,10 @@ function Compile-GameLibrary(
         'System.Collections.Concurrent', 'System.Console', 'System.Text.Json', 'System.Security.Cryptography',
         'System.IO.Compression', 'System.IO.FileSystem.DriveInfo', 'System.Text.RegularExpressions',
         'System.Reflection.Primitives', 'System.Reflection.Emit.ILGeneration', 'System.Runtime.Loader',
-        'System.Threading', 'System.Runtime.InteropServices', 'System.ObjectModel', 'System.Diagnostics.Process',
+        'System.Threading', 'System.Runtime.InteropServices', 'System.ObjectModel', 'System.Diagnostics.Process','System.IO.Pipes',
         'System.ComponentModel.Primitives', 'System.Memory', 'netstandard', 'GodotSharp', 'sts2', '0Harmony'
     )
-    $flags = @('/noconfig', '/nostdlib+', '/target:library', '/langversion:preview', '/nullable:enable',
+    $flags = @('/noconfig', '/nostdlib+', "/target:$Target", '/langversion:preview', '/nullable:enable',
         '/utf8output', '/optimize+', "/out:$Destination")
     $flags += $gameReferences | ForEach-Object { "/reference:$GameData/$_.dll" }
     if ($References.Count) { $flags += $References | ForEach-Object { "/reference:$_" } }

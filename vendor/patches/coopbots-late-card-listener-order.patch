@@ -1,0 +1,58 @@
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/HookMirrors.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/HookMirrors.cs
+@@ -741,7 +741,7 @@
+                 return;
+         }
+ 
+-        foreach (var listener in context.State.IterateHookListeners())
++        foreach (var listener in CaptureAfterPlayedLateListeners(simulator))
+         {
+             AfterCardPlayedMirrors.InvokeLate(listener, context);
+             if (simulator.HasPendingChoice)
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/HookMirrors.ExecutionContinuation.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/HookMirrors.ExecutionContinuation.cs
+@@ -4,6 +4,7 @@
+ using MegaCrit.Sts2.Core.Entities.Players;
+ using MegaCrit.Sts2.Core.Entities.Cards;
+ using MegaCrit.Sts2.Core.Models;
++using MegaCrit.Sts2.Core.Models.Cards;
+ 
+ namespace CoopBots.Kernel.Vendor.Engine.InCombat.Mirrors;
+ 
+@@ -12,6 +13,27 @@
+     private static IReadOnlyList<AbstractModel> CaptureUnfilteredExecutionHookListeners(CombatPredictionSimulator simulator)
+     {
+         return simulator.State.IterateHookListeners();
++    }
++
++    private static IReadOnlyList<AbstractModel> CaptureAfterPlayedLateListeners(CombatPredictionSimulator simulator)
++    {
++        var listeners = CaptureUnfilteredExecutionHookListeners(simulator);
++        List<int>? positions = null;
++        for (int i = 0; i < listeners.Count; i++)
++            if (listeners[i] is MakeItSo or RightHandHand)
++                (positions ??= []).Add(i);
++        if (positions is not { Count: > 1 })
++            return listeners;
++
++        // Native snapshots the late listeners in current pile order, rather than registration order.
++        var active = positions.Select(i => listeners[i]).ToHashSet(ReferenceEqualityComparer.Instance);
++        var sorted = listeners.ToArray();
++        int next = 0;
++        foreach (Player player in simulator.State.Players)
++            foreach (PredictedCard card in simulator.State.GetPlayerCombatState(player).AllCards)
++                if (active.Remove(card.Preview))
++                    sorted[positions[next++]] = card.Preview;
++        return next == positions.Count ? sorted : listeners;
+     }
+ 
+     private static bool ResumeAfterPlayExecution(CombatPredictionSimulator simulator, PredictedCard card, CardPlay play,
+@@ -30,7 +52,7 @@
+             }
+             phase++;
+             next = 0;
+-            if (phase == 1) listeners = CaptureUnfilteredExecutionHookListeners(simulator);
++            if (phase == 1) listeners = CaptureAfterPlayedLateListeners(simulator);
+         }
+         BeforeCardPlayedMirrors.CompleteOrAbort(simulator, play);
+         AfterCardPlayedMirrors.CompleteOrAbort(simulator, play, completed: true);

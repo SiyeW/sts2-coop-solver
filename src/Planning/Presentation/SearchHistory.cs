@@ -1,52 +1,57 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 
 namespace CoopSolver;
 
 internal sealed record SearchResultPoint(long Visits,int? EnemyHp,int? Loss,int?[] SeatLoss,int?[] Potions);
 internal sealed record SearchMemoryPoint(long Visits,long Bytes);
-internal sealed record HudSearchHistory(long Visits,int LimitMb,SearchResultPoint[] Results,SearchMemoryPoint[] Memory)
+internal sealed record HudSearchHistory(long Visits,int LimitMb,SearchResultPoint[] Results,SearchMemoryPoint[] Memory,int BattleStartHp=0)
 {
     internal const int ResultLimit=192,MemoryLimit=1536;
 }
 
-internal sealed class SearchHistory
+internal sealed class SearchHistory(bool continuous=false)
 {
+    private sealed class WorkRead {internal long Visits;}
     private readonly List<SearchResultPoint> results=new();
     private readonly List<SearchMemoryPoint> memory=new();
+    private readonly ConditionalWeakTable<object,WorkRead> workReads=new();
     private object? scope;
-    private long visits,scopeOffset,memoryRevision=-1;
+    private long visits,memoryRevision=-1;
     private HudSearchHistory? published;
+    internal long Visits=>visits;
 
     internal void Clear()
     {
-        scope=null;visits=scopeOffset=0;memoryRevision=-1;results.Clear();memory.Clear();published=null;
+        scope=null;visits=0;memoryRevision=-1;results.Clear();memory.Clear();workReads.Clear();published=null;
     }
 
-    private long Advance(object key,long work,bool continuous)
+    private long Advance(object key,long work)
     {
-        if(!ReferenceEquals(scope,key) || scopeOffset+work<visits)
+        if(continuous)
         {
-            if(continuous){scopeOffset=visits;memoryRevision=-1;}
-            else Clear();
-            scope=key;
+            // An undo can return to a meter already used in this chart.
+            // Add only the work it published since we last saw it.
+            var read=workReads.GetValue(key,static _=>new());
+            long delta=work-read.Visits;
+            if(delta<=0)return Math.Max(0,visits+delta);
+            read.Visits=work;
+            visits+=delta;published=null;
+            return visits;
         }
-        work+=scopeOffset;
+        if(!ReferenceEquals(scope,key) || work<visits){Clear();scope=key;}
         if(work!=visits){visits=work;published=null;}
         return work;
     }
 
-    internal long MemoryRevision(object key)=>ReferenceEquals(scope,key)?memoryRevision:-1;
+    internal long MemoryRevision(object key)=>continuous || ReferenceEquals(scope,key)?memoryRevision:-1;
 
-    internal void RecordMemory(object key,long work,long used,long revision,bool continuous=false)
+    internal void RecordMemory(object key,long work,long used,long revision)
     {
-        if(!ReferenceEquals(scope,key))work=Advance(key,work,continuous);
-        else
-        {
-            work+=scopeOffset;
-            if(work>visits){visits=work;published=null;}
-        }
+        if(continuous || !ReferenceEquals(scope,key))work=Advance(key,work);
+        else if(work>visits){visits=work;published=null;}
         memoryRevision=revision;
         // Publication can arrive after the next result refresh. Its own work
         // counter still determines where it belongs on the memory trace.
@@ -64,9 +69,10 @@ internal sealed class SearchHistory
         published=null;
     }
 
-    internal void Record(object key,long work,HudBest? best,int? remaining,long? bytes=null,bool continuous=false)
+    internal void Record(object key,long work,HudBest? best,int? remaining,long? bytes=null)
     {
-        work=Advance(key,work,continuous);
+        Advance(key,work);
+        work=visits;
         if(best is {Outcome:"胜" or "败",Party.Length:>0})
         {
             var party=best.Party;
@@ -92,10 +98,11 @@ internal sealed class SearchHistory
         if(bytes is long used && (memory.Count==0 || used!=memory[^1].Bytes))AddMemory(work,used);
     }
 
-    internal HudSearchHistory? Snapshot(int limitMb)
+    internal HudSearchHistory? Snapshot(int limitMb,int battleStartHp=0)
     {
         if(results.Count==0 && memory.Count==0)return null;
-        if(published?.LimitMb!=limitMb)published=new(visits,limitMb,results.ToArray(),memory.ToArray());
+        if(published?.LimitMb!=limitMb || published.BattleStartHp!=battleStartHp)
+            published=new(visits,limitMb,results.ToArray(),memory.ToArray(),battleStartHp);
         return published;
     }
 

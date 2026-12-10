@@ -1,0 +1,239 @@
+diff --git a/src/CoopBots.Kernel/KernelSession.cs b/src/CoopBots.Kernel/KernelSession.cs
+index 96a8346..62e5b5a 100644
+--- a/src/CoopBots.Kernel/KernelSession.cs
++++ b/src/CoopBots.Kernel/KernelSession.cs
+@@ -344,6 +344,8 @@ public sealed partial class KernelSession
+     public static KernelSession Capture(CombatState live) => CaptureObserved(live,null);
+ 
+     internal CoopBots.Kernel.ReferenceHot.BattleActivity? ObservedBattleActivity { get; private set; }
++    internal void RefreshObservedBattleActivity(KernelSession observed)
++        => ObservedBattleActivity=observed.ObservedBattleActivity;
+ 
+     internal static KernelSession CaptureObserved(CombatState live,Func<ulong,(int Lost,int Recovered)>? observedHealth)
+     {
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/CombatRootSnapshot.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/CombatRootSnapshot.cs
+index e2235fc..782bd0a 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/CombatRootSnapshot.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/CombatRootSnapshot.cs
+@@ -127,7 +127,8 @@ internal sealed class CombatRootSnapshot
+         bool predictPotionReward = false,
+         PotionHpThresholds? potionThresholds = null,
+         CapturedHotRoot? prebuiltRoot = null,
+-        Player? actingPlayer = null)
++        Player? actingPlayer = null,
++        bool usePackedPosition = false)
+     {
+         if (!NGame.IsMainThread())
+             throw new InvalidOperationException("Combat root snapshot must be captured on the main thread.");
+@@ -161,6 +162,8 @@ internal sealed class CombatRootSnapshot
+         IntentForecast forecast = IntentForecaster.Build(state, HotSearchConstants.SetupValueHorizonTurns);
+ 
+         HotRules rules = hotRoot.Rules;
++        var packed = hotRoot.RootState;
++        int maxHp = usePackedPosition ? packed.Player.MaxHp : player.Creature.MaxHp;
+         bool hasRenewablePotionShapedRock = rules.HasRenewablePotionShapedRock;
+         PotionHpThresholds effectiveThresholds = potionThresholds ?? PotionHpThresholds.FromDictionary(null);
+         PostCombatRelicHealProfile postCombatRelicHeal = new(
+@@ -194,21 +197,38 @@ internal sealed class CombatRootSnapshot
+             searchablePotions.Add(new SearchablePotionSlotSnapshot(
+                 slot,
+                 def.Entry,
+-                HotPotionPolicy.ComputePotionDefCost(def, hasRenewablePotionShapedRock, player.Creature.MaxHp, effectiveThresholds)));
++                HotPotionPolicy.ComputePotionDefCost(def, hasRenewablePotionShapedRock, maxHp, effectiveThresholds)));
+         }
+ 
+         ulong aliveEnemyMask = 0;
+         for (int index = 0; index < state.Enemies.Count; index++)
+         {
+-            if (state.Enemies[index].IsAlive)
+-                aliveEnemyMask |= 1UL << index;
++            var enemy = state.Enemies[index];
++            bool alive = enemy.IsAlive;
++            if (usePackedPosition)
++            {
++                alive = false;
++                for (int slot = 0; slot < packed.EnemyCount; slot++)
++                    if (packed.Enemies[slot].Vital.CombatId == enemy.CombatId)
++                    {
++                        alive = packed.Enemies[slot].Vital.CurrentHp > 0;
++                        break;
++                    }
++            }
++            if (alive) aliveEnemyMask |= 1UL << index;
+         }
+ 
+-        IReadOnlySet<string> playerCardIds = playerState.Hand.Cards
+-            .Concat(playerState.DrawPile.Cards)
+-            .Concat(playerState.DiscardPile.Cards)
+-            .Select(static card => card.Id.Entry)
+-            .ToFrozenSet(StringComparer.Ordinal);
++        IEnumerable<string> cardIds;
++        if (usePackedPosition)
++        {
++            var packedIds = new HashSet<string>(StringComparer.Ordinal);
++            for (int slot = 0; slot < packed.ExhaustStart; slot++)
++                packedIds.Add(rules.Cards[packed.Cards[slot].CardDefId].Entry);
++            cardIds = packedIds;
++        }
++        else
++            cardIds = playerState.Hand.Cards.Concat(playerState.DrawPile.Cards)
++                .Concat(playerState.DiscardPile.Cards).Select(static card => card.Id.Entry);
+ 
+         stopwatch.Stop();
+ 
+@@ -220,21 +240,21 @@ internal sealed class CombatRootSnapshot
+             liveStamp,
+             continuationStamp,
+             state.Players.Count,
+-            hotRoot.RootCold?.Team != null ? hotRoot.RootState.PlayerTurnNumber : playerState.TurnNumber,
++            usePackedPosition || hotRoot.RootCold?.Team != null ? packed.PlayerTurnNumber : playerState.TurnNumber,
+             state.RunState.TotalFloor,
+-            player.Creature.CurrentHp,
+-            player.Creature.MaxHp,
+-            player.PotionSlots.Count,
++            usePackedPosition ? packed.Player.CurrentHp : player.Creature.CurrentHp,
++            maxHp,
++            usePackedPosition ? packed.PotionSlotCount : player.PotionSlots.Count,
+             Array.AsReadOnly(searchablePotions.ToArray()),
+             aliveEnemyMask,
+-            state.CurrentSide,
+-            playerState.Phase,
++            usePackedPosition ? CombatSide.Player : state.CurrentSide,
++            usePackedPosition ? PlayerTurnPhase.Play : playerState.Phase,
+             state.Encounter?.RoomType,
+             ActEndingBossPolicy.ResolveHpRelief(state),
+             priorElapsedMilliseconds + stopwatch.Elapsed.TotalMilliseconds,
+             hotRoot.RootState.TotalCardCount,
+             hotRoot.RootState.PowerCount,
+-            playerCardIds,
++            cardIds.ToFrozenSet(StringComparer.Ordinal),
+             hasRenewablePotionShapedRock,
+             postCombatRelicHeal,
+             potionRewardOutlook);
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotExecutionGraph.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotExecutionGraph.cs
+index 7dd582d..7116a7f 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotExecutionGraph.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotExecutionGraph.cs
+@@ -12,7 +12,7 @@ internal sealed class HotExecutionGraph(HotRules rules, Func<long> byteLimit)
+     private readonly Dictionary<HotTeamState.ContinuationKey,List<Parent>> continuationParents = [];
+     private readonly HashSet<Reader> activeFrontiers = [];
+     private long bytes,activeFrontierBytes;
+-    private long nextSearch,nextEdge;
++    private long nextSearch,nextEdge,evictionRevision;
+     private Parent? liveRoot;
+ 
+     internal long PackedBytes => Interlocked.Read(ref bytes)+Interlocked.Read(ref activeFrontierBytes);
+@@ -90,6 +90,7 @@ internal sealed class HotExecutionGraph(HotRules rules, Func<long> byteLimit)
+                 var parent=oldest.Value;
+                 retentionOrder.RemoveFirst();
+                 parent.Retention=null;
++                evictionRevision++;
+                 if (ReferenceEquals(parent,liveRoot))
+                     liveRoot=null;
+                 var bucket=parents[parent.Hash];
+@@ -164,7 +165,10 @@ internal sealed class HotExecutionGraph(HotRules rules, Func<long> byteLimit)
+         internal Dictionary<HotAction, List<Edge>> Actions { get; } = [];
+     }
+ 
+-    internal sealed record Edge(long Id,HotChoiceSelection[] Choices,byte[] Packed,HotColdSidecar? Cold,long Search,ushort RootPotionBit);
++    internal sealed record Edge(long Id,HotChoiceSelection[] Choices,byte[] Packed,HotColdSidecar? Cold,long Search,ushort RootPotionBit)
++    {
++        internal HotHash128? ChildHash;
++    }
+ 
+     internal sealed class Reader(HotExecutionGraph graph,long search,bool record,long[] retainedRootWork)
+     {
+@@ -225,6 +229,62 @@ internal sealed class HotExecutionGraph(HotRules rules, Func<long> byteLimit)
+         internal long ReusedCalls => Interlocked.Read(ref reused);
+         internal int InheritedTransitions { get { lock (graph.gate) return inherited.Count; } }
+ 
++        // A new root inherits only the cached subgraph reachable from it.
++        // Count it off the game thread and release the cache lock between parents.
++        internal void CountRetained(HotRootBundle root,CancellationToken token)
++        {
++            var state=root.RootState;
++            var cold=root.RootCold;
++            HotStatePacker.CanonicalizeForPack(ref state,ref cold);
++            byte[] packed=new byte[HotStatePacker.ComputePackedSize(in state)];
++            HotStatePacker.Pack(ref state,ref cold,packed,canonicalize:false,rules:root.Rules);
++            var hash=HotHash.ComputeHash(packed,cold);
++            var start=FindReplayParent(root.Rules,hash,packed,cold);
++            var pending=new Stack<Parent>();
++            var visited=new HashSet<Parent>();
++            for(int attempt=0;attempt<2;attempt++)
++            {
++                long revision;
++                lock(graph.gate)
++                {
++                    inherited.Clear();
++                    if(start?.Retention==null)return;
++                    revision=graph.evictionRevision;
++                }
++                pending.Clear();visited.Clear();
++                pending.Push(start);visited.Add(start);
++                while(pending.TryPop(out var parent))
++                {
++                    token.ThrowIfCancellationRequested();
++                    lock(graph.gate)
++                    {
++                        if(revision!=graph.evictionRevision)break;
++                        foreach(var edge in parent.Actions.Values.SelectMany(edges=>edges))
++                        {
++                            if(edge.Search>=search)continue;
++                            inherited.Add(edge.Id);
++                            var childHash=edge.ChildHash??=HotHash.ComputeHash(edge.Packed,edge.Cold,includeTeamPotionAccounting:false);
++                            if(graph.parents.TryGetValue(childHash,out var candidates) &&
++                                Find(candidates,edge.Packed,edge.Cold) is {} child && visited.Add(child))
++                                pending.Push(child);
++                        }
++                    }
++                }
++                lock(graph.gate)
++                    if(revision==graph.evictionRevision)return;
++            }
++
++            // Under active reclamation, credit only the root edges we can
++            // still verify. Reused deeper transitions are credited on demand.
++            lock(graph.gate)
++            {
++                inherited.Clear();
++                if(start?.Retention!=null)
++                    foreach(var edge in start.Actions.Values.SelectMany(edges=>edges))
++                        if(edge.Search<search)inherited.Add(edge.Id);
++            }
++        }
++
+         internal Parent? FindParent(HotRules rules, HotHash128 hash, ReadOnlySpan<byte> packed, HotColdSidecar? cold,
+             bool isRoot)
+             // Every saved edge has a positive search number. This reader
+@@ -318,7 +378,7 @@ internal sealed class HotExecutionGraph(HotRules rules, Func<long> byteLimit)
+         {
+             parents.TryGetValue(parentHash, out var group);
+             var parent = group == null ? null : Find(group,parentPacked,parentCold);
+-            long charge=childPacked.Length+120+choices.Length*16L+EstimateColdBytes(childCold,teamBeforeCosts);
++            long charge=childPacked.Length+144+choices.Length*16L+EstimateColdBytes(childCold,teamBeforeCosts);
+             if (parent==null)
+                 charge+=parentPacked.Length+264+EstimateColdBytes(parentCold);
+             if (charge>ByteLimit-bytes)
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotTeamPotionPolicies.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotTeamPotionPolicies.cs
+index 87e9634..ca234fc 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotTeamPotionPolicies.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotTeamPotionPolicies.cs
+@@ -35,7 +35,7 @@ internal sealed class HotTeamPotionPolicies
+ 
+     internal static HotTeamPotionPolicies Capture(CombatState room, HotTeamState team,
+         SearchPolicySnapshot template, IReadOnlyList<PotionStrategySnapshot> strategies,
+-        IReadOnlyList<BattleDamageSnapshot>? activity = null)
++        IReadOnlyList<BattleDamageSnapshot>? activity = null, bool usePackedPosition = false)
+     {
+         if (strategies.Count != team.PlayerCount || room.Players.Count != team.PlayerCount)
+             throw new ArgumentException("A potion strategy is required for each combat seat.",nameof(strategies));
+@@ -51,7 +51,7 @@ internal sealed class HotTeamPotionPolicies
+             var bundle=new HotRootBundle(rules,view,cold);
+             var stamp=ContinuationStamp.CaptureFromHot(in view,cold,rules);
+             var capture=CombatRootSnapshot.Capture(room,template.PredictPotionReward,strategy.Thresholds,
+-                new CapturedHotRoot(bundle,stamp,0),room.Players[seat]);
++                new CapturedHotRoot(bundle,stamp,0),room.Players[seat],usePackedPosition);
+             var costs=HotPotionPolicy.BuildRootSlotCosts(capture,in view,rules,strategy.Thresholds);
+             var scoped=template with { PotionPolicy=strategy.DefaultPolicy, PotionStrategy=strategy, TeamPotions=null };
+             var previous=activity?[seat]??new BattleDamageSnapshot(0,0,0,[]);

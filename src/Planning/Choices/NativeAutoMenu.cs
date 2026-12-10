@@ -16,6 +16,7 @@ using MegaCrit.Sts2.Core.Nodes.Cards;
 using MegaCrit.Sts2.Core.Nodes.Cards.Holders;
 using MegaCrit.Sts2.Core.Nodes.Combat;
 using MegaCrit.Sts2.Core.Nodes.CommonUi;
+using MegaCrit.Sts2.Core.Nodes.GodotExtensions;
 using MegaCrit.Sts2.Core.Nodes.Screens.CardSelection;
 using MegaCrit.Sts2.Core.Nodes.Screens.Overlays;
 
@@ -26,6 +27,7 @@ namespace CoopSolver;
 internal sealed class NativeAutoMenu(Node screen,object identity)
 {
     internal readonly object Identity=identity;
+    internal KernelChoice? BoundChoice { get; private set; }
     internal sealed class SelectionChangedException() : InvalidOperationException("选牌与路线不符");
     private static readonly FieldInfo HandCompletion=AccessTools.DeclaredField(typeof(NPlayerHand),"_selectionCompletionSource");
     private static readonly FieldInfo HandPrefs=AccessTools.DeclaredField(typeof(NPlayerHand),"_prefs");
@@ -206,8 +208,67 @@ internal sealed class NativeAutoMenu(Node screen,object identity)
             return i>=0?options[i]:throw Mismatch();
         }).ToArray();
         if(picks.Length<choice.Minimum || picks.Length>choice.Maximum || picks.Distinct().Count()!=picks.Length)throw Changed();
+        BoundChoice=choice;
     }
     private static Exception Changed()=>new SelectionChangedException();
+
+    internal bool? MatchesReceipt(NetPlayerChoiceResult result,ConfirmedAnswer? answer)
+    {
+        IEnumerable<CardModel?>? actual=result.type==PlayerChoiceType.CombatCard && result.combatCards is {} cards
+            ? cards.Select(card=>card.ToCardModelOrNull())
+            : answer?.Slots.Select(slot=>answer.Offered.Cards[slot]);
+        return actual==null?null:Enumerable.SequenceEqual<CardModel?>(picks,actual,ReferenceEqualityComparer.Instance);
+    }
+
+    internal bool? MatchesPicks(KernelChoice recommendation,Player actor)
+    {
+        var advised=new NativeAutoMenu(screen,Identity);
+        try{advised.Bind(recommendation,actor,reportMismatch:false);}
+        catch(SelectionChangedException){return null;}
+        return Enumerable.SequenceEqual<CardModel>(picks,advised.picks,ReferenceEqualityComparer.Instance);
+    }
+
+    internal void CollectHighlights(List<Control> into)
+    {
+        if(!GodotObject.IsInstanceValid(screen) || screen is not Control control || !control.IsVisibleInTree())return;
+        if(screen is NChooseACardSelectionScreen)
+        {
+            if(SingleCompletion.GetValue(screen) is not TaskCompletionSource<IEnumerable<CardModel>> completion ||
+                completion.Task.IsCompleted)return;
+            if(picks.Length==0)AddButton(SingleSkip);
+            else AddCards(picks);
+            return;
+        }
+        var selected=ReadSelectedCards();
+        if(selected.Any(card=>!picks.Contains(card)))return;
+        if(selected.Length==picks.Length)
+            AddButton(screen is NPlayerHand?HandConfirm:screen is NCombatPileCardSelectScreen?PileConfirm:SimpleConfirm);
+        else AddCards(picks.Where(card=>!selected.Contains(card)));
+
+        void AddButton(FieldInfo field)
+        {
+            if(field.GetValue(screen) is NClickableControl button && button.IsVisibleInTree() && button.IsEnabled)
+                into.Add(button);
+        }
+        void AddCards(IEnumerable<CardModel> cards)
+        {
+            var remaining=new HashSet<CardModel>(cards,ReferenceEqualityComparer.Instance);
+            var holders=screen is NPlayerHand hand?hand.ActiveHolders.OfType<NCardHolder>():
+                screen.FindChildren("*","",true,false).OfType<NCardHolder>();
+            foreach(var holder in holders)
+                if(GodotObject.IsInstanceValid(holder) && !holder.IsQueuedForDeletion() && holder.IsVisibleInTree() &&
+                    holder.CardModel is {} card && holder.Hitbox is {} hitbox && hitbox.IsVisibleInTree() &&
+                    remaining.Remove(card))
+                {
+                    into.Add(hitbox);
+                    if(remaining.Count==0)break;
+                }
+        }
+    }
+
+    private CardModel[] ReadSelectedCards()=>
+        ((IEnumerable<CardModel>)(screen is NPlayerHand?HandSelected:
+            screen is NCombatPileCardSelectScreen?PileSelected:SimpleSelected).GetValue(screen)!).ToArray();
     internal void Advance()
     {
         if(confirmed)return;
@@ -235,7 +296,7 @@ internal sealed class NativeAutoMenu(Node screen,object identity)
         }
         bool handScreen=screen is NPlayerHand;
         bool pileScreen=screen is NCombatPileCardSelectScreen;
-        var selected=((IEnumerable<CardModel>)(handScreen?HandSelected:pileScreen?PileSelected:SimpleSelected).GetValue(screen)!).ToArray();
+        var selected=ReadSelectedCards();
         if(selected.Any(c=>!picks.Take(sent).Contains(c)))throw Changed();
         if(selected.Length<sent)return;
         if(sent<picks.Length)

@@ -66,6 +66,7 @@ $KernelDll = (Resolve-Path -LiteralPath $KernelDll).Path
 
 . "$PSScriptRoot/game-compiler.ps1"
 . "$PSScriptRoot/kernel-reference.ps1"
+. "$PSScriptRoot/build-search-host.ps1"
 $compiler = Get-GameCSharpCompiler
 $kernelReference = Join-Path $BuildDir 'references/CoopBots.Kernel.dll'
 New-KernelReference $KernelDll $data $kernelReference
@@ -114,6 +115,10 @@ Copy-Item -LiteralPath $bundledRuntime -Destination $variantRuntime -Force
 foreach ($file in @('CoopBots.Kernel.dll','CoopSolver.Planning.dll')) {
     Copy-Item -LiteralPath "$out/$file" -Destination (Split-Path -Parent $variantRuntime) -Force
 }
+$payload = Split-Path -Parent $variantRuntime
+Compile-GameLibrary $compiler $data "$payload/CoopSolver.Worker.dll" @("$project/src/Worker/WorkerProgram.cs") -Target exe
+Build-SearchHost "$project/src/Worker/SearchHost.c" "$BuildDir/search-host/CoopSolver.SearchHost.exe"
+Copy-Item -LiteralPath "$BuildDir/search-host/CoopSolver.SearchHost.exe" -Destination $payload -Force
 if (Test-Path -LiteralPath "$project/tests/CaseDriver") {
     Build-Library 'CaseDriver' "$project/tests/CaseDriver" @($kernelReference, "$out/CoopSolver.Planning.dll") @("$project/src/Planning/KernelAccess.cs")
 }

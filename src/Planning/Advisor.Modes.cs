@@ -70,6 +70,7 @@ internal sealed partial class Advisor
     {
         if(!ReferenceEquals(live,observedBoard))
         {
+            frozenOpeningInput=null;rebuildOpeningGraph=false;
             runKey=null;
             CancelArchivedRoute();reuseSavedSearch=true;clearSavedRoutesOnWrite=false;
             if(exchange!=null && openingKey!=null && openingWitness!=null)
@@ -77,7 +78,11 @@ internal sealed partial class Advisor
             WatchHealth(live);ClearTree();sharedOpening=false;localMemory=new();
             liveAdvisor?.DropInactiveBattle(live);
             liveAdvisor?.completedInputs.Clear();
-            if (!ReferenceEquals(packedBattle?.Room,live))packedBattle=null;
+            if(packedBattle is {} finished && !ReferenceEquals(finished.Room,live))
+            {
+                SearchWorkerClient.UpdateMemory(new(finished.BattleId,[],SearchMemoryBudget.ConfiguredLimit,false));
+                packedBattle=null;
+            }
             observedBoard=live;savedResult=null;archivedSeed=null;openingKey=null;openingChecked=false;battleKey=null;localRoutes=null;exchange=null;openingWitness=null;tapeInputs.Clear();attempt=Guid.NewGuid().ToString("N");
             if(live==null)return;
         }
@@ -86,9 +91,17 @@ internal sealed partial class Advisor
         if(live.RoundNumber==1 && live.Players.Any(p=>p.Creature.IsAlive &&
             p.PlayerCombatState?.Phase!=PlayerTurnPhase.Play))return;
         openingChecked=true;
-        if(live.RoundNumber!=1 || live.Players.Any(CombatManager.Instance.IsPlayerReadyToEndTurn) ||
+        bool openingAlreadyPlayed=live.RoundNumber!=1 || live.Players.Any(CombatManager.Instance.IsPlayerReadyToEndTurn) ||
             CombatManager.Instance.History.Entries.Any(e=>e is PotionUsedEntry ||
-                e is CardPlayStartedEntry card && !card.CardPlay.IsAutoPlay))
+                e is CardPlayStartedEntry card && !card.CardPlay.IsAutoPlay);
+        var confirmed=confirmedOpeningSetup;
+        confirmedOpeningSetup=null;
+        if(openingAlreadyPlayed && confirmed is {} setup && ReferenceEquals(setup.Room,live))
+        {
+            BindObservedOpening(live,setup.Root,setup.Input);
+            return;
+        }
+        if(openingAlreadyPlayed)
         {
             retainedOpening=null;openingKey=null;
             savedResult=localRoutes?.Opening is {Ending:{Verified:true},Seed:{Terminal:true}} archived?archived:null;
@@ -97,6 +110,7 @@ internal sealed partial class Advisor
                 dependencyGraphs.Restore(plan,savedResult.RoundGraphs);
                 board=live;rootRound=plan.Start;openingWitness=localRoutes!.OpeningWitness;
             }
+            TraceRoute(live,"opening_capture_missed",new {archived=savedResult!=null});
             nextHud=0;return;
         }
         if(!Capture(live)){root=null;board=null;openingChecked=false;return;}
@@ -116,7 +130,7 @@ internal sealed partial class Advisor
                 disk=null;
             }
             if(disk!=null)disk=RefreshArchivedDisplay(disk);
-            if(disk?.Ending?.Verified==true && disk.Improves(savedResult))
+            if(disk?.Ending?.Verified==true && disk.Improves(savedResult,recommending:true))
             {
                 savedResult=disk;
                 if(disk.Hud is {} archivedPlan)dependencyGraphs.Restore(archivedPlan,disk.RoundGraphs);
@@ -132,8 +146,37 @@ internal sealed partial class Advisor
         {RecordArchiveError("开局路线读取失败：",e);}
         exchange?.PublishOpening(savedResult?.Seed);
         pendingSuffix=TakeOpeningRoute(live,root!);
+        FreezeOpeningInput(live);
         meter=new();if(retained!=null)meter.Retain(retained.Visits);
         nextHud=0;
+    }
+
+    private void BindObservedOpening(CombatState live,KernelSession before,PackedGameplaySearch.Input input)
+    {
+        // Another seat may have played while the opening menu was still open.
+        // The live board cannot replace the pre-setup capture in that case.
+        var choices=string.Join("|",input.Policy.OpeningMenus!.Select(menu=>
+            $"{menu.PlayerSeat}/{menu.SourceId}/{string.Join(",",menu.Options)}/{string.Join(",",menu.Answer!)}"));
+        var witness=OpeningArchive.Key(live,SlCache.Witness(before)+"|"+choices);
+        SetCapturedRoot(live,before,witness);
+        openingWitness=witness;
+        openingKey=witness;
+        exchange=new(witness,before,ReplayDirectory);
+        sharedOpening=false;
+        frozenOpeningInput=(before,input);
+        retainedOpening=null;
+        meter=new();
+        TraceRoute(live,"opening_setup_recovered",new {choices=input.Policy.OpeningMenus!.Length});
+        nextHud=0;
+    }
+
+    private void FreezeOpeningInput(CombatState live)
+    {
+        if(PackedGameplaySearch.Capture(live,root!,pendingSuffix,memory:Memory,battle:packedBattle) is {} input)
+        {
+            frozenOpeningInput=(root!,input);
+            packedBattle=input.Battle;
+        }
     }
 
     // Earlier archives have choice tokens but no mapping from the sampled offer to the pile.
@@ -233,12 +276,7 @@ internal sealed partial class Advisor
             waitingForStable=true;
             if(advancing && live!=null)
             {
-                if(PumpNextTurnSearch(live))
-                {
-                    engine?.Pump(false);
-                    if(nextTurnSearch?.Plan==null && CompletedRoundFor(rootRound+1)!=null)PrepareNextRound();
-                    return;
-                }
+                if(AdvanceLiveRound(live))return;
                 if(followWanted && running && root!=null && ReferenceEquals(boundRoot,root) &&
                     owner?.Memory.Waiting()!=true)
                 {
@@ -253,7 +291,6 @@ internal sealed partial class Advisor
                 PrepareNextRound();
                 return;
             }
-            nextTurnSearch?.Worker?.Pump(false);
             activeTime.Stop();engine?.Pump(false);
             return;
         }
@@ -270,6 +307,7 @@ internal sealed partial class Advisor
                 engine?.Pump(false);
                 if(!CaptureLivePosition(live))
                 {waitingForStable=true;if(!captureDeferred)root=null;return;}
+                if(owner?.sharedOpening==true)return;
                 if(followWanted && !start){running=true;activeTime.Start();}
             }
             completedInputs.Clear();initialActionId=actionId;revision=KernelSession.LiveRevision;
@@ -283,7 +321,6 @@ internal sealed partial class Advisor
     private bool CaptureLivePosition(CombatState live)
     {
         var previousRoot=root;
-        long priorWork=meter.Actions;
         if(!Capture(live))return false;
 
         if(owner is {} controller && previousRoot!=null)
@@ -302,18 +339,35 @@ internal sealed partial class Advisor
                     if(!nowReady && (wasReady || lastReady?.Kind=="end") && lastReady?.Kind!="undo")
                         completedInputs.Add(new(player.NetId,"undo","",null,-1,null));
                     if(!wasReady && nowReady && result?.Ending?.Verified==true)
-                        controller.beforeReady[player.NetId]=new(previousRoot,result,selected?.Line??shownLine,
-                            ReferenceEquals(meter,controller.meter)?null:meter,priorWork);
+                        controller.beforeReady[player.NetId]=new(previousRoot,result,selected?.Line??shownLine);
                 }
             }
         }
-        meter=new SimulationMeter();
         capturedWitness=SlCache.Witness(live);livePosition=owner?.exchange?.Current(capturedWitness);
         owner?.exchange?.Observe(livePosition,root!);
+        if(ConfirmRoundAdvance(live,root!,previousRoot))
+        {
+            TraceRoute(live,"live_reconcile",new {previousRound=previousRoot?.TurnNumber,
+                rootRound=root?.TurnNumber,forecastReused=true,inputs=completedInputs.Select(input=>TraceInput(live,input)).ToArray(),
+                hasSuffix=engine?.HasRequestedSuffix(root!)==true,diverged=routeDiverged,visits=meter.Actions});
+            completedInputs.Clear();
+            return true;
+        }
+        ClearRoundAdvance();
+        if(previousRoot!=null)owner?.liveHistory.Record(meter,meter.NewActions,null,null);
+        meter=new SimulationMeter();
         CancelRetainedLiveRoute();
-        ReconcileLive(root!,previousRoot,priorWork);boundRoot=null;
-        AdoptNextTurnSearch(root!);
-        CheckRetainedLiveRoute();
+        earlyOpeningSeed=previousRoot==null?owner?.openingChoiceLiveSeed:null;
+        if(owner!=null)owner.openingChoiceLiveSeed=null;
+        ReconcileLive(root!,previousRoot);boundRoot=null;
+        TraceRoute(live,"live_reconcile",new {
+            previousRound=previousRoot?.TurnNumber,rootRound=root!.TurnNumber,forecastReused=false,
+            inputs=completedInputs.Select(input=>TraceInput(live,input)).ToArray(),
+            matchedInputs=pendingInputMatched,suffixSteps=pendingSuffix?.Steps.Length,
+            diverged=routeDiverged,reason=liveMessage,
+            board=previousRoot?.TurnNumber!=root.TurnNumber || routeDiverged?TraceBoardState(live):null
+        });
+        if(owner?.sharedOpening!=true)CheckRetainedLiveRoute();
         completedInputs.Clear();
         return true;
     }
@@ -351,7 +405,7 @@ internal sealed partial class Advisor
 
     private void Publish(OpeningResult result)
     {
-        if(result.Ending is not {Verified:true} || !result.Improves(savedResult))return;
+        if(result.Ending is not {Verified:true} || !result.Improves(savedResult,recommending:true))return;
         savedResult=result;
         var local=owner??this;
         string? witness=Follow?capturedWitness:openingWitness;
@@ -361,7 +415,7 @@ internal sealed partial class Advisor
             bool opening=!Follow || witness==local.openingWitness;
             if(opening)
             {
-                if(result.Improves(local.savedResult))local.savedResult=result;
+                if(result.Improves(local.savedResult,recommending:true))local.savedResult=result;
                 local.exchange?.PublishOpening(local.savedResult?.Seed);
             }
             QueueRouteArchive(result,witness,opening);
@@ -370,45 +424,75 @@ internal sealed partial class Advisor
     }
 
     private sealed record PendingRouteArchive(OpeningResult Result,string Battle,string Witness,bool Opening,int GraphCount);
+    private sealed record RouteArchiveWrite(string Battle,string? RunKey,LocalRouteRole Role,
+        System.Threading.Tasks.Task<LocalBattleRoutes> Task);
     private PendingRouteArchive? pendingRouteArchive;
+    private RouteArchiveWrite? archiveWrite;
     private const ulong ArchiveGraphViewer=ulong.MaxValue-1;
 
     private void QueueRouteArchive(OpeningResult result,string witness,bool opening)
     {
         var local=owner??this;
         if(local.battleKey is not {} battle)return;
-        pendingRouteArchive=new(result,battle,witness,opening,RouteGraphBook.VerifiedGraphCount(result.RoundGraphs));
-        if(result.Hud?.Party.Length is not >1)FlushRouteArchive();
+        // Save the route as soon as it is published. The multiplayer graph
+        // can take longer and is only an optional enrichment of that entry.
+        pendingRouteArchive=new(result,battle,witness,opening,-1);
+        FlushRouteArchive();
     }
 
     private void FlushRouteArchive()
     {
-        if(pendingRouteArchive is not {} pending)return;
         var local=owner??this;
+        local.CompleteRouteArchiveWrite();
+        if(pendingRouteArchive is not {} pending || local.archiveWrite!=null)return;
         if(local.battleKey!=pending.Battle || local.FollowingHost)
         {
             pendingRouteArchive=null;
             return;
         }
         var result=pending.Result;
-        HudGraph[]? graphs=null;
-        if(result.Hud is {Party.Length:>1} plan)
+        var plan=result.Hud;
+        bool hasRoundGraphs=plan?.Party.Length>1;
+        if(pending.GraphCount>=0 && hasRoundGraphs)
         {
-            if(local.dependencyGraphs.Request(ArchiveGraphViewer,plan,plan.Start,out _,pending.Opening?0:1,interactive:false)==null)return;
-            graphs=local.dependencyGraphs.Snapshot(plan);
-            if(graphs.Length<=pending.GraphCount)return;
+            if(local.dependencyGraphs.Request(ArchiveGraphViewer,plan!,plan!.Start,out _,pending.Opening?0:1,interactive:false)==null)return;
+            var graphs=local.dependencyGraphs.Snapshot(plan);
+            if(RouteGraphBook.VerifiedGraphCount(graphs)<=pending.GraphCount)return;
             result=result with {RoundGraphs=graphs};
         }
-        pendingRouteArchive=graphs==null?null:pending with {GraphCount=graphs.Length};
+        pendingRouteArchive=hasRoundGraphs
+            ? pending with {GraphCount=RouteGraphBook.VerifiedGraphCount(result.RoundGraphs)} : null;
         try
         {
             if(local.clearSavedRoutesOnWrite)local.ClearSavedRoutes();
-            local.localRoutes=LocalRouteSlots.Save(LocalRouteSlots.FilePath,local.routeRole,pending.Battle,pending.Witness,result,
-                opening:pending.Opening,runKey:local.runKey);
-            local.archiveError=null;
+            string path=LocalRouteSlots.FilePath;
+            var role=local.routeRole;
+            var run=local.runKey;
+            local.archiveWrite=new(pending.Battle,run,role,System.Threading.Tasks.Task.Run(()=>
+                LocalRouteSlots.Save(path,role,pending.Battle,pending.Witness,result,opening:pending.Opening,runKey:run)));
         }
         catch(Exception e) when(e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
         {local.RecordArchiveError("本机路线未写入：",e);}
+    }
+
+    private void CompleteRouteArchiveWrite(bool wait=false)
+    {
+        if(archiveWrite is not {} write || !wait && !write.Task.IsCompleted)return;
+        archiveWrite=null;
+        bool current=write.Battle==battleKey && write.RunKey==runKey && write.Role==routeRole && !FollowingHost;
+        try
+        {
+            var routes=write.Task.GetAwaiter().GetResult();
+            if(current)
+            {
+                localRoutes=routes;archiveError=null;
+                TraceRoute(hudRoom,"route_archive_saved",new {opening=routes.Opening!=null,live=routes.Live!=null,
+                    openingGraphs=RouteGraphBook.VerifiedGraphCount(routes.Opening?.RoundGraphs),
+                    liveGraphs=RouteGraphBook.VerifiedGraphCount(routes.Live?.RoundGraphs)});
+            }
+        }
+        catch(Exception e) when(e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {if(current)RecordArchiveError("本机路线未写入：",e);}
     }
 
 }

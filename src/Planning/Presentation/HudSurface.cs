@@ -7,7 +7,8 @@ namespace CoopSolver;
 internal static class HudSurface
 {
     private static readonly Dictionary<(string Fill,string Border,int X,int Y),StyleBoxFlat> styles=new();
-    private static float opacity=.75f;
+    internal const int DefaultOpacityPercent=85;
+    private static float opacity=DefaultOpacityPercent/100f;
     internal static float Opacity=>opacity;
     internal static void SetOpacity(float value)
     {

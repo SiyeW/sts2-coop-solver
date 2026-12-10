@@ -1,0 +1,374 @@
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotDeferredFrontier.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotDeferredFrontier.cs
+index 89a34ee..12f9477 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotDeferredFrontier.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotDeferredFrontier.cs
+@@ -307,14 +307,20 @@ internal static partial class HotSearchCoordinator
+         HotExecutionGraph.Reader? reader,int id,List<int> path,HotExecScratch scratch,byte[] buffer,ref long transitions)
+     {
+         path.Clear();
+-        for(int cursor=id;arena.GetRef(cursor).ParentId>=0;cursor=arena.GetRef(cursor).ParentId)path.Add(cursor);
++        for(int cursor=id;cursor>=0;)
++        {
++            int parent=arena.Path(cursor).ParentId;
++            if(parent<0)break;
++            path.Add(cursor);
++            cursor=parent;
++        }
+         var state=bundle.RootState;
+         var cold=bundle.RootCold;
+         var rules=bundle.Rules;
+         for(int i=path.Count-1;i>=0;i--)
+         {
+-            ref readonly var node=ref arena.GetRef(path[i]);
+-            ref readonly var parent=ref arena.GetRef(node.ParentId);
++            var node=arena.Path(path[i]);
++            var parent=arena.Path(node.ParentId);
+             var view=state;
+             var viewCold=cold;
+             var actorRules=rules;
+@@ -330,7 +336,7 @@ internal static partial class HotSearchCoordinator
+                 HotParallelExpander.AssignDeterministicCardUids(ref view);
+             }
+             var retained=reader?.FindReplayParent(rules,parent.Hash,buffer.AsSpan(0,length),cold);
+-            var selected=arena.GetNodeChoices(in node);
++            var selected=arena.GetChoices(node.ChoiceOffset,node.ChoiceCount);
+             transitions++;
+             var result=retained==null?
+                 HotCombatEngine.Step(ref view,ref viewCold,actorRules,scratch,node.Action,selected):
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotNodeArena.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotNodeArena.cs
+index 604d16d..f80c38f 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotNodeArena.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotNodeArena.cs
+@@ -113,6 +113,15 @@ internal struct HotSearchNode
+     }
+ }
+ 
++// A settled ancestor only has to identify and replay its transition. Pending
++// nodes still need the full evaluation record to resume the same search.
++internal readonly record struct HotSearchPath(HotHash128 Hash,HotAction Action,int ParentId,int ChoiceOffset,
++    short PotionStrategicCost,byte OptionalPaidPotionCount,byte ChoiceCount)
++{
++    internal HotSearchPath(in HotSearchNode node):this(node.Hash,node.Action,node.ParentId,node.ChoiceOffset,
++        node.PotionStrategicCost,node.OptionalPaidPotionCount,node.ChoiceCount) { }
++}
++
+ /// <summary>
+ /// Chunked rented storage for <see cref="HotSearchNode"/> and flat <see cref="HotChoiceSelection"/> slices.
+ /// Uses fixed 4,096-element chunks from <see cref="ArrayPool{T}.Shared"/> to prevent LOH fragmentation
+@@ -124,8 +133,10 @@ internal sealed class HotNodeArena : IDisposable
+     public const int ChunkSize = 1 << ChunkShift; // 4,096 elements per chunk
+     public const int ChunkMask = ChunkSize - 1;
+ 
+-    private List<HotSearchNode[]> _nodeChunks = [];
++    private readonly List<HotSearchNode[]> _nodeChunks = [];
++    private readonly List<HotSearchPath[]> _pathChunks = [];
+     private List<HotChoiceSelection[]> _choiceChunks = [];
++    private int _pathCount;
+     private int _nodeCount;
+     private int _choiceCount;
+     private bool _disposed;
+@@ -140,54 +151,116 @@ internal sealed class HotNodeArena : IDisposable
+     public int ChoiceSelectionCount => _choiceCount;
+ 
+     internal long RetainedPathBytes => (long)_nodeChunks.Count*ChunkSize*Unsafe.SizeOf<HotSearchNode>() +
++        (long)_pathChunks.Count*ChunkSize*Unsafe.SizeOf<HotSearchPath>() +
+         (long)_choiceChunks.Count*ChunkSize*Unsafe.SizeOf<HotChoiceSelection>();
+ 
+     internal void KeepPaths(Span<int> pending)
+     {
+-        int[] remap=ArrayPool<int>.Shared.Rent(_nodeCount);
++        const int unused=-1, ancestor=-2, queued=-3;
++        int[] rented=ArrayPool<int>.Shared.Rent(_nodeCount);
++        var choices=new List<HotChoiceSelection[]>();
+         try
+         {
+-            remap.AsSpan(0,_nodeCount).Fill(-1);
++            var remap=rented.AsSpan(0,_nodeCount);
++            remap.Fill(unused);
++            foreach(int id in pending)remap[id]=queued;
++            int pathCount=0;
+             foreach(int id in pending)
+-                for(int cursor=id;cursor>=0 && remap[cursor]==-1;cursor=GetRef(cursor).ParentId)
+-                    remap[cursor]=-2;
+-            using var kept=new HotNodeArena();
++                for(int cursor=Path(id).ParentId;cursor>=0 && remap[cursor]==unused;cursor=Path(cursor).ParentId)
++                {
++                    remap[cursor]=ancestor;
++                    pathCount++;
++                }
++
++            int nextPath=0,nextNode=pathCount,choiceCount=0;
++            for(int i=0;i<_nodeCount;i++)
++            {
++                if(remap[i]==unused)continue;
++                remap[i]=remap[i]==ancestor?nextPath++:nextNode++;
++                var step=Path(i);
++                if(step.ChoiceCount>0 && step.ChoiceOffset>=0)
++                    choiceCount=ChoiceOffset(choiceCount,step.ChoiceCount)+step.ChoiceCount;
++            }
++
++            // Allocate the smaller records before mutating the live slabs.
++            int pathChunks=ChunksFor(pathCount);
++            while(_pathChunks.Count<pathChunks)_pathChunks.Add(ArrayPool<HotSearchPath>.Shared.Rent(ChunkSize));
++            int choiceChunks=Math.Max(1,ChunksFor(choiceCount));
++            for(int i=0;i<choiceChunks;i++)choices.Add(ArrayPool<HotChoiceSelection>.Shared.Rent(ChunkSize));
++
++            int nextChoice=0;
+             for(int i=0;i<_nodeCount;i++)
+             {
+-                if(remap[i]!=-2)continue;
+-                var node=GetRef(i);
+-                node.ParentId=node.ParentId<0?-1:remap[node.ParentId];
+-                node.ChoiceOffset=kept.AppendChoices(GetNodeChoices(in node));
+-                node.Cold=null;
+-                node.StateHandle=default;
+-                remap[i]=kept.AddNode(in node);
++                int destination=remap[i];
++                if(destination==unused)continue;
++                var step=Path(i);
++                int parent=step.ParentId<0?-1:remap[step.ParentId];
++                var selected=GetChoices(step.ChoiceOffset,step.ChoiceCount);
++                int choiceOffset=-1;
++                if(!selected.IsEmpty)
++                {
++                    choiceOffset=ChoiceOffset(nextChoice,selected.Length);
++                    selected.CopyTo(choices[choiceOffset >> ChunkShift].AsSpan(choiceOffset & ChunkMask,selected.Length));
++                    nextChoice=choiceOffset+selected.Length;
++                }
++                if(destination<pathCount)
++                    PathAt(destination)=step with {ParentId=parent,ChoiceOffset=choiceOffset};
++                else
++                {
++                    // Pending nodes retain their relative IDs. Moving forward
++                    // through the old slabs cannot overwrite an unread node.
++                    var node=GetRef(i);
++                    node.ParentId=parent;
++                    node.ChoiceOffset=choiceOffset;
++                    node.Cold=null;
++                    node.StateHandle=default;
++                    NodeAt(destination-pathCount)=node;
++                }
+             }
++
+             for(int i=0;i<pending.Length;i++)pending[i]=remap[pending[i]];
+-            (_nodeChunks,kept._nodeChunks)=(kept._nodeChunks,_nodeChunks);
+-            (_choiceChunks,kept._choiceChunks)=(kept._choiceChunks,_choiceChunks);
+-            (_nodeCount,kept._nodeCount)=(kept._nodeCount,_nodeCount);
+-            (_choiceCount,kept._choiceCount)=(kept._choiceCount,_choiceCount);
++            (_choiceChunks,choices)=(choices,_choiceChunks);
++            _choiceCount=nextChoice;
++            _nodeCount=nextNode;
++            _pathCount=pathCount;
++            int active=nextNode-pathCount;
++            int nodeChunks=Math.Max(1,ChunksFor(active));
++            ReturnTail(_nodeChunks,nodeChunks);
++            ReturnTail(_pathChunks,pathChunks);
++            int written=active-(nodeChunks-1)*ChunkSize;
++            Array.Clear(_nodeChunks[^1],written,ChunkSize-written);
++        }
++        finally
++        {
++            ReturnTail(choices,0);
++            ArrayPool<int>.Shared.Return(rented);
+         }
+-        finally {ArrayPool<int>.Shared.Return(remap);}
+     }
+ 
+     internal void ReleaseStates(int start)
+     {
+-        for (int id=start;id<_nodeCount;id++)GetRef(id).Cold=null;
++        for (int id=Math.Max(start,_pathCount);id<_nodeCount;id++)GetRef(id).Cold=null;
+     }
+ 
++    internal HotSearchPath Path(int nodeId)=>nodeId<_pathCount?PathAt(nodeId):new(in GetRef(nodeId));
++
++    private ref HotSearchPath PathAt(int index)=>ref _pathChunks[index >> ChunkShift][index & ChunkMask];
++
+     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+-    public ref HotSearchNode GetRef(int nodeId)
+-        => ref _nodeChunks[nodeId >> ChunkShift][nodeId & ChunkMask];
++    private ref HotSearchNode NodeAt(int index)=>ref _nodeChunks[index >> ChunkShift][index & ChunkMask];
++
++    [MethodImpl(MethodImplOptions.AggressiveInlining)]
++    public ref HotSearchNode GetRef(int nodeId)=>ref NodeAt(nodeId-_pathCount);
+ 
+     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+     public int AddNode(in HotSearchNode node)
+     {
+         int id = _nodeCount;
+-        int chunkIdx = id >> ChunkShift;
++        int index=id-_pathCount;
++        int chunkIdx=index >> ChunkShift;
+         if (chunkIdx >= _nodeChunks.Count)
+             _nodeChunks.Add(ArrayPool<HotSearchNode>.Shared.Rent(ChunkSize));
+-        _nodeChunks[chunkIdx][id & ChunkMask] = node;
++        _nodeChunks[chunkIdx][index & ChunkMask] = node;
+         _nodeCount = id + 1;
+         return id;
+     }
+@@ -210,14 +283,8 @@ internal sealed class HotNodeArena : IDisposable
+             return false;
+         }
+ 
+-        int nextOffset = _choiceCount;
+-        int inChunk = nextOffset & ChunkMask;
+-        if (inChunk + len > ChunkSize)
+-        {
+-            // Advance cleanly to next chunk boundary so the slice is contiguous.
+-            nextOffset = ((nextOffset >> ChunkShift) + 1) << ChunkShift;
+-            inChunk = 0;
+-        }
++        int nextOffset=ChoiceOffset(_choiceCount,len);
++        int inChunk=nextOffset & ChunkMask;
+ 
+         int chunkIdx = nextOffset >> ChunkShift;
+         while (chunkIdx >= _choiceChunks.Count)
+@@ -229,16 +296,6 @@ internal sealed class HotNodeArena : IDisposable
+         return true;
+     }
+ 
+-    /// <summary>
+-    /// Appends a contiguous slice of <see cref="HotChoiceSelection"/>s into the chunked choice slab.
+-    /// </summary>
+-    public int AppendChoices(ReadOnlySpan<HotChoiceSelection> choices)
+-    {
+-        if (!TryAppendChoices(choices, out int offset))
+-            throw new ArgumentOutOfRangeException(nameof(choices), choices.Length, "Choice count exceeds HotLimits.MaxChoicesPerAction.");
+-        return offset;
+-    }
+-
+     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+     public ReadOnlySpan<HotChoiceSelection> GetChoices(int choiceOffset, int choiceCount)
+     {
+@@ -247,8 +304,11 @@ internal sealed class HotNodeArena : IDisposable
+         return _choiceChunks[choiceOffset >> ChunkShift].AsSpan(choiceOffset & ChunkMask, choiceCount);
+     }
+ 
+-    public ReadOnlySpan<HotChoiceSelection> GetNodeChoices(in HotSearchNode node)
+-        => GetChoices(node.ChoiceOffset, node.ChoiceCount);
++    private static int ChunksFor(int count)=>count==0?0:((count-1) >> ChunkShift)+1;
++
++    // Keep each choice slice contiguous within one chunk.
++    private static int ChoiceOffset(int count,int length)=>
++        (count & ChunkMask)+length<=ChunkSize?count:((count >> ChunkShift)+1) << ChunkShift;
+ 
+     /// <summary>
+     /// Extracts the full root-to-leaf path of node IDs in forward execution order (excluding root).
+@@ -261,11 +321,11 @@ internal sealed class HotNodeArena : IDisposable
+         int depth = 0;
+         for (int cursor = leafNodeId; cursor >= 0;)
+         {
+-            ref readonly HotSearchNode n = ref GetRef(cursor);
+-            if ((n.Flags & HotNodeFlags.IsRoot) != 0 || n.ParentId < 0)
++            int parent=Path(cursor).ParentId;
++            if (parent < 0)
+                 break;
+             depth++;
+-            cursor = n.ParentId;
++            cursor=parent;
+         }
+ 
+         if (depth == 0)
+@@ -275,11 +335,8 @@ internal sealed class HotNodeArena : IDisposable
+         int write = depth;
+         for (int cursor = leafNodeId; cursor >= 0 && write > 0;)
+         {
+-            ref readonly HotSearchNode n = ref GetRef(cursor);
+-            if ((n.Flags & HotNodeFlags.IsRoot) != 0 || n.ParentId < 0)
+-                break;
+             path[--write] = cursor;
+-            cursor = n.ParentId;
++            cursor=Path(cursor).ParentId;
+         }
+         return path;
+     }
+@@ -293,26 +350,27 @@ internal sealed class HotNodeArena : IDisposable
+         if (_disposed)
+             return;
+ 
+-        int clearFirst = Math.Min(_nodeCount, ChunkSize);
++        int clearFirst = Math.Min(_nodeCount-_pathCount, ChunkSize);
+         if (clearFirst > 0 && _nodeChunks.Count > 0)
+             Array.Clear(_nodeChunks[0], 0, clearFirst);
+ 
+-        while (_nodeChunks.Count > 1)
+-        {
+-            HotSearchNode[] tail = _nodeChunks[^1];
+-            _nodeChunks.RemoveAt(_nodeChunks.Count - 1);
+-            ArrayPool<HotSearchNode>.Shared.Return(tail, clearArray: true);
+-        }
++        ReturnTail(_nodeChunks,1);
++        ReturnTail(_choiceChunks,1);
++        ReturnTail(_pathChunks,0);
++        _pathCount=0;
++        _nodeCount = 0;
++        _choiceCount = 0;
++    }
+ 
+-        while (_choiceChunks.Count > 1)
++    private static void ReturnTail<T>(List<T[]> chunks,int keep)
++    {
++        bool clear=RuntimeHelpers.IsReferenceOrContainsReferences<T>();
++        while(chunks.Count>keep)
+         {
+-            HotChoiceSelection[] tail = _choiceChunks[^1];
+-            _choiceChunks.RemoveAt(_choiceChunks.Count - 1);
+-            ArrayPool<HotChoiceSelection>.Shared.Return(tail, clearArray: false);
++            var tail=chunks[^1];
++            chunks.RemoveAt(chunks.Count-1);
++            ArrayPool<T>.Shared.Return(tail,clearArray:clear);
+         }
+-
+-        _nodeCount = 0;
+-        _choiceCount = 0;
+     }
+ 
+     public void Dispose()
+@@ -321,14 +379,10 @@ internal sealed class HotNodeArena : IDisposable
+             return;
+         _disposed = true;
+ 
+-        for (int i = 0; i < _nodeChunks.Count; i++)
+-            ArrayPool<HotSearchNode>.Shared.Return(_nodeChunks[i], clearArray: true);
+-        _nodeChunks.Clear();
+-
+-        for (int i = 0; i < _choiceChunks.Count; i++)
+-            ArrayPool<HotChoiceSelection>.Shared.Return(_choiceChunks[i], clearArray: false);
+-        _choiceChunks.Clear();
+-
++        ReturnTail(_nodeChunks,0);
++        ReturnTail(_choiceChunks,0);
++        ReturnTail(_pathChunks,0);
++        _pathCount=0;
+         _nodeCount = 0;
+         _choiceCount = 0;
+     }
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotPlanMaterializer.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotPlanMaterializer.cs
+index a060f2b..b7f3613 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotPlanMaterializer.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotPlanMaterializer.cs
+@@ -85,9 +85,9 @@ internal static class HotPlanMaterializer
+         HotChoiceSelection[][] stepChoices = new HotChoiceSelection[nodePath.Length][];
+         for (int i = 0; i < nodePath.Length; i++)
+         {
+-            ref readonly HotSearchNode stepNode = ref nodeArena.GetRef(nodePath[i]);
++            var stepNode = nodeArena.Path(nodePath[i]);
+             actions[i] = stepNode.Action;
+-            ReadOnlySpan<HotChoiceSelection> choices = nodeArena.GetNodeChoices(in stepNode);
++            ReadOnlySpan<HotChoiceSelection> choices = nodeArena.GetChoices(stepNode.ChoiceOffset,stepNode.ChoiceCount);
+             stepChoices[i] = choices.IsEmpty ? Array.Empty<HotChoiceSelection>() : choices.ToArray();
+         }
+ 
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs
+index 2302b37..81b381e 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs
+@@ -2685,7 +2685,7 @@ internal static partial class HotSearchCoordinator
+     {
+         for (int id = node; id >= 0;)
+         {
+-            ref readonly var current = ref arena.GetRef(id);
++            var current = arena.Path(id);
+             if (current.ParentId < 0) break;
+             if (current.Action.Kind is HotActionKind.PlayCard or HotActionKind.UsePotion)
+                 return true;

@@ -1,0 +1,12 @@
+diff --git a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.MonsterState.cs b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.MonsterState.cs
+index 38d3692..72046f1 100644
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.MonsterState.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.MonsterState.cs
+@@ -114,6 +114,7 @@ internal sealed partial class SimulatedCombatState
+         // authorize equivalence merely because both sparse maps omit a row.
+         return creature.Monster?.GetType().Name switch
+         {
++            "BowlbugRock" => Has("_isOffBalance"),
+             "FrogKnight" => Has("_hasBeetleCharged"),
+             "TwoTailedRat" => Has("_turnsUntilSummonable") && Has("_callForBackupCount"),
+             "Fabricator" => Has("fabricator_last_spawn"),

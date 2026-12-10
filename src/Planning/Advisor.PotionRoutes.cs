@@ -36,8 +36,9 @@ internal sealed partial class Advisor
     private readonly PotionSelection openingPotion=new(),livePotion=new();
     private object? potionRoot,lastOffers,lastPromotions,lastSaved;
     private DisplayedPotion? displayedPotion;
-    private static int CompareDisplay(DisplayedPotion a,DisplayedPotion b)=>RouteComparison.ComparePlans(
-        a.Result.Ending!,a.Result.Steps,b.Result.Ending!,b.Result.Steps,a.Result.Hud?.Rounds,b.Result.Hud?.Rounds);
+    private static int CompareDisplay(DisplayedPotion a,DisplayedPotion b)=>RouteComparison.CompareRecommendations(
+        a.Result.Ending!,a.Result.Steps,b.Result.Ending!,b.Result.Steps,a.Result.Hud?.Rounds,b.Result.Hud?.Rounds,
+        a.Result.Hud?.BattleGoal??a.Result.Hud?.Goal,b.Result.Hud?.BattleGoal??b.Result.Hud?.Goal);
 
     private static PotionCost SavedCost(OpeningResult result)
     {
@@ -96,14 +97,16 @@ internal sealed partial class Advisor
             if(entry.Event is {Potion:true} e && e.Seat==id)yield return new(id,e.Source);
     }
 
-    private HudFrame PotionView(HudFrame frame,bool live,PotionSelection first,PotionSelection second,bool saveSelection,PendingHand? choice)
+    private HudFrame PotionView(HudFrame frame,bool live,PotionSelection first,PotionSelection second,bool saveSelection,
+        PendingHand? choice,HudPlan? openingPlan,HudPlan? livePlan)
     {
         if(saveSelection)playbackCandidate=null;
         if(frame.Hidden)return frame;
         var side=liveAdvisor!;
         var liveSource=sharedOpening?this:side;
         var opening=frame.Opening;var realtime=frame.Realtime;var plan=frame.Plan;
-        if(saveSelection && realtime?.End!=null)playbackCandidate=liveSource.savedResult;
+        bool openingOnlyPlayback=sharedOpening && realtime?.End==null && opening?.End!=null;
+        if(saveSelection && (realtime?.End!=null || openingOnlyPlayback))playbackCandidate=liveSource.savedResult;
         void Apply(bool current,Advisor source,PotionSelection selection,ref HudBest? row)
         {
             if(row is not {Outcome:"胜" or "败"} || current && !sharedOpening && (source.waitingForStable || source.completedInputs.Count!=0) && choice==null)return;
@@ -127,7 +130,9 @@ internal sealed partial class Advisor
                 return;
             }
             var entry=picked.Value;var hud=entry.Result.Hud!;
-            if(saveSelection && current)playbackCandidate=entry.Result;
+            if(current)livePlan=hud;
+            else openingPlan=hud;
+            if(saveSelection && (current || openingOnlyPlayback))playbackCandidate=entry.Result;
             if(saveSelection && (!current || !sharedOpening || live))source.displayedPotion=entry;
             var party=suffix?hud.Party.Select(s=>s with {ToEnd=s.ToEnd+PastLoss(s.Id),
                 Recovered=s.Recovered+healedHp.GetValueOrDefault(s.Id),
@@ -137,8 +142,11 @@ internal sealed partial class Advisor
             bool comparable=picked.Cost.Goal!=null?row.Exhausted:reference is {Verified:true} &&
                 entry.Result.Ending is {Verified:true} outcome && outcome.Victory==reference.Victory &&
                 RouteComparison.Compare(outcome,reference)==0;
+            int lowerBound=selection.Manual!=null && hud.Party.All(seat=>seat.Potions==0)?
+                Math.Max(row.AnyPotionLossFloor,row.NoPotionLossFloor):row.AnyPotionLossFloor;
             row=row with {Outcome=hud.Outcome,Party=party,End=hud.End,Pv=same?row.Pv:entry.Line?.Steps.Length>0 && source.root!=null && choice==null?source.meter.BranchVisits(source.root,entry.Line.Steps[0]):null,Discovered=entry.Line is {FoundAt:>=0}?Compact(entry.Line.FoundAt):same?row.Discovered:null,
                 MinimumLossProven=comparable && hud is {Risks.Length:0} && row.MinimumLossProven,ZeroLossProven=HasZeroLossWin(entry.Result.Ending,hud),
+                HpLossProven=choice==null && lowerBound>0 && ProvesHpLoss(entry.Result.Ending,hud,lowerBound),
                 ProofCoverage=comparable?row.ProofCoverage:null,
                 ProofPercent=comparable?row.ProofPercent:null,ProofBlocked=comparable && row.ProofBlocked,
                 Options=DisplayOptions(),PotionKey=selection.Manual?.Key,Goal=picked.Cost.Goal};
@@ -147,6 +155,11 @@ internal sealed partial class Advisor
         Apply(false,this,first,ref opening);Apply(true,liveSource,second,ref realtime);
         if(sharedOpening && choice==null && opening!=null && realtime!=null && first.Manual?.Key==second.Manual?.Key)
             realtime=opening with {LossRevision=realtime.LossRevision,LossIncreased=realtime.LossIncreased};
+        if(saveSelection)
+        {
+            TraceRecommendation(hudRoom,false,openingPlan,opening);
+            if(playback?.Line==null)TraceRecommendation(hudRoom,true,livePlan,realtime);
+        }
         var visible=live?realtime:opening;
         return frame with {Opening=opening,Realtime=realtime,Live=live,Plan=plan,Pv=visible?.Pv,Visits=visible?.Visits??frame.Visits,Rate=visible?.Rate??frame.Rate};
     }

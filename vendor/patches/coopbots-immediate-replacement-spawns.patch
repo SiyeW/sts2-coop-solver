@@ -1,0 +1,75 @@
+--- a/src/CoopBots.Kernel/Vendor/Prediction/DeathPowerSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/DeathPowerSupport.cs
+@@ -14,7 +14,7 @@
+     /// </summary>
+     /// <remarks>
+     /// 补货、寄生和惊吓都会生成主要敌人，结算完成前应保留战斗。
+-    /// 补货在 AfterDeath 镜像内、旧个体移出阵容前生成替补；寄生与惊吓仍由
++    /// 补货和惊吓在 AfterDeath 镜像内、旧个体移出阵容前生成替补；寄生仍由
+     /// <see cref="CorePowerSupport.ApplyEnemyDeathPowers" /> 的领域清理结算。
+     ///
+     /// 幻象和重接不在这里：它们复活的是同一个个体，走的是
+@@ -88,22 +88,6 @@
+                 case ReattachPower:
+                     combat.BeginReattach(simulator, dead);
+                     break;
+-                case SurprisePower:
+-                    Creature fat = MonsterSpawnSupport.Create<FatGremlin>(simulator, combat, "fat");
+-                    foreach (ThieveryPower thievery in combat.EffectivePowers()
+-                                 .OfType<ThieveryPower>()
+-                                 .Where(candidate => candidate.Owner == dead && candidate.Amount > 0)
+-                                 .ToArray())
+-                    {
+-                        HeistPower heist = combat.AddPowerInstance<HeistPower>(
+-                            fat,
+-                            thievery.DynamicVars.Gold.IntValue,
+-                            dead);
+-                        heist._target = thievery.Target;
+-                    }
+-                    MonsterSpawnSupport.Spawn<SneakyGremlin>(simulator, combat, dead, "sneaky");
+-                    MonsterSpawnSupport.AddCreated(simulator, combat, dead, fat);
+-                    break;
+                 case PossessSpeedPower or PossessStrengthPower:
+                     combat.RefundPossessedStats(dead);
+                     break;
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Death/AfterDeathMirrors.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Death/AfterDeathMirrors.cs
+@@ -76,6 +76,7 @@
+         registry.Register<GremlinHorn>(HandleGremlinHorn);
+         registry.Register<Melancholy>(HandleMelancholy);
+         registry.Register<StockPower>(HandleStock);
++        registry.Register<SurprisePower>(HandleSurprise);
+         registry.Register<CrabRagePower>(HandleCrabRage);
+         registry.Register<DampenPower>(HandleDampen);
+         // Adapted from CombatSolver v0.51.9 (Torch1230 and contributors, MIT).
+@@ -123,6 +124,30 @@
+         }
+     }
+ 
++    private static void HandleSurprise(SurprisePower power, AfterDeathMirrorContext context)
++    {
++        var dead = context.Creature;
++        if (context.WasRemovalPrevented || dead != power.Owner || power.Amount <= 0)
++            return;
++
++        var simulator = context.Simulator;
++        var combat = (SimulatedCombatState)context.CombatState;
++        Creature fat = MonsterSpawnSupport.Create<FatGremlin>(simulator, combat, "fat");
++        foreach (ThieveryPower thievery in combat.EffectivePowers()
++                     .OfType<ThieveryPower>()
++                     .Where(candidate => candidate.Owner == dead && candidate.Amount > 0)
++                     .ToArray())
++        {
++            HeistPower heist = combat.AddPowerInstance<HeistPower>(
++                fat,
++                thievery.DynamicVars.Gold.IntValue,
++                dead);
++            heist._target = thievery.Target;
++        }
++        MonsterSpawnSupport.Spawn<SneakyGremlin>(simulator, combat, dead, "sneaky");
++        MonsterSpawnSupport.AddCreated(simulator, combat, dead, fat);
++    }
++
+     private static void HandleStock(StockPower power, AfterDeathMirrorContext context)
+     {
+         if (!context.WasRemovalPrevented && context.Creature == power.Owner && power.Amount > 0)

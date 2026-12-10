@@ -32,7 +32,8 @@ internal static class SearchCapacity
     }
     private static readonly List<Lane> lanes=new();
     internal static readonly int Available=Math.Max(1,Environment.ProcessorCount);
-    private static int limit=1;
+    private const int DefaultCores=1;
+    private static int limit=DefaultCores;
     internal static long Started;
     internal static int Limit{get=>Volatile.Read(ref limit);set=>Volatile.Write(ref limit,Math.Clamp(value,1,Available));}
     internal static void SetAndSave(int limit)
@@ -40,8 +41,9 @@ internal static class SearchCapacity
         Limit=limit;var cfg=new Godot.ConfigFile();cfg.Load("user://coop-solver-window.cfg");
         cfg.SetValue("search","cores",Limit);cfg.Save("user://coop-solver-window.cfg");
     }
-    private static readonly int[] memoryLimits={0,25,50,75,100,250,500,750,1000,2500,5000};
-    private const int DefaultLimitMb=500;
+    internal const int MinimumLimitMb=100;
+    private static readonly int[] memoryLimits={0,MinimumLimitMb,250,500,750,1000,2500,5000};
+    private const int DefaultLimitMb=1000;
     private static int memoryLimitMb=DefaultLimitMb;
     internal static int MemoryLimitMb=>Volatile.Read(ref memoryLimitMb);
     internal static void SetMemoryLimit(int mb)
@@ -57,9 +59,20 @@ internal static class SearchCapacity
             mb<1000?$"{mb} MB":(mb/1000d).ToString("0.0",System.Globalization.CultureInfo.InvariantCulture)+" GB")).ToArray();
         menus.Bind(memory,memory.Name+"Menu",items,()=>MemoryLimitMb,SetMemoryLimit);
     }
-    private static int openingPercent=20;
-    internal static int LiveOpeningPercent {get;private set;}=20;
+    private const int DefaultOpeningPercent=50;
+    private static int openingPercent=DefaultOpeningPercent;
+    internal static int LiveOpeningPercent {get;private set;}=DefaultOpeningPercent;
     internal static int OpeningPercent=>Volatile.Read(ref openingPercent);
+    private static volatile bool keepEqualRecommendations;
+    internal static bool KeepEqualRecommendations=>keepEqualRecommendations;
+
+    internal static void SetKeepEqualRecommendations(bool enabled)
+    {
+        if(keepEqualRecommendations==enabled)return;
+        keepEqualRecommendations=enabled;
+        var cfg=new Godot.ConfigFile();cfg.Load("user://coop-solver-window.cfg");
+        cfg.SetValue("search","keep_equal_recommendations",enabled);cfg.Save("user://coop-solver-window.cfg");
+    }
     internal static void SetOpeningPercent(int value,bool persist=true)
     {
         Volatile.Write(ref openingPercent,Math.Clamp(value,0,100));
@@ -75,37 +88,48 @@ internal static class SearchCapacity
         {
             int initial=cfg.GetValue("search","memory_reserve_percent",1).AsInt32()==0?0:DefaultLimitMb;
             int mb=cfg.GetValue("search","tree_limit_mb",initial).AsInt32();
+            if(mb is >0 and <MinimumLimitMb)mb=MinimumLimitMb;
             Volatile.Write(ref memoryLimitMb,memoryLimits.Contains(mb)?mb:DefaultLimitMb);
-            Limit=cfg.GetValue("search","cores",1).AsInt32();
-            openingPercent=Math.Clamp(cfg.GetValue("search","opening_percent",20).AsInt32(),0,100);
-            LiveOpeningPercent=openingPercent<100?openingPercent:Math.Clamp(cfg.GetValue("search","live_opening_percent",20).AsInt32(),0,99);
+            Limit=cfg.GetValue("search","cores",DefaultCores).AsInt32();
+            keepEqualRecommendations=cfg.GetValue("search","keep_equal_recommendations",false).AsBool();
+            openingPercent=Math.Clamp(cfg.GetValue("search","opening_percent",DefaultOpeningPercent).AsInt32(),0,100);
+            LiveOpeningPercent=openingPercent<100?openingPercent:Math.Clamp(
+                cfg.GetValue("search","live_opening_percent",DefaultOpeningPercent).AsInt32(),0,99);
         }
     }
-    // Native helper jobs already issued by the dispatcher retain their slots.
-    // The packed wave can use what remains until it returns the main lane.
-    private static bool packedWave;
-    internal static int ReservePackedWave()
+    // Opening and live workers can each own a part of the core budget.
+    private static int openingPacked,livePacked;
+    internal static int ReservePackedWave(bool follow,bool split)
     {
         lock(lanes)
         {
-            int room=Limit-lanes.Count(lane=>lane.Job!=null);
+            int limit=Limit;
+            int room=limit-openingPacked-livePacked-lanes.Count(lane=>lane.Job!=null);
+            int allocation=limit*OpeningPercent;
+            if(split && allocation%100==0 && allocation>0 && allocation<limit*100)
+            {
+                int opening=allocation/100;
+                int sideRoom=follow?limit-opening-livePacked:opening-openingPacked;
+                room=Math.Min(room,sideRoom);
+            }
+            else if(openingPacked+livePacked>0)return 0;
             if(room<=0)return 0;
-            packedWave=true;
+            if(follow)livePacked+=room;else openingPacked+=room;
             return room;
         }
     }
-    internal static void ReleasePackedWave()
+    internal static void ReleasePackedWave(bool follow,int workers)
     {
-        lock(lanes)packedWave=false;
+        lock(lanes){if(follow)livePacked-=workers;else openingPacked-=workers;}
     }
 
     internal static bool TryRun(Action<int> job)
     {
         int count=Limit-1;
-        if(count==0 || SearchFramePacing.UnderPressure)return false;
+        if(count==0)return false;
         lock(lanes)
         {
-            if(packedWave)return false;
+            if(openingPacked!=0 || livePacked!=0)return false;
             for(int i=0;i<count;i++)
             {
                 if(i==lanes.Count)lanes.Add(new(i));

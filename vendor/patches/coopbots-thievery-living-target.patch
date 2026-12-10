@@ -1,0 +1,14 @@
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs
+@@ -2677,6 +2677,10 @@ internal static partial class HotCombatEngine
+             static (ref CombatHotState target, ref HotColdSidecar? _, HotRules targetRules,
+                 HotExecScratch __, byte dealer) =>
+             {
++                // The solo projection invokes the callback even if the preceding
++                // attack was lethal. ThieveryPower.Steal skips dead targets.
++                if (target.Player.CurrentHp <= 0)
++                    return;
+                 ushort thieveryDefId = targetRules.GetPowerDefId(HotPowerId.ThieveryPower);
+                 for (int i = 0; i < target.PowerCount && target.Gold > 0; i++)
+                 {

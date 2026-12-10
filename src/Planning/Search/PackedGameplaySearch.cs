@@ -10,13 +10,27 @@ using CoopBots.Kernel;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Entities.Players;
 using Hot = CoopBots.Kernel.ReferenceHot;
+using Wire = CoopBots.Kernel.ReferenceHot.SearchProcessWire;
 
 namespace CoopSolver;
 
 internal sealed class PackedGameplaySearch
 {
 
-    internal sealed record RetainedBattle(CombatState Room,Hot.HotExecutionGraph Graph,Hot.HotRules Rules,Hot.HotTeamState? Basis);
+    private const bool IgnoreLongTermRewards=true;
+
+    internal sealed record RetainedBattle(CombatState Room,Hot.HotRules Rules,Hot.HotTeamState? Basis)
+    {
+        internal Guid LayoutId {get;}=Guid.NewGuid();
+        internal Guid BattleId=>BattleIdentities.GetValue(Room,static _=>new()).Id;
+        internal long PackedBytes=>SearchWorkerClient.PackedBytes(LayoutId);
+        // A room can revisit a former rule layout, for example after undoing
+        // an input. Its cached transitions remain available within the same budget.
+        internal List<RetainedBattle> RuleLayouts {get;init;}=new();
+    }
+
+    private sealed class BattleIdentity {internal readonly Guid Id=Guid.NewGuid();}
+    private static readonly ConditionalWeakTable<CombatState,BattleIdentity> BattleIdentities=new();
 
     private static Hot.PotionStrategySnapshot CapturePotions(KernelSession native,Player player)
     {
@@ -25,7 +39,7 @@ internal sealed class PackedGameplaySearch
         var usable=native.UsablePotions(player);
         var disabled=new List<Hot.PotionSlotDirective>();
         for (int slot=0;slot<player.PotionSlots.Count;slot++)
-            if (player.GetPotionAtSlotIndex(slot) is {} potion &&
+            if (CapturedBelt.At(native,player,slot) is {} potion &&
                 (!usable.Contains(potion) ||
                  !KernelSession.CanModelPotion(potion) && !KernelSession.SupportsPotionSelection(potion)))
                 disabled.Add(new(slot,potion.Id.Entry,Hot.SolverPotionDirective.Disabled));
@@ -34,9 +48,20 @@ internal sealed class PackedGameplaySearch
 
     internal sealed record Input(Hot.CombatRootSnapshot Root,Hot.SolverDisplayNames Names,Hot.SearchPolicySnapshot Policy,
         Hot.BattleDamageSnapshot Damage, Hot.SolverResult? Continuation,
-        RetainedBattle? Battle,Hot.HotExecutionGraph? Graph,bool Rebound,long[] RetainedRootWork)
+        RetainedBattle? Battle)
     {
         internal string? UnsupportedAction {get;init;}
+    }
+
+    internal static Input RestartFrom(Input opening,SearchMemoryBudget memory)
+    {
+        if(opening.Battle is not {} old)
+            return opening with {Continuation=null};
+        var root=opening.Root.HotRoot;
+        var fresh=new RetainedBattle(old.Room,root.Rules,root.RootCold?.Team);
+        fresh.RuleLayouts.Add(fresh);
+        memory.Trees.TrackPackedExecution(fresh);
+        return opening with {Continuation=null,Battle=fresh};
     }
 
     internal static Input? Capture(CombatState? room,KernelSession native,InteractiveSearch.Line? previous,
@@ -81,66 +106,88 @@ internal sealed class PackedGameplaySearch
         if (retainedOnly && retained==null)
             return null;
         Hot.HotTeamState? team = room.Players.Count <= 1 ? null
-            : beforeOpeningSetup is { } first ? Hot.HotTeamState.CaptureBeforeOpeningSetup(room, first)
-            : Hot.HotTeamState.Capture(room,retained?.Basis);
+            : beforeOpeningSetup is { } first
+                ?Hot.HotTeamState.CaptureBeforeOpeningSetup(room,first,IgnoreLongTermRewards,activity.BySeat)
+                :Hot.HotTeamState.Capture(room,retained?.Basis,IgnoreLongTermRewards,activity.BySeat);
         if (beforeOpeningSetup == null && team?.HasPendingSetup == true)
             return null;
         bool qualified=retained!=null && beforeOpeningSetup==null &&
             native.PlanningState(native.Party.Select(player=>player.NetId)).Reusable;
-        long[] retainedRootWork=[];
-        var matched=team!=null && qualified ? retained!.Graph.MatchLiveTeam(team,out retainedRootWork) : null;
-        team=matched??team;
-        bool rebound=matched!=null;
-        Hot.HotExecutionGraph? graph=null;
-        Hot.HotRootBundle? prepared=null;
-        if (team!=null)
+        Hot.HotRootBundle prepared;
+        if(team!=null)
         {
             Hot.CombatHotState primary=default;
             var rules=team.ReadForSearch(ref primary,out var cold);
-            prepared=new Hot.HotRootBundle(rules,primary,cold);
+            prepared=new(rules,primary,cold);
         }
-        else
+        else prepared=Hot.HotRootBuilder.BuildFromLive(room,room.Players[0],retained?.Rules,
+            IgnoreLongTermRewards,activity.BySeat[0]);
+
+        if(retained==null || beforeOpeningSetup!=null || qualified)
         {
-            prepared=Hot.HotRootBuilder.BuildFromLive(room,room.Players[0],retained?.Rules);
-            if (qualified)
+            bool compatible=retained!=null && ReferenceEquals(prepared.Rules,retained.Rules) &&
+                (team==null?retained.Basis==null:retained.Basis is {} basis && team.SharesRuleTables(basis));
+            if(!compatible && qualified && retained!=null &&
+                FindRetainedLayout(retained,prepared,out var restored) is {} previousLayout)
             {
-                var state=prepared.RootState;
-                rebound=retained!.Graph.MatchLiveSolo(in state,prepared.RootCold,prepared.Rules,out retainedRootWork);
+                retained=previousLayout;
+                prepared=restored;
+                compatible=true;
+            }
+            if(!compatible)
+            {
+                if(retainedOnly)return null;
+                var layouts=retained?.RuleLayouts??new List<RetainedBattle>();
+                layouts.RemoveAll(layout=>layout.PackedBytes==0);
+                retained=new RetainedBattle(room,prepared.Rules,prepared.RootCold?.Team){RuleLayouts=layouts};
+                layouts.Add(retained);
             }
         }
+        else retained=null;
 
-        if (retainedOnly && (!rebound || retainedRootWork.Length==0))
-            return null;
+        if(retainedOnly && retained?.PackedBytes is not >0)return null;
+        var state=prepared.RootState;
+        var captured=new Hot.CapturedHotRoot(prepared,
+            Hot.ContinuationStamp.CaptureFromHot(in state,prepared.RootCold,prepared.Rules),0);
+        return BuildInput(room,native,activity,previous,captured,retained,beforeOpeningSetup!=null,memory);
+    }
 
-        Hot.CapturedHotRoot? prebuilt=null;
-        if (prepared!=null)
+    private static RetainedBattle? FindRetainedLayout(RetainedBattle current,Hot.HotRootBundle root,
+        out Hot.HotRootBundle rebound)
+    {
+        rebound=root;
+        var team=root.RootCold?.Team;
+        foreach(var layout in current.RuleLayouts)
         {
-            if (retained==null || beforeOpeningSetup!=null || qualified)
+            if(layout.PackedBytes==0)continue;
+            if(team==null && layout.Basis==null && Hot.HotRuleLayout.FirstDifference(layout.Rules,root.Rules)==null)
             {
-                var rules=prepared.Rules;
-                bool compatible = retained!=null && ReferenceEquals(rules,retained.Rules) &&
-                    (team==null ? retained.Basis==null : retained.Basis is {} basis && team.SharesRuleTables(basis));
-                if (!compatible)
-                {
-                    if (retainedOnly)
-                        return null;
-                    retained=new RetainedBattle(room,new Hot.HotExecutionGraph(rules,
-                        static ()=>SearchCapacity.MemoryLimitMb is >0 and var limit ? limit*1_000_000L : long.MaxValue),rules,team);
-                    rebound=false;
-                }
-                graph=retained!.Graph;
+                rebound=root with {Rules=layout.Rules};
+                return layout;
             }
-            var state=prepared.RootState;
-            prebuilt=new Hot.CapturedHotRoot(prepared,
-                Hot.ContinuationStamp.CaptureFromHot(in state,prepared.RootCold,prepared.Rules),0);
+            if(team!=null && layout.Basis is {} basis && team.RebindEquivalentRules(basis) is {} restored)
+            {
+                Hot.CombatHotState primary=default;
+                var rules=restored.ReadForSearch(ref primary,out var cold);
+                rebound=new(rules,primary,cold);
+                return layout;
+            }
         }
+        return null;
+    }
+
+    private static Input? BuildInput(CombatState room,KernelSession native,Hot.BattleActivity activity,
+        InteractiveSearch.Line? previous,Hot.CapturedHotRoot? prebuilt,RetainedBattle? retained,bool openingSetup,
+        SearchMemoryBudget? memory,bool usePackedPosition=false)
+    {
         var root=Hot.CombatRootSnapshot.Capture(room,potionThresholds:Hot.PotionHpThresholds.Default,
-            prebuiltRoot:prebuilt,actingPlayer:team!=null?room.Players[0]:null);
+            prebuiltRoot:prebuilt,actingPlayer:room.Players.Count>1?room.Players[0]:null,usePackedPosition:usePackedPosition);
+        var team=root.HotRoot.RootCold?.Team;
         var coverage=root.HotRoot.Rules.CoverageManifest;
         if(!coverage.CanSearch)
             throw new Hot.HotUnsupportedEffectException(string.Join(", ",coverage.UnsupportedReasons));
         bool pendingSetup = Hot.HotCombatEngine.HasPendingTurnSetup(root.HotRoot.RootState);
-        if (pendingSetup != (beforeOpeningSetup != null))
+        if (pendingSetup != openingSetup)
             return null;
         var strategies=room.Players.Select(player=>CapturePotions(native,player)).ToArray();
         var potions=strategies[0];
@@ -153,11 +200,11 @@ internal sealed class PackedGameplaySearch
             new Hot.SearchDiagnosticsSink(_=>{},_=>{}))
         {
             Interaction=new Hot.SearchInteractionState(),
-            IgnoreLongTermRewards=true,
+            IgnoreLongTermRewards=IgnoreLongTermRewards,
             StopAtAcceptableBattleHpLoss=false,
             CaptureReplayState=true,
             UseNodeBudgets=team!=null,
-            ContinueFrontier=beforeOpeningSetup==null && graph!=null,
+            ContinueFrontier=!openingSetup && retained!=null,
             Act3BossStrategy=Hot.SearchPolicySnapshot.IsAct3BossEncounter(room.RunState.CurrentActIndex,room.Encounter?.Id.Entry),
         };
         var damage = activity.Total;
@@ -168,16 +215,51 @@ internal sealed class PackedGameplaySearch
             {
                 PotionPolicy = strategies[0].DefaultPolicy,
                 PotionStrategy = strategies[0],
-                TeamPotions = Hot.HotTeamPotionPolicies.Capture(room,team,policy,strategies,activity.BySeat)
+                TeamPotions = Hot.HotTeamPotionPolicies.Capture(room,team,policy,strategies,activity.BySeat,usePackedPosition)
             };
         }
         else if (previous?.PackedResult is { } source && source.StartTurnNumber < native.TurnNumber)
             source.TryCreateContinuation(root.ContinuationStamp,native.Hp(native.Party[0].Creature),
                 damage,out continuation);
         if (retained!=null)memory?.Trees.TrackPackedExecution(retained);
-        return new(root,Hot.SolverDisplayNames.Capture(room),policy,damage,continuation,retained,graph,rebound,
-            rebound ? retainedRootWork : [])
+        return new(root,Hot.SolverDisplayNames.Capture(room),policy,damage,continuation,retained)
         {UnsupportedAction=team?.UnsupportedAction??coverage.UnsupportedReasons.FirstOrDefault()};
+    }
+
+    internal static Hot.HotRootBundle? AdvanceRound(Input input,int seat)
+    {
+        var before=input.Root.HotRoot;
+        var state=before.RootState;
+        var cold=before.RootCold;
+        var result=Hot.HotCombatEngine.Step(ref state,ref cold,before.Rules,new Hot.HotExecScratch(),
+            Hot.HotAction.EndTurn(checked((byte)seat)));
+        if(!result.Executed || result.NeedsChoice || result.Outcome!=Hot.HotCombatOutcome.Ongoing ||
+            state.PlayerTurnNumber<=before.RootState.PlayerTurnNumber || Hot.HotCombatEngine.HasPendingTurnSetup(state))
+            return null;
+        if(cold?.Team is {} team && before.RootCold?.Team is {} original && team.HasPotionAccounting)
+            team.WithPotionAccountingFrom(original).ReadForSearch(ref state,out cold);
+        return new(before.Rules,state,cold);
+    }
+
+    internal static Input? CaptureAdvanced(CombatState room,KernelSession native,Hot.BattleActivity activity,
+        Input previous,Hot.HotRootBundle advanced,SearchMemoryBudget memory)
+    {
+        var state=advanced.RootState;
+        var captured=new Hot.CapturedHotRoot(advanced,Hot.ContinuationStamp.CaptureFromHot(in state,advanced.RootCold,advanced.Rules),0);
+        try
+        {
+            return BuildInput(room,native,activity,null,captured,previous.Battle,false,memory,usePackedPosition:true);
+        }
+        catch(Exception error) when(CannotRepresent(error))
+        {
+            return null;
+        }
+    }
+
+    internal static string? AdvancedPositionDifference(Hot.HotRootBundle packed,KernelSession native)
+    {
+        var state=packed.RootState;
+        return Hot.PlanReplayState.Capture(in state,packed.RootCold,packed.Rules).FirstDifference(native);
     }
 
     // Start from the state before the observed action. The compact engine
@@ -230,16 +312,17 @@ internal sealed class PackedGameplaySearch
                 }
             };
         }
-        return input with {Continuation=null,RetainedRootWork=[],Policy=input.Policy with {RequiredFirst=action,RootChoiceFilter=filter}};
+        return input with {Continuation=null,Policy=input.Policy with {RequiredFirst=action,RootChoiceFilter=filter}};
     }
 
     private readonly CancellationTokenSource stop=new();
     private readonly Task<Hot.SolverResult> task;
-    private readonly Hot.HotExecutionGraph.Reader? reader;
     private readonly ConditionalWeakTable<Hot.SolverResult,Work> publishedWork=new();
     internal sealed record Work(long NewTransitions,long ReusedTransitions,long InheritedTransitions);
     private Work? latestWork;
-    private long lastWorkReport;
+    private int anyPotionLossFloor,noPotionLossFloor;
+    internal Hot.HpLossProofBounds LossBounds =>
+        new(Volatile.Read(ref anyPotionLossFloor),Volatile.Read(ref noPotionLossFloor));
     private Hot.SolverResult? partial;
     private readonly ConcurrentQueue<Func<Hot.SolverResult>> alternatives=new();
     internal bool HasAlternatives=>!alternatives.IsEmpty;
@@ -268,7 +351,28 @@ internal sealed class PackedGameplaySearch
 
     internal sealed record ReplayedEnding(InteractiveSearch.Line Line,KernelSession? Prepared,IReadOnlyList<KernelChoice> Opening);
     private ReplayedEnding? replayedEnding;
+    private sealed record AdmittedEnding(Hot.SolverResult Prediction,ReplayedEnding Replay);
+    private AdmittedEnding? admittedEnding;
     internal ReplayedEnding? Recovered=>Volatile.Read(ref replayedEnding);
+    internal InteractiveSearch.Line? AdmittedRoute=>Volatile.Read(ref admittedEnding)?.Replay.Line;
+
+    internal ReplayedEnding? OpeningAdmission(Hot.SolverResult? result=null)
+    {
+        var admitted=Volatile.Read(ref admittedEnding);
+        return admitted?.Replay.Prepared!=null &&
+            (result==null || PackedRouteReplay.SameTerminal(admitted.Prediction,result))?admitted.Replay:null;
+    }
+
+    internal InteractiveSearch.Line? ReplayTerminal(KernelSession root,Hot.SolverResult result,
+        PackedRouteReplay.PreviewCheckpoint? prefix,out string? failure)
+    {
+        if(Volatile.Read(ref admittedEnding) is {} known && PackedRouteReplay.SameTerminal(known.Prediction,result))
+        {
+            failure=null;
+            return known.Replay.Line with {PackedResult=result};
+        }
+        return PackedRouteReplay.Convert(root,result,out failure,keepReplayedEnding:true,verifiedPrefix:prefix);
+    }
 
     private bool ValidateTerminal(KernelSession origin,SimulationMeter meter,Hot.SolverResult result,
         Func<IReadOnlyList<KernelChoice>,bool>? acceptOpening)
@@ -279,9 +383,19 @@ internal sealed class PackedGameplaySearch
         var line=PackedRouteReplay.Convert(origin,result,out var error,
             observeOpening:acceptOpening==null?null:state=>prepared=state,
             observeOpeningChoices:acceptOpening==null?null:choices=>opening=choices,keepReplayedEnding:true);
-        if(error==null && line is {Ending.Verified:true,Risks.Length:0})return true;
-        ReportBranchError(line is {Risks.Length:>0} risky?"compact:effect:"+risky.Risks[0]:ReplayError(error));
-        if(line is {Ending.Verified:true,Risks.Length:0} && (acceptOpening==null || acceptOpening(opening)))
+        bool acceptableMenu=acceptOpening==null || acceptOpening(opening);
+        if(error==null && line is {Ending.Verified:true,Risks.Length:0} && acceptableMenu)
+        {
+            if(Interlocked.Exchange(ref recordedTerminal,1)==0)
+                RouteTrace.Write("packed_terminal_admitted",new {root=RouteTrace.RootId(origin),
+                    round=origin.TurnNumber,end=line.EndTurn,visits=meter.Actions,
+                    line.Ending.Victory,line.Ending.TrainingTimedOut});
+            Volatile.Write(ref admittedEnding,new(result,new(line with {FoundAt=meter.Actions,FoundNodes=Expanded},prepared,opening)));
+            return true;
+        }
+        if(error!=null || line is {Risks.Length:>0})
+            ReportBranchError(line is {Risks.Length:>0} risky?"compact:effect:"+risky.Risks[0]:ReplayError(error));
+        if(line is {Ending.Verified:true,Risks.Length:0} && acceptableMenu)
         {
             // Replay can supply a playable route without validating the predicted
             // score that the compact search would use to prune its frontier.
@@ -295,6 +409,7 @@ internal sealed class PackedGameplaySearch
         }
         return false;
     }
+    private int recordedTerminal;
     internal string? TerminalError {get;private set;}
     private readonly PackedWorkLease? workLease;
     private readonly Action<long,long> publishPacked;
@@ -308,62 +423,68 @@ internal sealed class PackedGameplaySearch
         var tracking=meter.TrackPacked(origin);
         publishPacked=tracking.Publish;
         workLease=lease;
-        reader=input.Graph?.Open(input.RetainedRootWork);
-        var policy=input.Policy with
-        {
-            RetainedExecution=reader??input.Policy.RetainedExecution,
-            ObservePhaseRoute=captureAlternatives?alternatives.Enqueue:input.Policy.ObservePhaseRoute,
-            RequestWave=lease is null ? null : lease.EnterWave,
-            ObserveTransitions=ObserveWork,
-            ObserveRolloutSteps=tracking.CountLookahead,
-            ObserveCapacityFailure=error=>Interlocked.CompareExchange(ref capacityError,error,null),
-            ObserveBranchFailure=error=>ReportBranchError("compact:effect:"+error),
-            AcceptTerminal=result=>ValidateTerminal(origin,meter,result,acceptOpening),
-            AvailableWorkers=lease is null ? null : ()=>lease.Workers,
-            MaxDegreeOfParallelism=lease is null ? input.Policy.MaxDegreeOfParallelism : SearchCapacity.Available,
-        };
         var token=stop.Token;
         if(ExecutionContext.IsFlowSuppressed())task=Start();
         else using(ExecutionContext.SuppressFlow())task=Start();
 
-        Task<Hot.SolverResult> Start() => Task.Run(()=>
+        Task<Hot.SolverResult> Start()=>Task.Run(()=>
         {
+            long lookahead=0;
+            var clock=new Stopwatch();
+            void Report(Wire.Message message)
+            {
+                if(message.Result!=null)message.Result.Forecast=input.Root.Forecast;
+                if(message.Work is not {} metrics)return;
+                Interlocked.Exchange(ref expanded,metrics.Expanded);
+                var work=new Work(Math.Max(0,metrics.Transitions-metrics.Reused),metrics.Reused,metrics.Inherited);
+                if(message.Result!=null)publishedWork.AddOrUpdate(message.Result,work);
+                PublishWork(work);
+                if(metrics.Lookahead>lookahead)
+                {
+                    tracking.CountLookahead((int)Math.Min(int.MaxValue,metrics.Lookahead-lookahead));
+                    lookahead=metrics.Lookahead;
+                }
+            }
+
+            Wire.Message? Handle(Wire.Message message)
+            {
+                Report(message);
+                switch(message.Kind)
+                {
+                    case "wave":
+                        lease?.EnterWave(clock,token);
+                        return new("reply",Workers:lease?.Workers??1);
+                    case "validate" when message.Result is {} terminal:
+                        return new("reply",Accepted:ValidateTerminal(origin,meter,terminal,acceptOpening));
+                    case "choice" when message.Choice is {} choice && input.Policy.RootChoiceFilter is {} filter:
+                        var state=choice.State;
+                        return new("reply",Accepted:filter(in state,choice.Cold,choice.Rules,choice.Action,choice.Picks));
+                    case "preview":Volatile.Write(ref partial,message.Result);break;
+                    case "loss-proof" when message.LossBounds is {} bounds:
+                        Volatile.Write(ref anyPotionLossFloor,bounds.AnyPotion);
+                        Volatile.Write(ref noPotionLossFloor,bounds.NoPotion);
+                        break;
+                    case "alternative" when message.Result is {} alternative:alternatives.Enqueue(()=>alternative);break;
+                    case "capacity":Interlocked.CompareExchange(ref capacityError,message.Error,null);break;
+                    case "branch":ReportBranchError("compact:effect:"+message.Error);break;
+                }
+                return null;
+            }
+
             try
             {
-                var result=Hot.HotSearchCoordinator.Solve(input.Root,input.Names,input.Damage,policy,token,
-                    progressCallback:progress=>
-                    {
-                        Interlocked.Exchange(ref expanded,progress.ReviewedWorldlines);
-                        ObserveWork(progress.TotalTransitions);
-                    },
-                    onPreliminaryResult:result=>
-                    {
-                        CaptureWork(result);
-                        Volatile.Write(ref partial,result);
-                    });
-                CaptureWork(result);
+                var request=new Wire.Search(input.Battle?.BattleId??Guid.Empty,input.Battle?.LayoutId??Guid.Empty,
+                    SearchMemoryBudget.ConfiguredLimit,input.Root.Freeze(),
+                    input.Names.Freeze(),input.Damage,Wire.Policy.Capture(input.Policy with {MaxDegreeOfParallelism=SearchCapacity.Available}),
+                    captureAlternatives,input.Policy.RootChoiceFilter!=null);
+                var response=SearchWorkerClient.Run(request,Handle,token);
+                token.ThrowIfCancellationRequested();
+                if(response.Result is not {} result)throw new SearchWorkerClient.Failed(response.Error??"Search worker returned no result");
+                Report(response);
                 return result;
             }
-            finally
-            {
-                lease?.Finish();
-            }
+            finally{lease?.Finish();}
         },token);
-    }
-
-    private void CaptureWork(Hot.SolverResult result)
-    {
-        var work=ReadWork(result.TotalTransitionCount);
-        publishedWork.AddOrUpdate(result,work);
-        PublishWork(work);
-    }
-
-    private void ObserveWork(long transitions)
-    {
-        long now=Stopwatch.GetTimestamp();
-        if(lastWorkReport!=0 && Stopwatch.GetElapsedTime(lastWorkReport,now).TotalMilliseconds<100)return;
-        lastWorkReport=now;
-        PublishWork(ReadWork(transitions));
     }
 
     private void PublishWork(Work work)
@@ -379,12 +500,6 @@ internal sealed class PackedGameplaySearch
             };
         Volatile.Write(ref latestWork,work);
         publishPacked(work.NewTransitions,work.InheritedTransitions);
-    }
-
-    private Work ReadWork(long transitions)
-    {
-        long reused=reader?.ReusedCalls??0;
-        return new(Math.Max(0,transitions-reused),reused,reader?.InheritedTransitions??0);
     }
 
     internal Work CountWork(Hot.SolverResult result)
@@ -404,9 +519,9 @@ internal sealed class PackedGameplaySearch
         {
             result=task.GetAwaiter().GetResult();
         }
-        catch(Exception error) when(CannotRepresent(error))
+        catch(Exception error) when(CannotRepresent(error) || error is SearchWorkerClient.Failed)
         {
-            TerminalError=RepresentationError(error);
+            TerminalError=error is SearchWorkerClient.Failed?"compact:worker:"+error.Message:RepresentationError(error);
             result=Volatile.Read(ref partial);
         }
         return true;

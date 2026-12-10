@@ -1,0 +1,43 @@
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Orbs/OrbMirrors.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Orbs/OrbMirrors.cs
+@@ -67,7 +67,13 @@
+     }
+ 
+     public static decimal ModifyValue(CombatPredictionSimulator simulator, OrbModel orb, decimal baseValue)
+-        => Hook.ModifyOrbValue(simulator.State.CombatState, orb, baseValue);
++    {
++        // The game's Hook helper gates its listeners on the live combat manager.
++        // A prediction must use the active listeners of its own branch.
++        foreach (AbstractModel listener in simulator.State.CombatState.IterateHookListeners())
++            baseValue = listener.ModifyOrbValue(orb, baseValue);
++        return baseValue;
++    }
+ 
+     public static decimal GetPassiveValue(CombatPredictionSimulator simulator, OrbModel orb)
+         => orb switch
+--- a/src/CoopBots.Kernel/Vendor/Search/CardChoiceSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/CardChoiceSupport.cs
+@@ -871,7 +871,7 @@
+             owner.DrawPile.Cards,
+             ReplacementValue: 0d,
+             contextId,
+-            IsImplicitAllSelection: options.Count == 0);
++            IsImplicitAllSelection: options.Count <= 1);
+     }
+ 
+     // A completed selection is immutable and belongs to exactly one BuildChoices call.
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs
+@@ -1234,10 +1234,10 @@
+ 
+             case HotCustomCardId.DaggerThrow:
+                 ExecuteSingleTargetAttack(ref s, ref cold, rules, scratch, livePlayIdx, targetEnemySlot, baseDmg, 1, powered: true);
+-                if (!scratch.NeedsChoice && !IsOverOrEnding(in s))
++                if (!scratch.NeedsChoice && IsInProgress(in s) && !IsCombatEnding(in s, rules))
+                 {
+                     DrawCards(ref s, ref cold, rules, scratch, 1, fromHandDraw: false);
+-                    if (!scratch.NeedsChoice && s.HandCount > 0)
++                    if (!scratch.NeedsChoice && s.HandCount > 0 && IsInProgress(in s) && !IsCombatEnding(in s, rules))
+                     {
+                         if (!TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, playedCard.CardDefId, HotCustomCardId.None, out int idx))
+                             return;

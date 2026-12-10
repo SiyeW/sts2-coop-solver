@@ -1,0 +1,243 @@
+diff --git a/src/CoopBots.Kernel/KernelMonsterMoves.cs b/src/CoopBots.Kernel/KernelMonsterMoves.cs
+index db078c2..b06b173 100644
+--- a/src/CoopBots.Kernel/KernelMonsterMoves.cs
++++ b/src/CoopBots.Kernel/KernelMonsterMoves.cs
+@@ -47,8 +47,7 @@ internal static partial class MonsterMoveSemantics
+         if (simulator.HasPendingChoice) return false;
+         if (fullyBlocked && combat.GetAmount<ImbalancedPower>(move.Owner) > 0)
+         {
+-            if (move.Owner.Monster is BowlbugRock) combat.ForceStunnedMove(move.Owner, "HEADBUTT_MOVE");
+-            combat.StunNextMove(move.Owner);
++            ApplyImbalancedStun(combat, move);
+         }
+         MonsterMoveEffects.Apply(simulator, combat, move, targets[0], out _,
+             partyTargets: targets, autoResolveKnowledgeChoices: autoResolveKnowledgeChoices,
+diff --git a/src/CoopBots.Kernel/Vendor/Prediction/BranchMonsterAi.cs b/src/CoopBots.Kernel/Vendor/Prediction/BranchMonsterAi.cs
+index 943ae76..324e22a 100644
+--- a/src/CoopBots.Kernel/Vendor/Prediction/BranchMonsterAi.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/BranchMonsterAi.cs
+@@ -323,7 +323,7 @@ internal static class BranchMonsterAi
+             return hasAliveAlly ? "SHIELD_SLAM_MOVE" : "SMASH_MOVE";
+         }
+         if (monster == "BowlbugRock" && branch.Id == "POST_HEADBUTT")
+-            return "HEADBUTT_MOVE";
++            return combat.GetMonsterBool(owner, "_isOffBalance") ? "DIZZY_MOVE" : "HEADBUTT_MOVE";
+         return source.Static.ConditionalSelections.TryGetValue(branch.Id, out string? selected)
+             ? selected
+             : throw new InvalidOperationException(
+diff --git a/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs b/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs
+index 776d1c3..4abc92e 100644
+--- a/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs
+@@ -39,7 +39,7 @@ internal static partial class MonsterMoveEffects
+             ("GlobeHead", "SHOCKING_SLAP") or
+             ("GlobeHead", "GALVANIC_BURST") or
+             ("BowlbugSilk", "TOXIC_SPIT_MOVE") or
+-            ("BowlbugRock", "HEADBUTT_MOVE") or
++            ("BowlbugRock", "HEADBUTT_MOVE" or "DIZZY_MOVE") or
+             ("BowlbugEgg", "BITE_MOVE") or
+             ("HauntedShip", "HAUNT_MOVE") or
+             ("HunterKiller", "TENDERIZING_GOOP_MOVE") or
+@@ -265,6 +265,12 @@ internal static partial class MonsterMoveEffects
+             }
+         }
+ 
++        if (monster is BowlbugRock && id == "DIZZY_MOVE")
++        {
++            combat.SetMonsterBool(move.Owner, "_isOffBalance", false);
++            return true;
++        }
++
+         if (type == "FrogKnight" && id == "BEETLE_CHARGE")
+             combat.SetMonsterBool(move.Owner, "_hasBeetleCharged", true);
+         if (type == "TwoTailedRat" && id is "SCRATCH_MOVE" or "DISEASE_BITE_MOVE" or "SCREECH_MOVE")
+diff --git a/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveSemantics.cs b/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveSemantics.cs
+index ec851d7..a10a8f1 100644
+--- a/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveSemantics.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveSemantics.cs
+@@ -83,9 +83,7 @@ internal static partial class MonsterMoveSemantics
+             return true;
+         if (fullyBlockedAttack && combat.GetAmount<ImbalancedPower>(move.Owner) > 0)
+         {
+-            if (move.Owner.Monster is BowlbugRock)
+-                combat.ForceStunnedMove(move.Owner, "HEADBUTT_MOVE");
+-            combat.StunNextMove(move.Owner);
++            ApplyImbalancedStun(combat, move);
+         }
+         MonsterMoveEffects.Apply(
+             simulator,
+@@ -115,6 +113,19 @@ internal static partial class MonsterMoveSemantics
+         return simulatedPlayer.IsDead;
+     }
+ 
++    private static void ApplyImbalancedStun(SimulatedCombatState combat, ForecastMove move)
++    {
++        if (move.Owner.Monster is not BowlbugRock)
++        {
++            combat.ForceStunnedMove(move.Owner);
++            return;
++        }
++        combat.SetMonsterBool(move.Owner, "_isOffBalance", true);
++        // The rock's Headbutt schedules a real STUNNED move followed by DIZZY_MOVE.
++        if (move.Move.Id == "HEADBUTT_MOVE")
++            combat.ForceStunnedMove(move.Owner, "DIZZY_MOVE");
++    }
++
+     public static IReadOnlyList<DamageResult> DamagePlayer(
+         CombatPredictionSimulator simulator,
+         SimulatedCombatState combat,
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotContinuationStamp.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotContinuationStamp.cs
+index a045ca9..1bbc056 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotContinuationStamp.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotContinuationStamp.cs
+@@ -445,6 +445,9 @@ internal static class HotContinuationStamp
+ 
+         switch (kind)
+         {
++            case HotMonsterStateKind.BowlbugRock:
++                text.Append(enemy.AiRegs[0] != 0 ? '1' : '0');
++                break;
+             case HotMonsterStateKind.FrogKnight:
+                 text.Append((enemy.Flags & HotEnemyFlags.BeetleCharged) != 0 ? '1' : '0');
+                 break;
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotRootBuilder.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotRootBuilder.cs
+index ff0c58f..e79a3af 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotRootBuilder.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotRootBuilder.cs
+@@ -1019,7 +1019,13 @@ internal static partial class HotRootBuilder
+         if (machine != null)
+         {
+             if (monster.NextMove is { } nextMove)
++            {
+                 enemy.CurrentMoveNode = machine.FindNode(nextMove.Id);
++                if (nextMove.Id == "STUNNED" &&
++                    (nextMove.FollowUpState?.Id ?? nextMove.FollowUpStateId) is {} resume &&
++                    machine.FindNode(resume) is >= 0 and var followUp)
++                    enemy.AiRegs[3] = followUp + 1;
++            }
+ 
+             if (monster.MoveStateMachine is { } liveMachine)
+             {
+@@ -1035,6 +1041,9 @@ internal static partial class HotRootBuilder
+         HotEnemyFlags eFlags = HotEnemyFlags.None;
+         switch (typeName)
+         {
++            case "BowlbugRock":
++                enemy.AiRegs[0] = HotImportSupport.ReadMonsterBool(monster, "_isOffBalance") ? 1 : 0;
++                break;
+             case "FrogKnight":
+                 if (HotImportSupport.ReadMonsterBool(monster, "_hasBeetleCharged"))
+                     eFlags |= HotEnemyFlags.BeetleCharged;
+@@ -3474,7 +3483,9 @@ internal static partial class HotRootBuilder
+             {
+                 string id = orderedIds[i];
+                 liveMachine.States.TryGetValue(id, out MonsterState? mState);
+-                if (mState == null && monster.NextMove?.Id == id)
++                if (id == "STUNNED")
++                    mState = null; // The live stun follow-up is per enemy, stored in AiRegs[3].
++                else if (mState == null && monster.NextMove?.Id == id)
+                     mState = monster.NextMove;
+ 
+                 if (mState is MoveState move)
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotCatalog.Monsters.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotCatalog.Monsters.cs
+index e8e4f35..64b9f0a 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotCatalog.Monsters.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotCatalog.Monsters.cs
+@@ -233,7 +233,7 @@ internal static class HotMonsterCatalog
+         arr[(int)HotMonsterId.BigDummy] = new(HotMonsterId.BigDummy, "BIG_DUMMY", "BigDummy", HotMonsterStateKind.None);
+         arr[(int)HotMonsterId.BowlbugEgg] = new(HotMonsterId.BowlbugEgg, "BOWLBUG_EGG", "BowlbugEgg", HotMonsterStateKind.None);
+         arr[(int)HotMonsterId.BowlbugNectar] = new(HotMonsterId.BowlbugNectar, "BOWLBUG_NECTAR", "BowlbugNectar", HotMonsterStateKind.None);
+-        arr[(int)HotMonsterId.BowlbugRock] = new(HotMonsterId.BowlbugRock, "BOWLBUG_ROCK", "BowlbugRock", HotMonsterStateKind.None);
++        arr[(int)HotMonsterId.BowlbugRock] = new(HotMonsterId.BowlbugRock, "BOWLBUG_ROCK", "BowlbugRock", HotMonsterStateKind.BowlbugRock);
+         arr[(int)HotMonsterId.BowlbugSilk] = new(HotMonsterId.BowlbugSilk, "BOWLBUG_SILK", "BowlbugSilk", HotMonsterStateKind.None);
+         arr[(int)HotMonsterId.BruteRubyRaider] = new(HotMonsterId.BruteRubyRaider, "BRUTE_RUBY_RAIDER", "BruteRubyRaider", HotMonsterStateKind.None);
+         arr[(int)HotMonsterId.BygoneEffigy] = new(HotMonsterId.BygoneEffigy, "BYGONE_EFFIGY", "BygoneEffigy", HotMonsterStateKind.None);
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotDefinitions.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotDefinitions.cs
+index d0f3e98..b7d24e3 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotDefinitions.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotDefinitions.cs
+@@ -198,6 +198,7 @@ internal enum HotMonsterStateKind : byte
+     Tunneler    = 6,
+     AwakeCheck  = 7, // LagavulinMatriarch, SlumberingBeetle
+     Queen       = 8,
++    BowlbugRock = 9,
+ }
+ 
+ internal enum HotMonsterNodeKind : byte
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs
+index 86ca642..d5135ac 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs
+@@ -195,12 +195,18 @@ internal static class HotMonsters
+                 && HotCombatEngine.GetPowerAmountById(in s, rules, dealerSlot, HotPowerId.ImbalancedPower) > 0)
+             {
+                 if (monsterId == HotMonsterId.BowlbugRock)
+-                    ForceStunnedMove(ref s, rules, slot, "HEADBUTT_MOVE");
++                {
++                    s.Enemies[slot].AiRegs[0] = 1;
++                    if (moveId == "HEADBUTT_MOVE")
++                        ForceStunnedMove(ref s, rules, slot, "DIZZY_MOVE");
++                }
+                 else
+                     ForceStunnedMove(ref s, rules, slot, null);
+-                s.Enemies[slot].Flags |= HotEnemyFlags.SkipNextMove;
+             }
+ 
++            if (monsterId == HotMonsterId.BowlbugRock && moveId == "DIZZY_MOVE")
++                s.Enemies[slot].AiRegs[0] = 0;
++
+             // 3. Post-attack move effects (all 99 explicit monsters / 179 explicit moves + compiled MoveEffects fallback).
+             bool handled = ApplyPostAttackMoveEffects(
+                 ref s,
+@@ -376,8 +382,7 @@ internal static class HotMonsters
+             return;
+         }
+ 
+-        // If SkipNextMove is still pending at end of enemy turn (e.g. ImbalancedPower stun during own attack
+-        // or RavenousPower stun triggered later in the same enemy turn), preserve the stunned state for next round.
++        // A legacy skip marker can still be pending when a stun was triggered later in the turn.
+         if ((s.Enemies[slot].Flags & HotEnemyFlags.SkipNextMove) != 0)
+             return;
+ 
+@@ -3027,7 +3032,7 @@ internal static class HotMonsters
+         {
+             case HotMonsterConditionalKind.BowlbugRockPostHeadbutt:
+             {
+-                short id = machine.FindNode("HEADBUTT_MOVE");
++                short id = machine.FindNode(enemy.AiRegs[0] != 0 ? "DIZZY_MOVE" : "HEADBUTT_MOVE");
+                 return id >= 0 ? id : branch.NextNode;
+             }
+ 
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Monsters.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Monsters.cs
+index 32d5ee2..3de5209 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Monsters.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Monsters.cs
+@@ -461,7 +461,7 @@ internal static partial class HotCombatEngine
+         {
+             case HotMonsterConditionalKind.BowlbugRockPostHeadbutt:
+             {
+-                short id = machine.FindNode("HEADBUTT_MOVE");
++                short id = machine.FindNode(enemy.AiRegs[0] != 0 ? "DIZZY_MOVE" : "HEADBUTT_MOVE");
+                 return id >= 0 ? id : branch.NextNode;
+             }
+ 
+diff --git a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.MonsterState.cs b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.MonsterState.cs
+index 38d3692..72046f1 100644
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.MonsterState.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.MonsterState.cs
+@@ -133,6 +134,7 @@ internal sealed partial class SimulatedCombatState
+         string type = creature.Monster?.GetType().Name ?? string.Empty;
+         return type switch
+         {
++            "BowlbugRock" => Bool("_isOffBalance"),
+             "FrogKnight" => Bool("_hasBeetleCharged"),
+             "TwoTailedRat" => $"{GetMonsterInt(creature, "_turnsUntilSummonable")},{GetMonsterInt(creature, "_callForBackupCount")}",
+             "Fabricator" => FabricatorSpawnId(GetFabricatorLastSpawn(creature)),
+@@ -153,6 +155,7 @@ internal sealed partial class SimulatedCombatState
+         MonsterModel monster = creature.Monster!;
+         return monster.GetType().Name switch
+         {
++            "BowlbugRock" => Bool("_isOffBalance"),
+             "FrogKnight" => Bool("_hasBeetleCharged"),
+             "TwoTailedRat" => $"{MonsterValueReader.ReadInt(monster, "_turnsUntilSummonable")},{MonsterValueReader.ReadInt(monster, "_callForBackupCount")}",
+             "Fabricator" => (MonsterValueReader.ReadObject(monster, "_lastSpawned") as MonsterModel)?.Id.Entry ?? "-",

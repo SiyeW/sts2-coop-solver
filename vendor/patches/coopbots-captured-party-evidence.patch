@@ -1,0 +1,55 @@
+--- a/src/CoopBots.Kernel/KernelSession.cs
++++ b/src/CoopBots.Kernel/KernelSession.cs
+@@ -102,13 +102,12 @@
+         ContinuationStamp.CandidatePiles? candidatePiles = null)
+     {
+         if (liveRoot is null) throw new InvalidOperationException("Branch has no live root to order the party by.");
+-        var players = liveRoot.Players;
++        var players = Party;
+         var shared = players.Count > 1
+             ? ContinuationStamp.CapturePredictedPartyFields(simulator, includeRngText)
+             : ((string Enemies, string Mechanics)?)null;
+         foreach (var player in players)
+         {
+-            if (player.PlayerCombatState is null) throw new InvalidOperationException("Player has no combat state.");
+             text.Append('p').Append(player.NetId).Append('{');
+             ContinuationStamp.AppendPredictedPlayer(text, player, simulator, Combat.GetPlayerTurnNumber(player), shared, includeRngText, candidatePiles);
+             text.Append("}\n");
+@@ -116,12 +115,11 @@
+     }
+ 
+     /// <summary>
+-    /// The party in the LIVE ROOT's order — the same order <see cref="PartyStateText"/> uses.
+-    /// A per-seat reading (post-combat HP, say) has to line up with every other per-seat
+-    /// reading of the same fight; an order difference would silently reindex it. Empty for a
+-    /// branch with no live root, which is the case in fixtures.
+-    /// </summary>
+-    public IReadOnlyList<Player> Party => liveRoot?.Players ?? Array.Empty<Player>();
++    /// The captured party in live-root order. Replay may still be finishing when the
++    /// native room has already removed its players. Fixture branches without a live root
++    /// keep their empty public party.
++    /// </summary>
++    public IReadOnlyList<Player> Party => liveRoot is null ? Array.Empty<Player>() : Combat.Players;
+ 
+     private static string PartyText(IEnumerable<Player> players, Func<Player, string> render)
+     {
+--- a/src/CoopBots.Kernel/KernelPlanningState.cs
++++ b/src/CoopBots.Kernel/KernelPlanningState.cs
+@@ -250,7 +250,7 @@
+     {
+         includeVictoryPlayPile &= HasTerminal && HasWon;
+         if (liveRoot is null) throw new InvalidOperationException("Planning evidence needs a battle identity.");
+-        var candidatePiles = includeRngText ? null : new ContinuationStamp.CandidatePiles(liveRoot.Players.Count);
++        var candidatePiles = includeRngText ? null : new ContinuationStamp.CandidatePiles(Party.Count);
+         AppendPredictedPartyText(text, includeRngText, candidatePiles);
+         text.Append("\nplanning-round=").Append(Combat.RoundNumber)
+             .Append(";enemy-phase=").Append(EnemyPhaseCompleted)
+@@ -260,7 +260,7 @@
+             .Append(";synchronous=").AppendJoin(',', synchronousChoicePlayers.Order())
+             .Append(";extra-turn=").AppendJoin(',', extraTurnParticipants.Order());
+         var cards = new List<CardModel>();
+-        foreach (var player in liveRoot.Players)
++        foreach (var player in Party)
+         {
+             text.Append(";seat=").Append(player.NetId).Append('/')
+                 .Append(IsReady(player)).Append('/').Append(CanAct(player))

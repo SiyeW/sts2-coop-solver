@@ -1,0 +1,51 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotExecScratch.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotExecScratch.cs
+@@ -64,6 +64,7 @@
+     public bool NeedsChoice;
+     public HotChoiceKind PendingChoiceKind;
+     public ushort PendingChoiceSourceCardDefId;
++    internal (uint CombatId, int Ordinal)? PendingKnowledgeDemonChoice;
+     internal sealed class TeamChoicePause
+     {
+         internal CombatHotState State;
+@@ -249,6 +250,7 @@
+         if (TeamChoice != null)
+             PendingChoicePlayerSeat = -1;
+         PendingChoiceSourceCardDefId = 0;
++        PendingKnowledgeDemonChoice = null;
+         PendingChoiceMin = 0;
+         PendingChoiceMax = 0;
+         ActiveChoiceGroupSeq = 0;
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs
+@@ -2425,8 +2425,12 @@
+         byte slot)
+     {
+         int counter = s.Enemies[slot].AiRegs[0];
+-        if ((uint)counter < 3u && TryChooseKnowledgeDemonCurse(ref s,ref cold,rules,scratch,counter))
++        if ((uint)counter >= 3u)
++            return;
++        if (TryChooseKnowledgeDemonCurse(ref s,ref cold,rules,scratch,counter))
+             s.Enemies[slot].AiRegs[0] = counter+1;
++        else if (scratch.NeedsChoice)
++            scratch.PendingKnowledgeDemonChoice = (s.Enemies[slot].Vital.CombatId, counter);
+     }
+ 
+     internal static bool TryChooseKnowledgeDemonCurse(
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotPlanMaterializer.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotPlanMaterializer.cs
+@@ -1237,9 +1237,11 @@
+         if (timing == PlanChoiceTiming.EnemyTurn && pendingKind == HotChoiceKind.GeneratedCard)
+         {
+             return new ChoicePromptMeta(
+-                SourceId: probeScratch.PendingChoicePlayerSeat >= 0
+-                    ? probeScratch.TeamChoice?.SourceId ?? "KNOWLEDGE_DEMON"
+-                    : "KNOWLEDGE_DEMON",
++                SourceId: probeScratch.PendingChoicePlayerSeat >= 0 && probeScratch.TeamChoice?.SourceId is {} partySource
++                    ? partySource
++                    : probeScratch.PendingKnowledgeDemonChoice is {} choice
++                        ? $"KNOWLEDGE_DEMON:{choice.CombatId}:{choice.Ordinal}"
++                        : "KNOWLEDGE_DEMON",
+                 Effect: PlanChoiceEffect.ApplyKnowledgeCurse,
+                 MaxSelect: 1,
+                 IsOptional: false,

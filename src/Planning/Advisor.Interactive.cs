@@ -74,20 +74,20 @@ internal sealed partial class Advisor
     private string liveMessage="",lastTrim="";
     private bool pendingCheckVisible,routeDiverged,pendingInputMatched;
     private HudPlan? transitionPlan;
-    private long pendingReadyWork;
 
     private void RejectLiveRoute(bool deviated=true)
     {
         if(deviated && transitionPlan is {} prior)
         {
             var controller=owner??this;
+            controller.StopPlaybackForDeparture();
             if(prior.Outcome is "胜" or "败")controller.liveChanges.Depart(prior.TeamLoss);
             controller.ClearLiveHistory();
         }
         routeDiverged|=deviated && transitionPlan!=null;
         (owner??this).presentedRoute=null;
         transitionPlan=null;pendingCheckVisible=false;shownLine=pendingSuffix=null;orderedMove=null;savedResult=null;
-        pendingInputMatched=false;pendingReadyWork=0;
+        pendingInputMatched=false;
         liveMessage=deviated?"实战偏离原路线":"正在搜索当前盘面";
         if(owner!=null)owner.nextHud=0;
     }
@@ -192,10 +192,19 @@ internal sealed partial class Advisor
                 if(Eligible(prior.Line) && prior.Proof.Entry.Round.Start==0 &&
                     ContinueOrderedMove(actual,prior.Plan,prior.Line,previous,prior.Proof,Array.Empty<int>()))return true;
             }
-        // Without a verified action graph we can still move readiness around
-        // the recorded order of cards and potions.
-        return terminal && earlierPlan!=null && shownLine is {Ending.Verified:true} line &&
-            completedInputs.Any(input=>input.Kind=="end") &&
+        if(earlierPlan!=null && ReferenceEquals(recommendationsRoot,previous))
+        {
+            for(int i=previousRecommendations.Count-1;i>=0;i--)
+            {
+                var prior=previousRecommendations[i];
+                if(Eligible(prior) && !ReferenceEquals(prior,shownLine) &&
+                    ContinueOrderedMove(actual,earlierPlan,prior,previous,null,Array.Empty<int>()))return true;
+            }
+        }
+        // An input batch can settle before its graph is available. The
+        // observed order still has to replay to the same ending.
+        return earlierPlan!=null && shownLine is {HasVerifiedRoute:true} line && Eligible(line) &&
+            !MatchesInputPrefix(line,previous) &&
             ContinueOrderedMove(actual,earlierPlan,line,previous,null,Array.Empty<int>());
     }
 
@@ -203,7 +212,7 @@ internal sealed partial class Advisor
         RouteGraphBook.VerifiedRound? round,int[] consumed,InteractiveSearch.PlayedCopy?[]? previousCopies=null)
     {
         var used=round!=null ? ConsumeOrder(line,round,consumed,completedInputs,origin)
-            : ConsumeReadiness(line,origin,consumed,completedInputs);
+            : ConsumeLanePrefixes(line,origin,consumed,completedInputs);
         if(used==null || used.Length>=line.Steps.Length)return false;
         var taken=used.ToHashSet();
         var keep=Enumerable.Range(0,line.Steps.Length).Where(i=>!taken.Contains(i)).ToArray();
@@ -216,17 +225,18 @@ internal sealed partial class Advisor
         var tail=line with {Steps=keep.Select(i=>steps[i]).ToArray(),
             Recipes=keep.Select(i=>recipes.ElementAtOrDefault(i)).ToArray(),
             Trail=Array.Empty<KernelPlanningState>(),Kills=null,Rounds=null,FirstHp=null,
-            BridgeAfter=0,JoinProof=null,RequireJoin=false,OrderProof=proof};
+            BridgeAfter=0,JoinProof=null,RequireJoin=false,OrderProof=proof,
+            RequireSameEnding=round==null && line.Ending is {Verified:true}};
         orderedMove=new(plan,line,origin,round,used,tail,actual);
         transitionPlan=plan;
         ClearRecommendations();
         shownLine=pendingSuffix=tail;savedResult=null;pendingCheckVisible=true;
         pendingInputMatched=true;
-        lastTrim=liveMessage="已验证队友动作的换序 · 正在核对盘面";
+        lastTrim=liveMessage="正在核对实际操作后的余线";
         return true;
     }
 
-    private static int[]? ConsumeReadiness(InteractiveSearch.Line line,KernelSession origin,
+    private static int[]? ConsumeLanePrefixes(InteractiveSearch.Line line,KernelSession origin,
         IReadOnlyList<int> consumed,IReadOnlyList<Played> inputs)
     {
         int boundary=Array.FindIndex(line.Steps,StartsTurn);
@@ -235,9 +245,7 @@ internal sealed partial class Advisor
         var used=consumed.ToList();
         foreach(var input in inputs)
         {
-            int index=input.Kind=="end"
-                ? remaining.FindIndex(i=>line.Steps[i].Player.NetId==input.Seat)
-                : remaining.FindIndex(i=>!line.Steps[i].EndTurn);
+            int index=remaining.FindIndex(i=>line.Steps[i].Player.NetId==input.Seat);
             if(index<0 || !input.Matches(line.Steps[remaining[index]],origin))return null;
             used.Add(remaining[index]);
             remaining.RemoveAt(index);
@@ -265,7 +273,7 @@ internal sealed partial class Advisor
         return steps;
     }
 
-    private void ReconcileLive(KernelSession fresh,KernelSession? previousRoot,long priorWork)
+    private void ReconcileLive(KernelSession fresh,KernelSession? previousRoot)
     {
         CancelPausedRoute();
         var earlierPlan=savedResult?.Hud??transitionPlan;
@@ -278,17 +286,20 @@ internal sealed partial class Advisor
             verifiedRound?.Entry.Round.Start==0)
             dependencies=verifiedRound.Entry.Graph.Dependencies;
         bool canDeviate=HasDepartureEvidence(shownLine,previousRoot,completedInputs,dependencies);
-        bool readyOnly=completedInputs.Count>0 && completedInputs.All(input=>input.Kind is "end" or "undo");
-        pendingSuffix=null;lastPublication=null;pendingCheckVisible=false;pendingInputMatched=!canDeviate;lastTrim="";pendingReadyWork=0;
+        pendingSuffix=null;lastPublication=null;pendingCheckVisible=false;pendingInputMatched=!canDeviate;lastTrim="";
         transitionPlan=earlierPlan;
-        if(readyOnly && !canDeviate && previousRoot?.TurnNumber==fresh.TurnNumber)
-        {
-            // Native readiness did not consume a planned move. The meter is
-            // continuous across this reversible state even if its route needs a new proof.
-            meter.PreserveVerifiedReadyWork(priorWork);
-        }
         var actual=fresh.PlanningState(fresh.Party.Select(p=>p.NetId));
         AdvanceOpeningCursor(fresh,previousRoot,actual);
+        if(completedInputs is [{AutoPlayed:true}] && owner?.PlaybackContinuation(fresh) is {} automatic)
+        {
+            ClearRecommendations();
+            shownLine=pendingSuffix=automatic;
+            savedResult=null;
+            routeDiverged=false;
+            pendingCheckVisible=pendingInputMatched=true;
+            lastTrim=liveMessage="已执行自动打牌动作 · 正在复核余线";
+            return;
+        }
         if(owner is {} controller)
         {
             foreach(var undo in completedInputs.Where(input=>input.Kind=="undo"))
@@ -299,8 +310,6 @@ internal sealed partial class Advisor
                 // Restore the verified route and its graph at the exact board
                 // that was active before the reversible ready action.
                 root=before.Root;
-                if(before.Meter is {} restoredMeter)meter=restoredMeter;
-                else meter.PreserveVerifiedReadyWork(before.Work);
                 savedResult=before.Result;shownLine=pendingSuffix=before.Line;
                 if(before.Result.Hud is {} restoredPlan && before.Line is {} restored &&
                     controller.dependencyGraphs.TryGet(restoredPlan,before.Root,restored,
@@ -309,6 +318,19 @@ internal sealed partial class Advisor
                 foreach(var reopened in completedInputs.Where(input=>input.Kind=="undo"))
                     controller.beforeReady.Remove(reopened.Seat);
                 transitionPlan=null;routeDiverged=false;liveMessage="";
+                if(ReferenceEquals(before.Root,controller.root) && stamp==controller.stamp &&
+                    capturedWitness==controller.openingWitness)
+                {
+                    // Undo returned to the opening position, whose worker
+                    // already owns the matching graph and its current count.
+                    controller.sharedOpening=true;
+                    controller.initialActionId=MegaCrit.Sts2.Core.Runs.RunManager.Instance.ActionQueueSet.NextActionId;
+                    controller.revision=KernelSession.LiveRevision;
+                    running=followWanted=false;
+                    activeTime.Stop();
+                    engine?.Release();
+                    engine=null;
+                }
                 controller.nextHud=0;
                 return;
             }
@@ -322,32 +344,31 @@ internal sealed partial class Advisor
         }
         if(completedInputs is [{ConfirmedMenu:{} confirmed}])
         {
-            // Recheck the remainder from the observed board. Choosing an
-            // interchangeable copy can change physical card identities.
-            ClearRecommendations();
-            pendingSuffix=shownLine=confirmed with {
-                Steps=confirmed.Steps[1..], Recipes=confirmed.Recipes.Skip(1).ToArray(),
-                Trail=Array.Empty<KernelPlanningState>(), FirstHp=null, Rounds=null, Kills=null, Formations=null,
-                BridgeAfter=0, JoinProof=null, RequireJoin=false, OrderProof=null, RequireSameEnding=false
-            };
-            savedResult=null;routeDiverged=false;pendingCheckVisible=pendingInputMatched=true;
-            liveMessage="正在核对选牌后的余线";
-            return;
+            // A selection receipt identifies the chosen option. A teammate
+            // can still have acted since this route's menu was evaluated.
+            var afterChoice=confirmed.Trail.FirstOrDefault();
+            if(afterChoice?.Matches(actual)==true)
+            {
+                ClearRecommendations();
+                pendingSuffix=shownLine=confirmed with {
+                    Steps=confirmed.Steps[1..], Recipes=confirmed.Recipes.Skip(1).ToArray(),
+                    Trail=Array.Empty<KernelPlanningState>(), FirstHp=null, Rounds=null, Kills=null, Formations=null,
+                    BridgeAfter=0, JoinProof=null, RequireJoin=false, OrderProof=null, RequireSameEnding=false
+                };
+                savedResult=null;routeDiverged=false;pendingCheckVisible=pendingInputMatched=true;
+                liveMessage="正在核对选牌后的余线";
+                return;
+            }
+            TraceRoute(board,"menu_route_position_changed",new {difference=afterChoice?.FirstMismatch(actual)});
         }
         if(previousRoot!=null)
         {
             if(TryReadyBeforeVictory(fresh,previousRoot,earlierPlan))
             {
-                if(earlierPlan!=null && completedInputs is [{Kind:"end"}])pendingReadyWork=priorWork;
                 routeDiverged=false;
                 return;
             }
-            if(PrepareOrderedMove(fresh,previousRoot,earlierPlan,activeOrder,terminal:true))
-            {
-                if(readyOnly && !canDeviate && previousRoot.TurnNumber==fresh.TurnNumber)
-                    pendingReadyWork=priorWork;
-                return;
-            }
+            if(PrepareOrderedMove(fresh,previousRoot,earlierPlan,activeOrder,terminal:true))return;
         }
         int used=0;
         if(shownLine!=null && activeOrder==null)
@@ -373,8 +394,11 @@ internal sealed partial class Advisor
         if(!exact && activeOrder==null && MatchesInputPrefix(shownLine,previousRoot))
         {
             used=completedInputs.Count;
-            if(used<=shownLine.Trail.Length && owner?.ReplayDirectory is {} directory)
-                RecordDrift(directory,shownLine.Trail[used-1].FirstMismatch(actual));
+            if(used<=shownLine.Trail.Length && shownLine.Trail[used-1].FirstMismatch(actual) is {} difference)
+            {
+                TraceRoute(board,"route_state_mismatch",new {difference,matchedSteps=used});
+                if(owner?.ReplayDirectory is {} directory)RecordDrift(directory,difference);
+            }
         }
         if(used>0)
         {
@@ -386,12 +410,7 @@ internal sealed partial class Advisor
             return;
         }
         if(TryContinueOpeningRoute())return;
-        if(previousRoot!=null && PrepareOrderedMove(fresh,previousRoot,earlierPlan,activeOrder,terminal:false))
-        {
-            if(readyOnly && !canDeviate && previousRoot.TurnNumber==fresh.TurnNumber)
-                pendingReadyWork=priorWork;
-            return;
-        }
+        if(previousRoot!=null && PrepareOrderedMove(fresh,previousRoot,earlierPlan,activeOrder,terminal:false))return;
         ClearRecommendations();
         // Test one nearby alternative only when the player actually deviates.
         // No end-turn, forced choice or potion is crossed, and an ambiguous
@@ -423,19 +442,27 @@ internal sealed partial class Advisor
                 return;
             }
         }
+        var readyOnly=shownLine is {Ending:{Verified:true,Victory:true}} candidate && previousRoot?.TurnNumber==fresh.TurnNumber &&
+            GoalResult.For(candidate.Ending) is {Kind:CombatGoal.Training,Escaped:false} &&
+            completedInputs is [{Kind:"card"}] && candidate.Steps.All(step=>step.EndTurn)?candidate:null;
         RejectLiveRoute(deviated:canDeviate);
+        if(readyOnly!=null)
+        {
+            pendingSuffix=readyOnly with {Trail=Array.Empty<KernelPlanningState>(),RoundReplay=null,FirstHp=null,
+                Kills=null,Rounds=null,Formations=null,BridgeAfter=0,JoinProof=null,RequireJoin=false,
+                OrderProof=null,RequireSameEnding=true,PackedResult=null};
+            pendingCheckVisible=true;
+        }
     }
 
     internal static bool HasDepartureEvidence(InteractiveSearch.Line? line,KernelSession? origin,IReadOnlyList<Played> inputs,
         IReadOnlyList<RouteDependencies.Edge>? dependencies=null)
     {
-        if(!inputs.Any(input=>input.Kind is "end" or "undo"))return inputs.Count!=0;
-        if(origin==null || line is not {HasVerifiedRoute:true})
-            return inputs.Any(input=>input.Kind is not ("end" or "undo"));
+        if(origin==null || line is not {HasVerifiedRoute:true} || inputs.All(input=>input.FollowedShownGuide))
+            return false;
 
-        // Readiness changes can be ordered differently from the replay. Only
-        // actions that a player still owed before their planned ready step
-        // can make that player's early ready a departure.
+        // Compare the executed prefix within each player's lane. A missing
+        // graph leaves inter-player order for replay to verify.
         int closing=Array.FindIndex(line.Steps,StartsTurn);
         int length=closing<0?line.Steps.Length:closing+1;
         var readySeats=new HashSet<ulong>();
@@ -625,9 +652,13 @@ internal sealed partial class Advisor
     }
 
     private int restarting;
+    private (KernelSession Root,PackedGameplaySearch.Input Input)? frozenOpeningInput;
+    private bool rebuildOpeningGraph;
     private void ClearSavedRoutes()
     {
         if(battleKey==null)return;
+        // A manual reset must follow any write already started for this profile.
+        CompleteRouteArchiveWrite(wait:true);
         localRoutes=LocalRouteSlots.ClearRoutes(LocalRouteSlots.FilePath,routeRole,battleKey,runKey,null);
         archiveError=null;
         clearSavedRoutesOnWrite=false;
@@ -635,7 +666,21 @@ internal sealed partial class Advisor
 
     private void RestartSearch()
     {
-        if(hudRoom==null || FollowingHost || System.Threading.Interlocked.Exchange(ref restarting,1)!=0)return;
+        if(hudRoom==null || FollowingHost)return;
+        if(CanSearchOpeningMenu(hudRoom))
+        {
+            restartOpeningMenu=true;requested=false;searchEnabled=true;manuallyPaused=false;pauseReason=null;nextHud=0;
+            TraceRoute(hudRoom,"opening_choice_restart",new {keptRoute=openingMenuPlan!=null});
+            return;
+        }
+        if(System.Threading.Interlocked.Exchange(ref restarting,1)!=0)return;
+        var practical=liveAdvisor!;
+        var openingIncumbent=ReferenceEquals(board,hudRoom) && root!=null?VerifiedRestartResult():null;
+        var liveIncumbent=IsCurrentLivePosition(practical,hudRoom) && !practical.pendingCheckVisible && !practical.routeDiverged
+            ? practical.VerifiedRestartResult():null;
+        TraceRoute(hudRoom,"restart",new {openingRound=root?.TurnNumber,liveRound=practical.root?.TurnNumber,
+            openingRoot=RouteTrace.RootId(root),liveRoot=RouteTrace.RootId(practical.root),
+            keptOpening=openingIncumbent!=null,keptLive=liveIncumbent!=null});
         ClearCaptureWarnings();tickError=null;
         requested=false;searchEnabled=true;manuallyPaused=false;pauseReason=null;nextHud=nextCheck=0;
         StopPlayback();CancelArchivedRoute();beforeReady.Clear();dependencyGraphs.Clear();
@@ -643,10 +688,13 @@ internal sealed partial class Advisor
         openingHistory.Clear();ClearLiveHistory();
         openingChanges.Reset();liveChanges.Reset();
         openingRouteHandoff=null;packedBattle=null;
+        rebuildOpeningGraph=true;
         openingPotion.Manual=livePotion.Manual=null;playbackCandidate=null;
         hud?.ResetLiveDisplay();window?.Panel.ResetLiveDisplay();
-        reuseSavedSearch=false;localRoutes=null;
-        if(battleKey!=null)
+        reuseSavedSearch=openingIncumbent!=null || liveIncumbent!=null;
+        if(reuseSavedSearch)clearSavedRoutesOnWrite=false;
+        else localRoutes=null;
+        if(battleKey!=null && !reuseSavedSearch)
         {
             clearSavedRoutesOnWrite=true;
             try{ClearSavedRoutes();}
@@ -655,14 +703,24 @@ internal sealed partial class Advisor
         }
         foreach(var side in new[]{this,liveAdvisor!})
         {
+            side.ClearRoundAdvance();
             side.CancelPausedRoute();side.CancelRetainedLiveRoute();
             side.engine?.RetireForRestart();side.engine=null;side.boundRoot=null;side.meter=new SimulationMeter();
-            side.savedResult=null;side.archivedSeed=null;side.pendingRouteArchive=null;
-            side.shownLine=side.pendingSuffix=side.lastPublication=null;
+            var incumbent=ReferenceEquals(side,this)?openingIncumbent:liveIncumbent;
+            var checkedLine=incumbent!=null && side.shownLine is {Ending:{Verified:true},Risks.Length:0} line &&
+                ReferenceEquals(line.Ending,incumbent.Ending)?line:null;
+            side.savedResult=incumbent;side.archivedSeed=null;side.pendingRouteArchive=null;
+            side.shownLine=side.pendingSuffix=checkedLine;
+            side.lastPublication=null;
+            if(incumbent?.Hud is {} plan)
+            {
+                dependencyGraphs.Restore(plan,incumbent.RoundGraphs);
+                if(checkedLine!=null && side.root!=null)dependencyGraphs.Track(plan,side.root,checkedLine);
+            }
             side.presentedSearch=null;
             side.ClearRecommendations();side.orderedMove=null;side.openingCursor=null;
             side.openingGuides.Clear();side.openingGuideRoot=null;
-            side.transitionPlan=null;side.pendingReadyWork=0;side.routeDiverged=side.pendingCheckVisible=side.pendingInputMatched=false;side.lastTrim=side.liveMessage="";
+            side.transitionPlan=null;side.routeDiverged=side.pendingCheckVisible=side.pendingInputMatched=false;side.lastTrim=side.liveMessage="";
             side.potions.Clear();side.displayedPotion=null;side.lastSaved=side.lastOffers=side.lastPromotions=null;
             side.running=false;side.activeTime.Stop();side.openingWanted=side.followWanted=false;
         }
@@ -675,6 +733,7 @@ internal sealed partial class Advisor
             slot.ActiveRecommendations=Array.Empty<KernelChoice>();
         }
         retainedOpening=null;var battle=exchange;var budget=Memory;
+        var practicalPosition=liveIncumbent!=null?practical.livePosition:null;
         InteractiveSearch.Dispatcher.Split(false);
         // Retire the old workers before clearing their tree and verified routes.
         // The real action tape and the evaluation weights remain available.
@@ -682,11 +741,15 @@ internal sealed partial class Advisor
             try
             {
                 battle?.ReleaseSearchGraph();budget.Trees.Reset();
-                GC.Collect(GC.MaxGeneration,GCCollectionMode.Forced,blocking:true,compacting:false);
+                if(openingIncumbent?.Seed is {} openingSeed)battle?.PublishOpening(openingSeed);
+                if(practicalPosition!=null && liveIncumbent?.Seed is {} liveSeed)battle?.PublishLive(practicalPosition,liveSeed);
             }
             finally{System.Threading.Volatile.Write(ref restarting,0);}
         });
     }
+
+    private OpeningResult? VerifiedRestartResult()
+        => savedResult is {Ending:{Verified:true},Seed:{Terminal:true},Risks.Length:0}?savedResult:null;
 
     private void UpdateInteractive(bool start)
     {
@@ -704,7 +767,8 @@ internal sealed partial class Advisor
         if(!running)
         {
             engine?.Pump(false);
-            if(Follow && owner?.searchEnabled==false)
+            if(Follow && owner is {} controller &&
+                (!controller.searchEnabled || SearchCapacity.OpeningPercent==100))
             {
                 CancelRetainedLiveRoute();
                 UpdatePausedRoute();
@@ -712,6 +776,8 @@ internal sealed partial class Advisor
             return;
         }
         if(Follow)ReadRetainedLiveRoute();
+        if(Follow && earlyOpeningSeed!=null && retainedLiveRoute is {Done:false} &&
+            savedResult?.Ending?.Verified!=true)return;
         bool memoryWaiting=Follow && owner?.Memory.Waiting(active:true)==true;
         if(memoryWaiting)UpdatePausedRoute();
         var resumedInput=pausedRoute is {} paused && ReferenceEquals(paused.Root,root)?paused.Packed:null;
@@ -720,8 +786,21 @@ internal sealed partial class Advisor
         {
             var first=owner??this;
             string? captureError=null;
-            var packed=resumedInput??PackedGameplaySearch.Capture(board,root,pendingSuffix,
-                memory:first.Memory,battle:first.packedBattle,onUnavailable:error=>captureError=error);
+            var packed=resumedInput;
+            if(!Follow && frozenOpeningInput is {} opening && ReferenceEquals(opening.Root,root))
+            {
+                packed=rebuildOpeningGraph?PackedGameplaySearch.RestartFrom(opening.Input,first.Memory):opening.Input;
+                rebuildOpeningGraph=false;
+            }
+            else if(packed==null)
+            {
+                // A frozen native opening must never be paired with a fresh
+                // packed capture of the room after its actions have changed.
+                if(!Follow && board!=null && BoardStamp(board)!=stamp)return;
+                packed=PackedGameplaySearch.Capture(board,root,pendingSuffix,
+                    memory:first.Memory,battle:first.packedBattle,onUnavailable:error=>captureError=error);
+                if(!Follow)rebuildOpeningGraph=false;
+            }
             BindInteractive(root,packed,captureError);
         }
         var update=engine!.Latest;
@@ -730,7 +809,12 @@ internal sealed partial class Advisor
             var previous=presentedSearch;
             if(update.Error!=previous?.Error)
             {
-                if(update.Error!=null)GD.PrintErr("[CoopSolver] "+update.Error);
+                if(update.Error!=null)
+                {
+                    GD.PrintErr("[CoopSolver] "+update.Error);
+                    TraceRoute(board,"search_error",new {error=update.Error,generation,rootRound=root.TurnNumber,
+                        visits=meter.Actions,hasResult=update.Result!=null,hasPreview=update.Preview!=null});
+                }
                 (owner??this).nextHud=0;
             }
             // All renderers run on this thread. Publish the exact output
@@ -739,9 +823,10 @@ internal sealed partial class Advisor
                 previous.Preview is {VerifiedPrefix:true} confirmed
                 ? update with {Preview=confirmed}
                 : update;
-            if(previous?.Exhausted!=update.Exhausted || previous?.MinimumLossProven!=update.MinimumLossProven)
+            if(previous?.Exhausted!=update.Exhausted || previous?.MinimumLossProven!=update.MinimumLossProven ||
+                previous?.LossBounds!=update.LossBounds)
                 (owner??this).nextHud=0;
-            ReadRequestedSuffix(update.RequestedSuffixVerified,update.SuffixFailed);
+            ReadRequestedSuffixFailure(update.SuffixFailed);
             if(update.Preview is {} preview && !ReferenceEquals(lastPreviewLine,preview))
                 (owner??this).nextHud=0;
             if(update.Result is {} line && !ReferenceEquals(lastPublication,line))
@@ -752,7 +837,7 @@ internal sealed partial class Advisor
             if(update.RequestedSuffixVerified && pendingCheckVisible)
             {
                 pendingCheckVisible=false;
-                if(lastTrim.Length>0)liveMessage=lastTrim.Split('·')[0]+"· 已复算可继续执行的步骤";
+                if(lastTrim.Length>0)liveMessage=lastTrim.Split('·')[0]+"· 已复核可继续执行的步骤";
                 (owner??this).nextHud=0;
             }
         }
@@ -763,29 +848,33 @@ internal sealed partial class Advisor
 
     private void BindInteractive(KernelSession current,PackedGameplaySearch.Input? packedInput,string? captureError=null)
     {
-        boundRoot=current;generation++;lastPublication=null;presentedSearch=null;
-        engine??=new InteractiveSearch();
-        var first=owner??this;
-        if(Follow && livePosition!=null)first.exchange?.Track(livePosition,meter);
-        if(packedInput?.Battle is {} retained)first.packedBattle=retained;
-        engine.Bind(generation,current,Follow,meter,pendingSuffix,first.Memory,packedInput,captureError);
+        BindSearchRoot(current,packedInput,pendingSuffix,captureError,attachWitness:true);
         pendingSuffix=null;
     }
 
-    private void ReadRequestedSuffix(bool verified,bool failed)
+    private void BindSearchRoot(KernelSession current,PackedGameplaySearch.Input? packedInput,
+        InteractiveSearch.Line? suffix,string? captureError=null,bool attachWitness=false)
     {
-        if(failed)
-        {
-            if(pendingCheckVisible)RejectLiveRoute(deviated:!pendingInputMatched);
-            pendingReadyWork=0;
-            return;
-        }
-        if(verified && pendingReadyWork>0)
-        {
-            meter.PreserveVerifiedReadyWork(pendingReadyWork);
-            pendingReadyWork=0;
-            (owner??this).nextHud=0;
-        }
+        boundRoot=current;generation++;lastPublication=null;presentedSearch=null;
+        engine??=new InteractiveSearch();
+        var first=owner??this;
+        if(attachWitness && Follow && livePosition!=null)first.exchange?.Track(livePosition,meter);
+        if(!Follow && packedInput!=null)frozenOpeningInput=(current,packedInput);
+        if(packedInput?.Battle is {} retained)first.packedBattle=retained;
+        TraceRoute(board,"search_bind",new {
+            generation,boundRoot=RouteTrace.RootId(current),replayRound=current.TurnNumber,
+            packedRound=packedInput?.Root.HotRoot.RootState.PlayerTurnNumber,
+            remoteLayout=packedInput?.Battle?.LayoutId,hasSuffix=suffix!=null,captureError
+        });
+        engine.Bind(generation,current,Follow,meter,suffix,first.Memory,packedInput,captureError);
+    }
+
+    private void ReadRequestedSuffixFailure(bool failed)
+    {
+        if(!failed || !pendingCheckVisible)return;
+        TraceRoute(board,"route_suffix_rejected",new {matchedInputs=pendingInputMatched,
+            steps=shownLine?.Steps.Length,reason=liveMessage,generation,board=board==null?null:TraceBoardState(board)});
+        RejectLiveRoute(deviated:!pendingInputMatched);
     }
 
     private void RenderLine(InteractiveSearch.Line value)
@@ -793,7 +882,7 @@ internal sealed partial class Advisor
         if(value.Ending is not {Verified:true})return;
         var record=RouteRecord(value);
         var model=record.Hud!;var seed=record.Seed;
-        if(!record.Improves(savedResult))
+        if(!record.Improves(savedResult,recommending:true))
         {
             if(shownLine==null && savedResult?.Seed!=null && seed!=null &&
                 savedResult.Seed.Steps.Length==seed.Steps.Length && record.Route==savedResult.Route)
@@ -807,6 +896,10 @@ internal sealed partial class Advisor
             }
             return;
         }
+        // An already queued input can still refer to the route shown just
+        // before this position's pending suffix finished replaying.
+        if(Follow && pendingCheckVisible && shownLine is {Ending.Verified:true} previous)
+            RememberRecommendation(previous);
         RememberRecommendation(value);RememberOpeningGuide(value);
         ReuseConfirmedRound(model,value);
         if(preparedNextPlan is {} prepared && root!=null && root.TurnNumber>=preparedNextRound)
@@ -817,7 +910,7 @@ internal sealed partial class Advisor
         bool reconciled=pendingCheckVisible && lastTrim.Length>0;
         orderedMove=null;transitionPlan=null;routeDiverged=pendingCheckVisible=pendingInputMatched=false;
         shownLine=value;(owner??this).nextHud=0;
-        liveMessage=Follow?(reconciled?lastTrim.Split('·')[0]+"· 已复算可继续执行的步骤":"当前盘面已复算"):"";
+        liveMessage=Follow?(reconciled?lastTrim.Split('·')[0]+"· 已复核可继续执行的步骤":"当前盘面已复核"):"";
         Publish(record);
     }
 
@@ -845,9 +938,11 @@ internal sealed partial class Advisor
             int deltaTurn=value.FirstHp==null?0:value.Rounds?.FirstOrDefault(r=>r.Round==rootRound)?.Loss.ElementAtOrDefault(i)??startHp[i]-value.FirstHp[i]+DeathSaves.Events(value.Rounds,p.NetId,rootRound).Sum(e=>e.Hp);
             string turn=value.FirstHp==null?"":(deltaTurn>=0?$"本轮扣血 {deltaTurn}":$"本轮净回复 {-deltaTurn}")+"  ·  ";
             int recovered=value.Rounds?.Sum(r=>r.Recovered?.ElementAtOrDefault(i)??0)??0;
-            string recovery=recovered>0?$"  ·  回 {recovered} 血":"";
-            string remaining=value.Ending?.Victory==true && participants.Length>1 && value.Hp[i]==0?"胜后复活，余 1 血":$"剩 {value.Hp[i]} 血";
-            return $"{p.Character.Title.GetFormattedText()}   {turn}至路线末{change}{recovery}  ·  {remaining}"+string.Concat(revives.Select(e=>$"  ·  {DeathSaves.Name(e)}复活 +{e.Hp}"));
+            bool onlyRevivedPoint=recovered==1 && revives.Any(e=>e.Hp==1);
+            string recovery=recovered>0 && !onlyRevivedPoint?$"  ·  回 {recovered} 血":"";
+            string remaining=value.Ending?.Victory==true && participants.Length>1 && value.Hp[i]==0?"胜后复活":$"剩 {value.Hp[i]} 血";
+            string revival=string.Concat(revives.Select(e=>$"  ·  {DeathSaves.Name(e)}复活"+(e.Hp>1?$" +{e.Hp}":"")));
+            return $"{p.Character.Title.GetFormattedText()}   {turn}至路线末{change}{recovery}  ·  {remaining}{revival}";
         }));
         string summary=$"{label}  ·  第 {value.EndTurn} 回合（距当前 {rounds} 回合）\n{health}\n"+
             $"用药 {value.Steps.Count(a=>a.Potion!=null)+participants.Sum(p=>DeathSaves.Events(value.Rounds,p.NetId).Count(e=>e.Potion))} 瓶 · 余 {value.Bottles} 瓶   |   {value.Steps.Length} 步"+

@@ -1,0 +1,485 @@
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotRootBuilder.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotRootBuilder.cs
+index 5d81b9c..137f05c 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotRootBuilder.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotRootBuilder.cs
+@@ -163,16 +163,18 @@ internal static partial class HotRootBuilder
+     // =========================================================================
+     // Entry point 1: Main-thread capture from live CombatState (Gate A/B)
+     // =========================================================================
+-    public static HotRootBundle BuildFromLive(CombatState state, Player? perspective = null, HotRules? retainedRules = null)
++    public static HotRootBundle BuildFromLive(CombatState state, Player? perspective = null,
++        HotRules? retainedRules = null, bool ignoreLongTermRewards = false, BattleDamageSnapshot? activity = null)
+     {
+-        var candidate = BuildLiveCore(state,perspective,retainedRules);
++        var candidate = BuildLiveCore(state,perspective,retainedRules,ignoreLongTermRewards,activity);
+         if (retainedRules == null || ReferenceEquals(candidate.Rules,retainedRules))
+             return candidate;
+         // An incompatible capture keeps the original import order and definitions.
+-        return BuildLiveCore(state,perspective,null);
++        return BuildLiveCore(state,perspective,null,ignoreLongTermRewards,activity);
+     }
+ 
+-    private static HotRootBundle BuildLiveCore(CombatState state, Player? perspective, HotRules? retainedRules)
++    private static HotRootBundle BuildLiveCore(CombatState state, Player? perspective, HotRules? retainedRules,
++        bool ignoreLongTermRewards,BattleDamageSnapshot? activity)
+     {
+         ArgumentNullException.ThrowIfNull(state);
+         VanillaRootGate.ValidateVanillaOnly(state);
+@@ -183,7 +185,7 @@ internal static partial class HotRootBuilder
+             ?? throw new InvalidOperationException("玩家没有战斗状态。");
+ 
+         BuilderContext ctx = new();
+-        ctx.PreRegisterCatalogPowersAndOrbs();
++        ctx.PreRegisterCombatDefinitions();
+         if (retainedRules != null)
+             ctx.SeedDefinitions(retainedRules);
+ 
+@@ -212,6 +214,11 @@ internal static partial class HotRootBuilder
+         int baseMaxEnergy = player.MaxEnergy;
+         hot.Counters[(int)HotCounterSlot.BaseMaxEnergy] = baseMaxEnergy;
+         hot.Counters[(int)HotCounterSlot.BaseHandDraw] = 5;
++        if (activity is {} history)
++        {
++            hot.Counters[(int)HotCounterSlot.PlayerCumulativeHpLost]=history.HpLostSoFar;
++            hot.Counters[(int)HotCounterSlot.PlayerRecoveredHp]=history.HpRecoveredOrGainedSoFar;
++        }
+ 
+         HotCombatFlags combatFlags = HotCombatFlags.IsInProgress | HotCombatFlags.PlayerHooksActive;
+         if (pcs.Phase is PlayerTurnPhase.Start or PlayerTurnPhase.AutoPrePlay)
+@@ -383,7 +390,7 @@ internal static partial class HotRootBuilder
+         var postCombatHeal=PostCombatRelicHealProfile.Capture(player.Relics);
+         int postUncondHeal=postCombatHeal.UnconditionalHeal, postWoundHeal=postCombatHeal.WoundedHeal,
+             postWoundPct=postCombatHeal.WoundedHpPercent;
+-        int madScienceUpgradeCapacity = MadScienceGrowth.CaptureRemainingCapacity(player);
++        int madScienceUpgradeCapacity = ignoreLongTermRewards ? 0 : MadScienceGrowth.CaptureRemainingCapacity(player);
+ 
+         List<HotActiveRelic> activeRelics = [];
+         List<ushort> activeRelicDefIds = [];
+@@ -627,7 +634,6 @@ internal static partial class HotRootBuilder
+             activeRelicDefIds,
+             relicDefIdToStateSlot,
+             rulesSnapshot,
+-            encounterGoldForfeited,
+             baseMaxEnergy,
+             baseOrbSlotCount,
+             enemySlotNames,
+@@ -682,6 +688,36 @@ internal static partial class HotRootBuilder
+     // =========================================================================
+     // Finalization: build immutable HotRules + O(1) lookup tables + coverage
+     // =========================================================================
++    internal static bool HasHealingOrUnknownGeneration(in CombatHotState state,HotRules rules)
++    {
++        for (int i=0;i<state.TotalCardCount;i++)
++        {
++            var card=rules.Cards[state.Cards[i].CardDefId];
++            if (card.CanHealPlayer || card.CanGenerateUnknown)return true;
++        }
++        for (int i=0;i<state.PowerCount;i++)
++        {
++            var power=state.Powers[i];
++            if (power.OwnerSlot!=0 || power.Amount==0)continue;
++            var definition=rules.Powers[power.PowerDefId];
++            if (definition.CanHealPlayer || PowerCanGenerateUnknownInCombat(definition.PowerId))return true;
++        }
++        bool setup=state.PlayerTurnNumber==0 ||
++            state.PlayerTurnNumber==1 && (state.CombatFlags & HotCombatFlags.PendingTurnSetup)!=0;
++        foreach (var relic in rules.ActiveRelics)
++        {
++            var definition=rules.Relics[relic.RelicDefId];
++            if ((definition.CanHealPlayer || definition.CanGenerateUnknown) &&
++                RelicCanHealOrGenerateRemainingInCombat(in state,in relic,definition,setup))return true;
++        }
++        for (int i=0;i<state.PotionSlotCount;i++)
++        {
++            ushort id=state.Potions[i];
++            if (id!=0 && (rules.Potions[id].CanHealPlayer || rules.Potions[id].CanGenerateUnknown))return true;
++        }
++        return false;
++    }
++
+     // Zero denotes an unresolved card, including before the native combat registry is ready.
+     private static int CaptureCombatCardId(CardModel card)
+         => MegaCrit.Sts2.Core.GameActions.Multiplayer.NetCombatCardDb.Instance.TryGetCardId(card,out uint id)
+@@ -694,7 +730,6 @@ internal static partial class HotRootBuilder
+         List<ushort> activeRelicDefIds,
+         Dictionary<ushort, byte> relicDefIdToStateSlot,
+         HotCombatRulesSnapshot rulesSnapshot,
+-        bool encounterGoldForfeited,
+         int baseMaxEnergy,
+         byte baseOrbSlotCount,
+         string[] enemySlotNames,
+@@ -824,45 +859,6 @@ internal static partial class HotRootBuilder
+                 afflDefIdByAfflId[idx] = ctx.Afflictions[i].DefId;
+         }
+ 
+-        // Compute conservative 2-bit certified HP incumbent flag across active combat entities
+-        bool hasAnyHealOrUnknown = false;
+-        for (int i = 0; i < totalCards && !hasAnyHealOrUnknown; i++)
+-        {
+-            HotCardDef cd = ctx.Cards[hot.Cards[i].CardDefId];
+-            if (cd.CanHealPlayer || cd.CanGenerateUnknown)
+-                hasAnyHealOrUnknown = true;
+-        }
+-        for (int i = 0; i < hot.PowerCount && !hasAnyHealOrUnknown; i++)
+-        {
+-            if (hot.Powers[i].OwnerSlot != 0 || hot.Powers[i].Amount == 0)
+-                continue;
+-            HotPowerDef pd = ctx.Powers[hot.Powers[i].PowerDefId];
+-            if (pd.CanHealPlayer || PowerCanGenerateUnknownInCombat(pd.PowerId))
+-                hasAnyHealOrUnknown = true;
+-        }
+-        bool turn1SetupPending = hot.PlayerTurnNumber == 0
+-            || (hot.PlayerTurnNumber == 1 && (hot.CombatFlags & HotCombatFlags.PendingTurnSetup) != 0);
+-        for (int i = 0; i < activeRelics.Count && !hasAnyHealOrUnknown; i++)
+-        {
+-            HotActiveRelic ar = activeRelics[i];
+-            HotRelicDef rd = ctx.Relics[ar.RelicDefId];
+-            if ((rd.CanHealPlayer || rd.CanGenerateUnknown)
+-                && RelicCanHealOrGenerateRemainingInCombat(in hot, in ar, rd, turn1SetupPending))
+-            {
+-                hasAnyHealOrUnknown = true;
+-            }
+-        }
+-        for (int s = 0; s < hot.PotionSlotCount && !hasAnyHealOrUnknown; s++)
+-        {
+-            ushort pId = hot.Potions[s];
+-            if (pId != 0)
+-            {
+-                HotPotionDef pt = ctx.Potions[pId];
+-                if (pt.CanHealPlayer || pt.CanGenerateUnknown)
+-                    hasAnyHealOrUnknown = true;
+-            }
+-        }
+-
+         HotCoverageManifest coverage = BuildCoverageManifest(ctx, in hot, activeRelics);
+ 
+         ushort burningBloodId = relicDefIdByRelicId[(int)HotRelicId.BurningBlood];
+@@ -906,7 +902,6 @@ internal static partial class HotRootBuilder
+             UnlockedPotionPool = pools.UnlockedPotions,
+             UnlockedCharacterPoolsByDomain = pools.UnlockedCharPoolsByDomain,
+             Dominion = HotMonsterCatalog.FindDominionByEntry(rulesSnapshot.DominionId),
+-            HasAnyHealOrUnknownGeneration = hasAnyHealOrUnknown,
+             HasRenewablePotionShapedRock = hasRenewablePotionShapedRock,
+             IsFurCoatActiveInCurrentRoom = isFurCoatActiveInCurrentRoom,
+             IsBossEncounter = isBoss,
+@@ -934,7 +929,6 @@ internal static partial class HotRootBuilder
+             StaticRelicHookMask = staticRelicHookMask,
+             RulesSnapshot = rulesSnapshot,
+             MaxHandSize = hot.MaxHandSize,
+-            EncounterGoldForfeited = encounterGoldForfeited,
+             BaseMaxEnergy = baseMaxEnergy,
+             BaseHandDraw = 5,
+             BaseOrbSlotCount = baseOrbSlotCount,
+@@ -2440,7 +2434,7 @@ internal static partial class HotRootBuilder
+             seededPotionCount=Potions.Count;
+         }
+ 
+-        public void PreRegisterCatalogPowersAndOrbs()
++        public void PreRegisterCombatDefinitions()
+         {
+             // Pre-register ALL 304 vanilla powers at exact (ushort)HotPowerId indices (1..Count-1)
+             // with canonical semantic DynamicVars so newly applied powers serialize with exact ContinuationStamp parity.
+@@ -2481,6 +2475,19 @@ internal static partial class HotRootBuilder
+             EnsureOrbDef(ModelDb.Orb<DarkOrb>());
+             EnsureOrbDef(ModelDb.Orb<PlasmaOrb>());
+             EnsureOrbDef(ModelDb.Orb<GlassOrb>());
++
++            // Establish IDs before importing any cards that already carry
++            // afflictions or enchantments after a combat action.
++            EnsureAfflictionDef(ModelDb.Affliction<MegaCrit.Sts2.Core.Models.Afflictions.Bound>());
++            EnsureAfflictionDef(ModelDb.Affliction<MegaCrit.Sts2.Core.Models.Afflictions.Entangled>());
++            EnsureAfflictionDef(ModelDb.Affliction<MegaCrit.Sts2.Core.Models.Afflictions.Galvanized>());
++            EnsureAfflictionDef(ModelDb.Affliction<MegaCrit.Sts2.Core.Models.Afflictions.Hexed>());
++            EnsureAfflictionDef(ModelDb.Affliction<MegaCrit.Sts2.Core.Models.Afflictions.Ringing>());
++            EnsureAfflictionDef(ModelDb.Affliction<MegaCrit.Sts2.Core.Models.Afflictions.Smog>());
++            EnsureAfflictionDef(ModelDb.Affliction<MegaCrit.Sts2.Core.Models.Afflictions.Tainted>());
++            foreach(var enchantment in ModelDb.DebugEnchantments.Where(model=>model.GetType().Assembly==typeof(EnchantmentModel).Assembly)
++                .OrderBy(model=>model.Id.Entry,StringComparer.Ordinal))
++                EnsureEnchantmentDef(enchantment);
+         }
+ 
+         public ushort EnsurePowerDefById(HotPowerId powerId)
+@@ -3336,17 +3343,6 @@ internal static partial class HotRootBuilder
+             EnsureCanonicalCardDef(ModelDb.Card<Amnesia>());
+ #endif
+ 
+-            // Pre-register all 7 canonical STS2 0.113.1 afflictions and mid-combat-applied enchantments (Inky)
+-            // so mid-combat GetAfflictionDefId / GetEnchantmentDefId lookups never silently return 0.
+-            EnsureAfflictionDef(ModelDb.Affliction<MegaCrit.Sts2.Core.Models.Afflictions.Bound>());
+-            EnsureAfflictionDef(ModelDb.Affliction<MegaCrit.Sts2.Core.Models.Afflictions.Entangled>());
+-            EnsureAfflictionDef(ModelDb.Affliction<MegaCrit.Sts2.Core.Models.Afflictions.Galvanized>());
+-            EnsureAfflictionDef(ModelDb.Affliction<MegaCrit.Sts2.Core.Models.Afflictions.Hexed>());
+-            EnsureAfflictionDef(ModelDb.Affliction<MegaCrit.Sts2.Core.Models.Afflictions.Ringing>());
+-            EnsureAfflictionDef(ModelDb.Affliction<MegaCrit.Sts2.Core.Models.Afflictions.Smog>());
+-            EnsureAfflictionDef(ModelDb.Affliction<MegaCrit.Sts2.Core.Models.Afflictions.Tainted>());
+-            EnsureEnchantmentDef(ModelDb.Enchantment<MegaCrit.Sts2.Core.Models.Enchantments.Inky>());
+-
+             ushort[] RegisterPool(IEnumerable<CardModel> src)
+             {
+                 List<ushort> ids = [];
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotRuleLayout.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotRuleLayout.cs
+index 4105695..f91427e 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotRuleLayout.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotRuleLayout.cs
+@@ -77,8 +77,6 @@ internal static class HotRuleLayout
+             return nameof(HotRules.UnlockedCharacterPoolsByDomain);
+         if (!(SameValue(left.Dominion, right.Dominion)))
+             return nameof(HotRules.Dominion);
+-        if (!(SameValue(left.HasAnyHealOrUnknownGeneration, right.HasAnyHealOrUnknownGeneration)))
+-            return nameof(HotRules.HasAnyHealOrUnknownGeneration);
+         if (!(SameValue(left.HasRenewablePotionShapedRock, right.HasRenewablePotionShapedRock)))
+             return nameof(HotRules.HasRenewablePotionShapedRock);
+         if (!(SameValue(left.IsFurCoatActiveInCurrentRoom, right.IsFurCoatActiveInCurrentRoom)))
+@@ -133,8 +131,6 @@ internal static class HotRuleLayout
+             return nameof(HotRules.RulesSnapshot);
+         if (!(SameValue(left.MaxHandSize, right.MaxHandSize)))
+             return nameof(HotRules.MaxHandSize);
+-        if (!(SameValue(left.EncounterGoldForfeited, right.EncounterGoldForfeited)))
+-            return nameof(HotRules.EncounterGoldForfeited);
+         if (!(SameValue(left.BaseMaxEnergy, right.BaseMaxEnergy)))
+             return nameof(HotRules.BaseMaxEnergy);
+         if (!(SameValue(left.BaseHandDraw, right.BaseHandDraw)))
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotRules.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotRules.cs
+index 9202122..3add68b 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotRules.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotRules.cs
+@@ -55,7 +55,6 @@ internal sealed class HotRules
+ 
+     // Encounter & search pruning metadata
+     public HotDominionId Dominion { get; init; }
+-    public bool HasAnyHealOrUnknownGeneration { get; init; }
+     public bool HasRenewablePotionShapedRock { get; init; }
+     public bool IsFurCoatActiveInCurrentRoom { get; init; }
+     public bool IsBossEncounter { get; init; }
+@@ -90,7 +89,6 @@ internal sealed class HotRules
+     public string? DominionId => RulesSnapshot.DominionId;
+     public bool HasMurderousModifier => RulesSnapshot.HasMurderousModifier;
+     public required byte MaxHandSize { get; init; }
+-    public required bool EncounterGoldForfeited { get; init; }
+     public required int BaseMaxEnergy { get; init; }
+     public required int BaseHandDraw { get; init; }
+     public byte BaseOrbSlotCount { get; init; }
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotEvaluator.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotEvaluator.cs
+index 340aa19..c1c13f7 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotEvaluator.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotEvaluator.cs
+@@ -773,8 +773,8 @@ internal static class HotEvaluator
+                 emptyPotionSlots++;
+         }
+ 
+-        int hpLost = s.Counters[(int)HotCounterSlot.PlayerCumulativeHpLost];
+-        int hpRecovered = s.Counters[(int)HotCounterSlot.PlayerRecoveredHp];
++        int hpLost = Math.Max(0,s.Counters[(int)HotCounterSlot.PlayerCumulativeHpLost]-policy.InitialCumulativeHpLost);
++        int hpRecovered = Math.Max(0,s.Counters[(int)HotCounterSlot.PlayerRecoveredHp]-policy.InitialRecoveredHp);
+         int deathSaveHp = s.DeathSaveRelicHpRestored + s.DeathSavePotionHpRestored;
+         int stolen = Math.Max(0, s.OutstandingStolenGold) + Math.Max(0, s.OutstandingStolenCards);
+         bool forfeitsGold = (s.CombatFlags & HotCombatFlags.EncounterGoldForfeited) != 0;
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotRouteQuality.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotRouteQuality.cs
+index 54f7ee6..371ad2a 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotRouteQuality.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotRouteQuality.cs
+@@ -107,6 +107,8 @@ internal readonly struct HotSearchPolicy
+     public readonly bool HasPaidEntropicBrew;
+     public readonly bool HasRenewablePotionShapedRock;
+     public readonly bool HasAnyHealOrUnknownGeneration;
++    public readonly int InitialCumulativeHpLost;
++    public readonly int InitialRecoveredHp;
+     public readonly bool HasPureGrowthTargets;
+     public readonly bool HasRelicTargets;
+     public readonly bool HasAnyStrategyTargets;
+@@ -191,7 +193,10 @@ internal readonly struct HotSearchPolicy
+         BattlePotionsUsedSoFar = battleDamage.PotionsUsedSoFar;
+         AcceptableBattleHpLoss = policy.AcceptableBattleHpLoss;
+         HasRenewablePotionShapedRock = root.HasRenewablePotionShapedRock || rules.HasRenewablePotionShapedRock;
+-        HasAnyHealOrUnknownGeneration = rules.HasAnyHealOrUnknownGeneration;
++        HasAnyHealOrUnknownGeneration = TeamPotions?.HasHealingOrUnknownGeneration
++            ?? HotRootBuilder.HasHealingOrUnknownGeneration(in rootState,rules);
++        InitialCumulativeHpLost = rootState.Counters[(int)HotCounterSlot.PlayerCumulativeHpLost];
++        InitialRecoveredHp = rootState.Counters[(int)HotCounterSlot.PlayerRecoveredHp];
+         IgnoreLongTermRewards = policy.IgnoreLongTermRewards;
+         EffectiveGrowthBudgets = policy.EffectiveGrowthBudgets;
+ 
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotTeamPotionPolicies.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotTeamPotionPolicies.cs
+index ca234fc..167cd3c 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotTeamPotionPolicies.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotTeamPotionPolicies.cs
+@@ -23,6 +23,7 @@ internal sealed class HotTeamPotionPolicies
+         HasForcedDirectives=actors.Any(actor=>actor.Policy.HasForcedDirectives);
+         HasHardConstraints=actors.Any(actor=>actor.Policy.HasHardPotionConstraint);
+         HasPaidOptionalPotions=actors.Any(actor=>actor.Policy.PaidOptionalPotionCount>0);
++        HasHealingOrUnknownGeneration=actors.Any(actor=>actor.Policy.HasAnyHealOrUnknownGeneration);
+     }
+ 
+     internal Actor ForSeat(int seat) => actors[seat];
+@@ -32,6 +33,7 @@ internal sealed class HotTeamPotionPolicies
+     internal bool HasForcedDirectives {get;}
+     internal bool HasHardConstraints {get;}
+     internal bool HasPaidOptionalPotions {get;}
++    internal bool HasHealingOrUnknownGeneration {get;}
+ 
+     internal static HotTeamPotionPolicies Capture(CombatState room, HotTeamState team,
+         SearchPolicySnapshot template, IReadOnlyList<PotionStrategySnapshot> strategies,
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs
+index d5b2839..f1365de 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs
+@@ -138,7 +138,6 @@ internal static class HotMonsters
+                         ref fullyBlockedAnyHit,
+                         playerUnblockedHits,
+                         ref suckTriggeredHits);
+-                    s.Enemies[slot].CreatureAttacksThisTurn++;
+                     scratch.AttackActive = false;
+ 
+                     if (scratch.NeedsChoice)
+@@ -877,7 +876,6 @@ internal static class HotMonsters
+                     targetSlot: 0,
+                     baseDamage: steamDamage,
+                     isPoweredAttack: true);
+-                s.Enemies[slot].CreatureAttacksThisTurn++;
+                 scratch.AttackActive = false;
+             }
+             finally
+@@ -3288,13 +3286,16 @@ internal static class HotMonsters
+         }
+         byte newOwnerSlot = (byte)(3 + newSlot);
+ 
++        // Native CreateCreature rolls its unique base HP first, then
++        // applies the encounter's multiplayer scaling to every new enemy.
++        int initialHp=s.TeamSize>1?(int)(baseHp*(decimal)s.TeamSize*rules.EnemyPowerMultiplier):baseHp;
+         ref HotEnemy enemy = ref s.Enemies[newSlot];
+         enemy = default;
+         enemy.Vital = new HotCreature
+         {
+             CombatId = overrideCombatId != 0 ? overrideCombatId : s.NextCreatureId++,
+-            CurrentHp = baseHp,
+-            MaxHp = baseHp,
++            CurrentHp = initialHp,
++            MaxHp = initialHp,
+             Block = 0,
+             Flags = HotCreatureFlags.Alive | HotCreatureFlags.ActiveInRoster,
+             SlotIdx = newOwnerSlot,
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Monsters.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Monsters.cs
+index ea9a18b..32d5ee2 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Monsters.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Monsters.cs
+@@ -69,7 +69,6 @@ internal static partial class HotCombatEngine
+                                 baseDamage: atk.BaseDamage,
+                                 isPoweredAttack: true);
+                         }
+-                        s.Enemies[enemySlot].CreatureAttacksThisTurn++;
+                         scratch.AttackActive = false;
+                     }
+                     finally
+@@ -112,7 +111,6 @@ internal static partial class HotCombatEngine
+                             baseDamage: node.BaseDamage,
+                             isPoweredAttack: true);
+                     }
+-                    s.Enemies[enemySlot].CreatureAttacksThisTurn++;
+                     scratch.AttackActive = false;
+                 }
+                 finally
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Turn.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Turn.cs
+index 99cd21e..119277c 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Turn.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Turn.cs
+@@ -515,7 +515,6 @@ internal static partial class HotCombatEngine
+         {
+             byte enemySlot = s.ActiveEnemyRoster[i];
+             actingEnemies[i] = enemySlot;
+-            s.Enemies[enemySlot].CreatureAttacksThisTurn = 0;
+         }
+ 
+         SnapshotTurnStartPowerAmounts(ref s, rules, enemySide: true);
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotStatePacker.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotStatePacker.cs
+index 225823f..8166e4b 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotStatePacker.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotStatePacker.cs
+@@ -90,6 +90,7 @@ internal static unsafe class HotStatePacker
+         {
+             ref HotEnemy enemy = ref s.Enemies[i];
+             enemy.Vital.Pad = 0;
++            enemy.Pad = 0;
+             int recentCount = Math.Min((int)enemy.RecentMoveCount, HotLimits.MaxMonsterRecentMoves);
+             for (int r = recentCount; r < HotLimits.MaxMonsterRecentMoves; r++)
+                 enemy.RecentMoves[r] = 0;
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotStructs.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotStructs.cs
+index dbf16cf..7193247 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotStructs.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotStructs.cs
+@@ -122,7 +122,7 @@ internal struct HotEnemy
+     public byte SteamPhase;                 // 1 B  (26)
+     public byte RecentMoveCount;            // 1 B  (27)
+     public short PoweredHitsFromPlayer;     // 2 B  (28..30)
+-    public short CreatureAttacksThisTurn;   // 2 B  (30..32)
++    public ushort Pad;                      // 2 B  (30..32)
+     public ulong EverUsedMovesMask;         // 8 B  (32..40)
+     public HotByte8 RecentMoves;            // 8 B  (40..48)
+     public HotInt4 AiRegs;                  // 16 B (48..64)
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.Search.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.Search.cs
+index 3993291..ba459b1 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.Search.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.Search.cs
+@@ -81,6 +81,20 @@ internal sealed partial class HotTeamState
+         return true;
+     }
+ 
++    internal HotTeamState? RebindEquivalentRules(HotTeamState basis)
++    {
++        if (seats.Length!=basis.seats.Length)return null;
++        for (int seat=0;seat<seats.Length;seat++)
++            if (HotRuleLayout.FirstDifference(basis.seats[seat].Rules,seats[seat].Rules)!=null)
++                return null;
++
++        var rebound=(HotTeamState)MemberwiseClone();
++        rebound.seats=(Seat[])seats.Clone();
++        for (int seat=0;seat<seats.Length;seat++)
++            rebound.seats[seat]=seats[seat] with {Rules=basis.seats[seat].Rules};
++        return rebound;
++    }
++
+     internal int[] PartyPostCombatHp()
+         => PartyVictoryHealth().Select(seat=>seat.RunHp).ToArray();
+ 
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
+index 43759ad..ca82f99 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
+@@ -146,29 +146,33 @@ internal sealed partial class HotTeamState
+ 
+     // Called by the first SetupPlayerTurn prefix, after native clocks and
+     // block clearing and before any player's personal preparation.
+-    internal static HotTeamState CaptureBeforeOpeningSetup(CombatState room, Player firstPlayer)
++    internal static HotTeamState CaptureBeforeOpeningSetup(CombatState room, Player firstPlayer,
++        bool ignoreLongTermRewards = false, IReadOnlyList<BattleDamageSnapshot>? activity = null)
+     {
+         if (room.RoundNumber != 1 || room.CurrentSide != CombatSide.Player ||
+             !ReferenceEquals(room.Players[0], firstPlayer) ||
+             room.Players.Any(player => player.PlayerCombatState is not
+                 { Phase: PlayerTurnPhase.Start, TurnNumber: 1 }))
+             throw new InvalidOperationException("A party opening must be captured before its first setup.");
+-        var opening = Capture(room);
++        var opening = Capture(room,ignoreLongTermRewards:ignoreLongTermRewards,activity:activity);
+         opening.beforeOpeningSetup = true;
+         return opening;
+     }
+ 
+-    internal static HotTeamState Capture(CombatState room, HotTeamState? retained = null)
++    internal static HotTeamState Capture(CombatState room, HotTeamState? retained = null,
++        bool ignoreLongTermRewards = false, IReadOnlyList<BattleDamageSnapshot>? activity = null)
+     {
+         if (retained?.PlayerCount != room.Players.Count)
+             retained=null;
+-        var first = HotRootBuilder.BuildFromLive(room, room.Players[0],retained?.seats[0].Rules);
++        var first = HotRootBuilder.BuildFromLive(room,room.Players[0],retained?.seats[0].Rules,
++            ignoreLongTermRewards,activity?[0]);
+         var manager = CombatManager.Instance;
+         var extraTurn = manager.PlayersTakingExtraTurn;
+         var seats = new Seat[room.Players.Count];
+         for (int i = 0; i < seats.Length; i++)
+         {
+-            var root = i == 0 ? first : HotRootBuilder.BuildFromLive(room, room.Players[i],retained?.seats[i].Rules);
++            var root = i == 0 ? first : HotRootBuilder.BuildFromLive(room,room.Players[i],retained?.seats[i].Rules,
++                ignoreLongTermRewards,activity?[i]);
+             var coverage = root.Rules.CoverageManifest;
+             if (!coverage.CanSearch)
+                 throw new HotUnsupportedEffectException(string.Join(", ", coverage.UnsupportedReasons));

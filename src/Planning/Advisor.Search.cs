@@ -11,8 +11,7 @@ internal sealed partial class Advisor
     private uint initialActionId;
     private void ClearTree()
     {
-        pendingReadyWork=0;
-        ClearPreparedRound();ClearNextTurnSearch();
+        ClearPreparedRound();ClearRoundAdvance();
         CancelPausedRoute();CancelRetainedLiveRoute();
         engine?.Release();engine=null;boundRoot=null;shownLine=lastPublication=pendingSuffix=null;
         presentedSearch=null;

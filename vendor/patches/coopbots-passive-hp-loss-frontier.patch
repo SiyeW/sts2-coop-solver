@@ -1,0 +1,171 @@
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotDeferredFrontier.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotDeferredFrontier.cs
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotDeferredFrontier.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotDeferredFrontier.cs
+@@ -4,10 +4,61 @@
+ 
+ namespace CoopBots.Kernel.ReferenceHot;
+ 
+-internal sealed class HotDeferredFrontier
++internal sealed class HotDeferredFrontier(bool trackLossBounds=false)
+ {
+     private readonly Queue<int> pending = new();
+     private readonly HashSet<int> selected = [];
++    private readonly LossCut? cut=trackLossBounds?new():null;
++
++    // Count the distinct loss values in the queue. Remapping arena IDs during
++    // compaction leaves these counts intact.
++    private sealed class LossCut
++    {
++        internal readonly SortedDictionary<int,int> All=[];
++        internal readonly SortedDictionary<int,int> Without=[];
++        internal readonly PassiveHpLossProof Observed=new(coversAnyPotion:true);
++        internal int? SettledAll,SettledWithout;
++
++        internal static void Change(SortedDictionary<int,int> counts,int loss,int delta)
++        {
++            int count=counts.GetValueOrDefault(loss)+delta;
++            if(count==0)counts.Remove(loss);
++            else counts[loss]=count;
++        }
++
++        internal void Change(in HotSearchNode node,int delta)
++        {
++            Change(All,node.HpLost,delta);
++            if(node.PotionCount==0)Change(Without,node.HpLost,delta);
++        }
++
++        private static int Floor(int? settled,int observed,SortedDictionary<int,int> pending)
++        {
++            if(settled is not int anchor)return 0;
++            using var entries=pending.GetEnumerator();
++            int best=entries.MoveNext()?Math.Min(anchor,entries.Current.Key):anchor;
++            best=Math.Min(best,observed);
++            return best==int.MaxValue?0:best;
++        }
++
++        internal HpLossProofBounds Read()
++        {
++            var (all,without)=Observed.Settled;
++            return new(Floor(SettledAll,all,All),Floor(SettledWithout,without,Without));
++        }
++    }
++
++    internal void AcceptPassCut(PassiveHpLossProof proof)
++    {
++        if(cut==null)return;
++        var (all,without)=proof.Settled;
++        if(proof.CoversAnyPotion)
++            cut.SettledAll=Math.Max(cut.SettledAll??0,all);
++        cut.SettledWithout=Math.Max(cut.SettledWithout??0,without);
++    }
++
++    internal void ObserveUnresolved(HotNodeArena arena, ReadOnlySpan<int> nodes)=>cut?.Observed.Record(arena,nodes);
++    internal HpLossProofBounds ReadProof()=>cut?.Read()??default;
+     internal int Count => pending.Count;
+     internal int Root = -1;
+     internal long Bytes => pending.EnsureCapacity(0)*sizeof(int)+(long)selected.EnsureCapacity(0)*16;
+@@ -22,11 +73,14 @@
+         selected.Clear();selected.TrimExcess();
+     }
+ 
+-    internal void Pop(List<int> parents,int width)
++    internal void Pop(HotNodeArena arena,List<int> parents,int width)
+     {
+         parents.Clear();
+         while(parents.Count<width && pending.TryDequeue(out int node))
++        {
++            cut?.Change(in arena.GetRef(node),-1);
+             parents.Add(node);
++        }
+     }
+ 
+     internal void Park(HotNodeArena arena,int id,bool incomplete=false)
+@@ -36,6 +90,7 @@
+             !incomplete && (node.Flags & HotNodeFlags.Expanded)!=0)return;
+         node.Flags|=HotNodeFlags.Parked;
+         pending.Enqueue(id);
++        cut?.Change(in node,1);
+     }
+ 
+     internal void Park(HotNodeArena arena,ReadOnlySpan<int> nodes)
+@@ -134,7 +189,7 @@
+                     reader.WaitForFrontierWave(FrontierBytes(),wait);
+                 }
+                 token.ThrowIfCancellationRequested();
+-                deferred.Pop(parents,Stage1AdaptiveWidth);
++                deferred.Pop(arena,parents,Stage1AdaptiveWidth);
+                 int write=0;
+                 for(int i=0;i<parents.Count;i++)
+                 {
+@@ -147,6 +202,7 @@
+                             {
+                                 hotPolicy.ObserveBranchFailure?.Invoke("Could not restore a saved search branch.");
+                                 supported=false;
++                                deferred.ObserveUnresolved(arena,CollectionsMarshal.AsSpan(parents).Slice(i,1));
+                                 continue;
+                             }
+                         }
+@@ -155,6 +211,7 @@
+                             hotPolicy.ReportBranchFailure(error);
+                             capacityRejected|=error is HotCapacityExceededException;
+                             supported=false;
++                            deferred.ObserveUnresolved(arena,CollectionsMarshal.AsSpan(parents).Slice(i,1));
+                             continue;
+                         }
+                         if(!disableTt && !AdmitRestoredDeferred(in arena.GetRef(id),in hotPolicy,states,table))
+@@ -180,6 +237,9 @@
+                 choices+=stats.ChoiceBranches;
+                 capacityRejected|=stats.CapacityExceededDrops!=0;
+                 supported&=stats.CapacityExceededDrops==0 && stats.BranchTruncations==0;
++                if(stats.CapacityExceededDrops!=0 || stats.BranchTruncations!=0 || stats.IncumbentPrunes!=0)
++                    deferred.ObserveUnresolved(arena,CollectionsMarshal.AsSpan(parents));
++                deferred.ObserveUnresolved(arena,CollectionsMarshal.AsSpan(wins));
+                 policy.ObserveTransitions?.Invoke(baseTransitions+transitions);
+ 
+                 int winner=hasFallback?fallback:-1;
+@@ -252,6 +312,9 @@
+                     return score!=0?score:left.CompareTo(right);
+                 });
+                 deferred.Park(arena,CollectionsMarshal.AsSpan(plays));
++                var lossBounds=deferred.ReadProof();
++                if(lossBounds.AnyPotion>0 || lossBounds.NoPotion>0)
++                    policy.ObserveHpLossBounds?.Invoke(lossBounds);
+                 foreach(int parent in parents)
+                 {
+                     if(parent>=cacheStart)cachedColdBytes-=HotExecutionGraph.EstimateColdBytes(arena.GetRef(parent).Cold);
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs
+@@ -421,7 +421,7 @@
+             bool stage1PhaseACompletedCleanly = false;
+             bool stage1PhaseALosslesslyExhausted = false;
+ 
+-            var deferred=policy.ContinueFrontier?new HotDeferredFrontier():null;
++            var deferred=policy.ContinueFrontier?new HotDeferredFrontier(policy.ObserveHpLossBounds!=null):null;
+             int firstInPass=0;
+             var phaseTraces=policy.ObservePhaseRoute==null
+                 ? null : new List<(HotAction[] Actions,HotChoiceSelection[][] Choices)>();
+@@ -1480,6 +1480,7 @@
+             !hotPolicy.HasAnyStrategyTargets && !hotPolicy.BrightestFlameEffectiveMaxHpLimit.HasValue &&
+             hotPolicy.TheftPolicy!=SolverTheftPolicy.PreserveResources && maxPotionUses<0
+             ?new PassiveHpLossProof(allowZeroCostOptionalPotions && coversPaidPotions):null;
++        bool sawCompleteTurn=false;
+         bool hitPostVictoryTurnCap = false;
+         bool hitProgressStall = false;
+ 
+@@ -1928,6 +1929,7 @@
+                 if(proof!=null && !stopTargetReached && boundaryReason==SearchBoundaryReason.None &&
+                     !lastTurnHitPerTurnNodeCap && activeFrontier.Count==0)
+                 {
++                    sawCompleteTurn=true;
+                     var bound=proof.Bound(nodeArena,nextTurnCandidates);
+                     if(bound.AnyPotion>0 || bound.NoPotion>0)observeLossBounds!(bound);
+                 }
+@@ -2287,6 +2289,7 @@
+             deferred?.Park(nodeArena,System.Runtime.InteropServices.CollectionsMarshal.AsSpan(activeFrontier));
+             deferred?.Park(nodeArena,System.Runtime.InteropServices.CollectionsMarshal.AsSpan(nextStepCandidates));
+             deferred?.Park(nodeArena,System.Runtime.InteropServices.CollectionsMarshal.AsSpan(nextTurnCandidates));
++            if(sawCompleteTurn && proof!=null)deferred?.AcceptPassCut(proof);
+             retention.AllowDeathSaveRescue = prevAllowDeathSaveRescue;
+             ArrayPool<int>.Shared.Return(pruneOutBuf, clearArray: false);
+             ArrayPool<int>.Shared.Return(shortlistBuf, clearArray: false);

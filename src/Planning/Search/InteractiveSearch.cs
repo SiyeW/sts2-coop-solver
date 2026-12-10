@@ -15,7 +15,8 @@ internal sealed class InteractiveSearch
 {
     internal static class Dispatcher
     {
-        private static readonly Queue<Action> utility=new(),opening=new(),live=new(),graphs=new();
+        private static readonly Queue<Action> utility=new(),opening=new(),graphs=new();
+        private static readonly Queue<(Action Work,long QueuedAt)> live=new();
         private static readonly AutoResetEvent wake=new(false);
         private static long balance,openingTicks,liveTicks;
         internal static (long Opening,long Live) Times=>(Interlocked.Read(ref openingTicks),Interlocked.Read(ref liveTicks));
@@ -25,6 +26,7 @@ internal sealed class InteractiveSearch
             lock(utility)if(split)balance+=elapsed*(follow?-SearchCapacity.OpeningPercent:100-SearchCapacity.OpeningPercent);
         }
         private static volatile bool split;
+        internal static bool IsSplit=>split;
         private static bool preferLive=true,preferGraph=true;
         internal static void Split(bool active){lock(utility){if(split!=active)balance=0;split=active;}}
         static Dispatcher()
@@ -32,9 +34,13 @@ internal sealed class InteractiveSearch
             var thread=new Thread(Run){Name="CoopSolver simulation",IsBackground=true,Priority=ThreadPriority.BelowNormal};
             if(ExecutionContext.IsFlowSuppressed())thread.Start();else using(ExecutionContext.SuppressFlow())thread.Start();
         }
-        internal static void Post(Action work,bool? follow=null)
+        internal static void Post(Action work,bool? follow=null,long? queuedSince=null)
         {
-            lock(utility)(follow==null?utility:follow.Value?live:opening).Enqueue(work);
+            lock(utility)
+            {
+                if(follow==true)live.Enqueue((work,queuedSince??Stopwatch.GetTimestamp()));
+                else (follow==null?utility:opening).Enqueue(work);
+            }
             wake.Set();
         }
         // A displayed round is interactive work, independent of the
@@ -59,8 +65,16 @@ internal sealed class InteractiveSearch
                         }
                         else
                         {
-                            bool takeLive=live.Count!=0 && (opening.Count==0 || (split?balance>0:preferLive));
-                            follow=takeLive;(takeLive?live:opening).TryDequeue(out work);preferLive=!takeLive;
+                            // A cumulative share can leave a runnable live request
+                            // behind several opening waves. Let it run once its wait
+                            // spans the meter window; charge that work as usual.
+                            bool liveDelayed=split && live.TryPeek(out var pending) &&
+                                Stopwatch.GetElapsedTime(pending.QueuedAt).TotalMilliseconds>=SimulationMeter.RateWindowMs;
+                            bool takeLive=live.Count!=0 && (opening.Count==0 || (split?balance>0 || liveDelayed:preferLive));
+                            follow=takeLive;
+                            if(takeLive)work=live.Dequeue().Work;
+                            else opening.TryDequeue(out work);
+                            preferLive=!takeLive;
                             preferGraph=true;
                         }
                     }
@@ -113,13 +127,28 @@ internal sealed class InteractiveSearch
         PlayedCopy?[]? PlayedCards=null);
     internal sealed record Stats(int Nodes,long InheritedWork=0);
     internal sealed record Output(int Generation,Line? Result,Stats Metrics,string? Error,bool SuffixFailed=false,bool Exhausted=false)
-    { internal Line? Preview {get;init;} public PotionRoute<Line>[]? Options {get;init;} public bool MinimumLossProven {get;init;} public int? ProofPercent {get;init;} public double? ProofCoverage {get;init;} public int ProofDone {get;init;} public int ProofTotal {get;init;} public bool ProofBlocked {get;init;} public bool OrderConfirmed {get;init;} public bool RequestedSuffixVerified {get;init;} internal bool PackedProofReused {get;init;} internal double? InheritedProofCoverage {get;init;} }
+    {
+        internal Line? Preview {get;init;}
+        internal CoopBots.Kernel.ReferenceHot.HpLossProofBounds LossBounds {get;init;}
+        public PotionRoute<Line>[]? Options {get;init;}
+        public bool MinimumLossProven {get;init;}
+        public int? ProofPercent {get;init;}
+        public double? ProofCoverage {get;init;}
+        public int ProofDone {get;init;}
+        public int ProofTotal {get;init;}
+        public bool ProofBlocked {get;init;}
+        public bool OrderConfirmed {get;init;}
+        public bool RequestedSuffixVerified {get;init;}
+        internal bool PackedProofReused {get;init;}
+        internal double? InheritedProofCoverage {get;init;}
+    }
     private sealed record Request(int Generation,KernelSession Root,bool Follow,SimulationMeter Meter,Line? Suffix,
         SearchMemoryBudget Memory,PackedGameplaySearch.Input? Packed,string? CaptureError);
     private Request? wanted,owned,exhausted,memoryParked;
     private PackedGameplaySearch? packed;
     private bool lastPackedCandidateVerified;
     private Line? previewLine,line,lastOfferedPackedLine;
+    private PackedRouteReplay.PreviewCheckpoint? replayedPreview;
     private PackedGameplaySearch.ReplayedEnding? lastReplayedEnding;
     private bool chosenByCurrentPackedSearch;
     private readonly PotionFront<Line> packedOptions=new();
@@ -132,15 +161,15 @@ internal sealed class InteractiveSearch
 
     internal bool IsExhausted=>Volatile.Read(ref wanted) is {} request && ReferenceEquals(request,Volatile.Read(ref exhausted));
     internal Output? Latest=>Volatile.Read(ref output);
+    internal bool HasRequestedSuffix(KernelSession root)
+        => Volatile.Read(ref wanted) is {Suffix:not null} request && ReferenceEquals(request.Root,root);
     internal PackedGameplaySearch.Input? InputFor(KernelSession root)
         =>Volatile.Read(ref wanted) is {} request && ReferenceEquals(request.Root,root)?request.Packed:null;
 
     internal void Bind(int generation,KernelSession root,bool follow,SimulationMeter meter,Line? suffix,
         SearchMemoryBudget memory,PackedGameplaySearch.Input? packedInput,string? captureError=null,KernelSession? samePosition=null)
     {
-        meter.BeginRoot(root,samePosition);
-        if(packedInput?.RetainedRootWork is {Length:>0} retained)
-            meter.SetPackedTransitions(root,0,retained.Length);
+        meter.BeginRoot(root,samePosition,awaitingPackedWork:packedInput?.Battle?.PackedBytes>0);
         Volatile.Write(ref wanted,new(generation,root,follow,meter,suffix,memory,packedInput,captureError));
     }
 
@@ -174,6 +203,7 @@ internal sealed class InteractiveSearch
     {
         packed?.Stop();packed=null;
         lastReplayedEnding=null;
+        replayedPreview=null;
         Volatile.Write(ref exhausted,null);Volatile.Write(ref memoryParked,null);
         owned=null;line=previewLine=lastOfferedPackedLine=null;lastResult=null;replayError=null;
         chosenByCurrentPackedSearch=false;packedOptions.Clear();
@@ -256,10 +286,16 @@ internal sealed class InteractiveSearch
         {
             lastResult=result;
             bool unfinished = result.CombatOutcome == CoopBots.Kernel.ReferenceHot.HotCombatOutcome.Ongoing;
-            if (unfinished && line == null && PackedRouteReplay.VerifyPrefix(request.Root, result) is {} preview)
-                Consider(preview);
+            if (unfinished && line == null &&
+                (previewLine==null || result.Snapshot.Turn>=previewLine.EndTurn) &&
+                PackedRouteReplay.VerifyPrefix(request.Root,result,replayedPreview,out var checkpoint) is {} preview &&
+                preview.HasActionablePreview)
+            {
+                replayedPreview=checkpoint??replayedPreview;
+                if(!ReferenceEquals(previewLine,preview))Consider(preview);
+            }
 
-            var candidate = unfinished ? null : PackedRouteReplay.Convert(request.Root,result,out replayError,keepReplayedEnding:true);
+            var candidate = unfinished ? null : work.ReplayTerminal(request.Root,result,replayedPreview,out replayError);
             if(candidate is {Risks.Length:>0} risky)
             {
                 replayError="compact:effect:"+risky.Risks[0];
@@ -285,6 +321,12 @@ internal sealed class InteractiveSearch
         }
 
         if(!ReferenceEquals(request,Volatile.Read(ref wanted)))return;
+        // A winning terminal can pass native replay long before the current pass ends.
+        if(line==null && work.AdmittedRoute is {} admitted)
+        {
+            SetLine(admitted);
+            chosenByCurrentPackedSearch=true;
+        }
         if(work.Recovered is {} replayed && !ReferenceEquals(replayed,lastReplayedEnding))
         {
             lastReplayedEnding=replayed;
@@ -342,9 +384,10 @@ internal sealed class InteractiveSearch
             line is {Ending.Verified:true,Risks.Length:0} && ReferenceEquals(line.PackedResult,result);
         Volatile.Write(ref output,new Output(request.Generation,line,metrics,error,suffixFailed,Exhausted:exhaustedCompact)
         {
-            Preview=line==null && error==null?previewLine:null,OrderConfirmed=orderConfirmed,
+            Preview=line==null?previewLine:null,OrderConfirmed=orderConfirmed,
             RequestedSuffixVerified=requestedSuffixVerified,Options=options,
-            MinimumLossProven=minimumLossProven,ProofCoverage=minimumLossProven?1d:null
+            MinimumLossProven=minimumLossProven,ProofCoverage=minimumLossProven?1d:null,
+            LossBounds=error==null?work.LossBounds:default
         });
         if(completed)
         {
@@ -445,14 +488,29 @@ internal sealed class InteractiveSearch
                 child.FindSimulatedCardByKey(input.Player,input.CardStateKey,input.CardStateOccurrence)==null)
             {
                 action=null;
+                TraceFailure("当前手牌找不到该状态的卡牌");
                 return false;
             }
-            return ActionFrontier.ReplayRecorded(state,ref child,input,ref recipe,out action,out _);
+            if(ActionFrontier.ReplayRecorded(state,ref child,input,ref recipe,out action,out string reason))return true;
+            TraceFailure(reason);
+            return false;
+
+            void TraceFailure(string reason)
+            {
+                if(suffix==null)return;
+                RouteTrace.Write("route_suffix_step_failed",new {
+                    root=RouteTrace.RootId(root),replayRound=state.TurnNumber,step=index+1,
+                    seat=state.Party.ToList().FindIndex(player=>player.NetId==step?.Player.NetId)+1,
+                    cardOrPotion=step?.Card?.Id.Entry??step?.Potion?.Id.Entry,
+                    endTurn=step?.EndTurn,target=step?.Target?.CombatId,reason
+                });
+            }
         }
     }
 
     internal static IEnumerable<bool> ReplayRoute(KernelSession root, int length, ReplayStep replay,
-        Action<Line,KernelSession> accept, Line? suffix=null, Action? checkedOrder=null, bool allowUnfinished=false)
+        Action<Line,KernelSession> accept, Line? suffix=null, Action? checkedOrder=null, bool allowUnfinished=false,
+        (Line Line,KernelSession End)? verifiedPrefix=null)
     {
         bool cardsRebound=false,orderMatches=false;
         if(suffix?.OrderProof is {} proof)
@@ -479,8 +537,14 @@ internal sealed class InteractiveSearch
                         var existing=proof.Origin.PlanningState(controlled).CardIdentities();
                         orderMatches=expectedPrefix.Matches(observed,existing);
                         if(orderMatches)cardsRebound=true;
-                        else Godot.GD.Print("[CoopSolver] Matched route input, observed state differs: "+
-                            expectedPrefix.FirstMismatch(observed));
+                        else
+                        {
+                            string? difference=expectedPrefix.FirstMismatch(observed);
+                            Godot.GD.Print("[CoopSolver] Matched route input, observed state differs: "+difference);
+                            RouteTrace.Write("route_order_state_mismatch",new {
+                                root=RouteTrace.RootId(root),replayRound=root.TurnNumber,difference
+                            });
+                        }
                     }
                     else orderMatches=true;
                     // An equivalent copy can leave a different hand order.
@@ -492,12 +556,17 @@ internal sealed class InteractiveSearch
             // Without matching prefix evidence, use the observed board to
             // validate the remaining actions and their actual outcome afresh.
         }
-        var state=root.ForkForReplay();var deaths=new RouteDeaths(state);var actual=new List<KernelTeamSearch.Action>();
-        var rebound=new List<TreeStep?>();var states=new List<KernelPlanningState>();var risks=new HashSet<string>();
+        var prior=verifiedPrefix?.Line;
+        var state=(verifiedPrefix?.End??root).ForkForReplay();
+        var deaths=new RouteDeaths(state,prior);
+        var actual=prior==null?new List<KernelTeamSearch.Action>():new(prior.Steps);
+        var rebound=prior==null?new List<TreeStep?>():new(prior.Recipes);
+        var states=prior==null?new List<KernelPlanningState>():new(prior.Trail);
+        var risks=new HashSet<string>();
         var seats=state.Party.Select(p=>p.NetId).ToArray();
-        RouteDependencySession.ReplayRecorder? roundReplay=seats.Length>1?new(root):null;
-        bool joined=false;int[]? firstHp=null;
-        for(int index=0;index<length;index++)
+        RouteDependencySession.ReplayRecorder? roundReplay=seats.Length>1?new(root,state,prior):null;
+        bool joined=false;int[]? firstHp=prior?.FirstHp;
+        for(int index=actual.Count;index<length;index++)
         {
             if(state.HasTerminal)break;
             var child=state.ForkForReplay();
@@ -529,12 +598,15 @@ internal sealed class InteractiveSearch
             if(cardsRebound && (actual.Count!=length || state.TurnNumber!=suffix.EndTurn ||
                 bottles!=suffix.Bottles || record.OutstandingStolenResource!=expected.OutstandingStolenResource))
                 yield break;
-            if(suffix.RequireSameEnding && (state.TurnNumber!=suffix.EndTurn ||
-                !record.MatchesEndingFacts(expected) ||
-                record.ResourcesConsumed!=expected.ResourcesConsumed ||
-                record.ConsumablePreservationPremium!=expected.ConsumablePreservationPremium ||
-                record.OutstandingStolenResource!=expected.OutstandingStolenResource ||
-                GoalResult.For(record)!=GoalResult.For(expected)))yield break;
+            if(suffix.RequireSameEnding)
+            {
+                var compared=suffix.OrderProof is {} order ? DeathSaves.WithInventory(record,order.Origin,state) : record;
+                if(state.TurnNumber!=suffix.EndTurn || !compared.MatchesEndingFacts(expected) ||
+                    compared.ResourcesConsumed!=expected.ResourcesConsumed ||
+                    compared.ConsumablePreservationPremium!=expected.ConsumablePreservationPremium ||
+                    compared.OutstandingStolenResource!=expected.OutstandingStolenResource ||
+                    GoalResult.For(compared)!=GoalResult.For(expected))yield break;
+            }
         }
         var steps=actual.ToArray();
         var recipes=rebound.ToArray();

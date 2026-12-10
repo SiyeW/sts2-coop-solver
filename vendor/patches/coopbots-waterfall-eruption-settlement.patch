@@ -1,0 +1,15 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs
+@@ -893,10 +893,11 @@
+                 HotCombatEngine.ExitAttackCommand(ref s, rules, scratch, in atkScope);
+             }
+ 
+-            if (scratch.NeedsChoice || (s.Player.Flags & HotCreatureFlags.Alive) == 0)
++            if (scratch.NeedsChoice)
+                 return;
+         }
+ 
++        // The native move still finishes its self-kill when the blast defeats the party.
+         HotCombatEngine.KillCreature(ref s, ref cold, rules, scratch, dealerSlot, force: true);
+     }
+ 

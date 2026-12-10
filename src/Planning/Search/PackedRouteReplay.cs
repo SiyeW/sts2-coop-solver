@@ -12,21 +12,49 @@ namespace CoopSolver;
 // boundary. Rule execution and search remain in their respective built kernels.
 internal static class PackedRouteReplay
 {
+    private static readonly bool BatchDiagnostics=Environment.GetEnvironmentVariable("COOP_BATCH_EVENTS")!=null;
     // A recovered ending comes entirely from replay. The mismatch is still
     // reported and the line carries no compact continuation or search proof.
     internal static InteractiveSearch.Line? Convert(KernelSession root, Hot.SolverResult result,out string? failure,
         Action<int,KernelSession>? observeAction = null, Action<KernelSession>? observeOpening = null,
-        Action<IReadOnlyList<KernelChoice>>? observeOpeningChoices = null, bool keepReplayedEnding = false)
-        => ConvertCore(root, result, false, keepReplayedEnding, out failure, observeAction, observeOpening, observeOpeningChoices);
+        Action<IReadOnlyList<KernelChoice>>? observeOpeningChoices = null, bool keepReplayedEnding = false,
+        PreviewCheckpoint? verifiedPrefix = null)
+    {
+        var route=ConvertCore(root,result,false,keepReplayedEnding,out failure,observeAction,observeOpening,observeOpeningChoices,
+            verifiedPrefix,out _);
+        if(failure!=null && RouteTrace.SampleReplayError(root,failure))
+        {
+            var steps=result.BestNode.Actions.Where(action=>action.Turn>=result.StartTurnNumber).ToArray();
+            RouteTrace.Write("packed_replay_error",new {
+                root=RouteTrace.RootId(root),replayRound=root.TurnNumber,packedRound=result.StartTurnNumber,
+                failure,recovered=route!=null,stepCount=steps.Length,
+                steps=steps.Take(80).Select(action=>new {
+                    round=action.Turn,seat=action.PlayerSeat+1,kind=action.Kind.ToString(),
+                    cardOrPotion=action.Kind==Hot.PlanActionKind.UsePotion?action.PotionId:action.CardId,
+                    action.TargetCombatId,action.TargetIndex,action.TargetPlayerSeat,action.PotionSlot,
+                    action.CardUpgradeLevel,action.CardEnchantmentId,action.ReplayCount
+                }).ToArray()
+            });
+        }
+        return route;
+    }
 
-    internal static InteractiveSearch.Line? VerifyPrefix(KernelSession root, Hot.SolverResult result)
-        => ConvertCore(root, result, true, false, out _, null, null, null);
+    internal sealed record PreviewCheckpoint(KernelSession Root,KernelSession End,InteractiveSearch.Line Line,
+        Hot.SelectedSearchPlan Plan,int[] StepIndices,IReadOnlyList<Hot.PredictedPotionUse> Potions,
+        IReadOnlyList<Hot.PredictedRevival> Revivals);
+
+    internal static InteractiveSearch.Line? VerifyPrefix(KernelSession root,Hot.SolverResult result,
+        PreviewCheckpoint? previous,out PreviewCheckpoint? checkpoint,
+        Action<IReadOnlyList<KernelChoice>>? observeOpeningChoices=null)
+        => ConvertCore(root,result,true,false,out _,null,null,observeOpeningChoices,previous,out checkpoint);
 
     private static InteractiveSearch.Line? ConvertCore(KernelSession root, Hot.SolverResult result,
         bool allowPrefix, bool keepReplayedEnding, out string? failure, Action<int,KernelSession>? observeAction,
-        Action<KernelSession>? observeOpening, Action<IReadOnlyList<KernelChoice>>? observeOpeningChoices)
+        Action<KernelSession>? observeOpening,Action<IReadOnlyList<KernelChoice>>? observeOpeningChoices,
+        PreviewCheckpoint? previous,out PreviewCheckpoint? replayCheckpoint)
     {
-        failure=null;
+        failure=null;replayCheckpoint=null;
+        bool openingSetup=!result.WasReused && result.TurnSetupPlayState!=null;
         bool prefix = result.CombatOutcome == Hot.HotCombatOutcome.Ongoing;
         if (prefix && !allowPrefix)
         {
@@ -39,10 +67,11 @@ internal static class PackedRouteReplay
             result.PartyPostCombatHp?.Length != root.Party.Count ||
             result.PartyCombatEndMaxHp?.Length != root.Party.Count)
         {
-            failure="The packed result lacks per-seat ending health.";
+            failure=$"Packed ending health lengths do not match the captured party ({root.Party.Count} seats; "+
+                $"combat {result.PartyCombatEndHp?.Length}, run {result.PartyPostCombatHp?.Length}, maximum {result.PartyCombatEndMaxHp?.Length}).";
             return null;
         }
-        if (!result.WasReused && result.TurnSetupPlayState != null)
+        if (openingSetup)
         {
             var prepared = root.ForkForReplay();
             var pending = new Queue<Hot.PlanCardChoice>(result.TurnSetupChoices);
@@ -52,7 +81,7 @@ internal static class PackedRouteReplay
                 using var menus = new ExactMenus(prepared,[],opening:true,guide:Guide(prepared,pending));
                 if (!prepared.ForecastOpeningSetup(out choices) || pending.Count != 0)
                 {
-                    failure = "原生开局选牌未能完成复算。";
+                    failure = "原生开局选牌未能完成复核。";
                     return null;
                 }
             }
@@ -86,17 +115,37 @@ internal static class PackedRouteReplay
         var stepIndices=Enumerable.Range(0,plan.Actions.Count)
             .Where(index=>plan.Actions[index].Turn>=result.StartTurnNumber).ToArray();
         InteractiveSearch.Line? route = null;
-        foreach (var _ in InteractiveSearch.ReplayRoute(root, stepIndices.Length, ApplyStep,
-            (found, _) => route = found, allowUnfinished: prefix)) { }
+        KernelSession? replayEnd = null;
+        KernelSession? beforeLastStep = null;
+        (InteractiveSearch.Line,KernelSession)? known=null;
+        if(!openingSetup && observeAction==null && previous!=null &&
+            ReusesPrefix(previous,root,result,stepIndices))
+        {
+            known=(previous.Line,previous.End);
+            potionCursor=previous.Potions.Count;
+            revivalCursor=previous.Revivals.Count;
+            if(prefix && previous.StepIndices.Length==stepIndices.Length)
+            {
+                route=previous.Line;
+                replayEnd=previous.End;
+            }
+        }
+        if(route==null)
+            foreach (var _ in InteractiveSearch.ReplayRoute(root,stepIndices.Length,ApplyStep,
+                (found,end)=>{route=found;replayEnd=end;},allowUnfinished:prefix,verifiedPrefix:known)) { }
 
         if (prefix)
         {
-            if (route is { Ending:null, Risks.Length:0 } && route.Steps.Length == stepIndices.Length &&
+            if (route is { VerifiedPrefix:true, Ending:null, Risks.Length:0 } && route.Steps.Length == stepIndices.Length &&
                 potionCursor == result.PotionUses.Count && revivalCursor == result.Revivals.Count &&
                 route.Hp.SequenceEqual(result.PartyCombatEndHp) && route.EnemyHp == result.Snapshot.EnemyHp)
-                return route with { VerifiedPrefix = true };
+            {
+                if(!openingSetup && replayEnd!=null && route.Steps[^1].TurnStartChoices is {StartsPlayerPhase:true})
+                    replayCheckpoint=new(root,replayEnd,route,plan,stepIndices,result.PotionUses,result.Revivals);
+                return route;
+            }
 
-            failure = replayFailure ?? difference ?? "Packed prefix does not match the replayed position.";
+            failure = FirstReplayFailure("Packed prefix does not match the replayed position.");
             return null;
         }
 
@@ -105,7 +154,7 @@ internal static class PackedRouteReplay
         int expectedEnemies=partySurvived?0:result.Snapshot.EnemyHp;
         if (route?.Ending is not { Verified:true } ending)
         {
-            failure=replayFailure??difference??"Route ended before native combat settled.";
+            failure=FirstReplayFailure("Route ended before native combat settled.");
             return null;
         }
         if (difference!=null)
@@ -121,6 +170,9 @@ internal static class PackedRouteReplay
             string predicted=$"{result.CombatOutcome}, steps={stepIndices.Length}, party HP=[{string.Join(",",result.PartyCombatEndHp)}], enemy HP={expectedEnemies}";
             string observed=$"{(ending.Victory?"victory":ending.TrainingTimedOut?"timeout":"defeat")}, steps={route.Steps.Length}, party HP=[{string.Join(",",ending.PostCombatHp)}], enemy HP={route.EnemyHp}";
             string diagnostic=$"Packed: {predicted}. Replay: {observed}.";
+            if(BatchDiagnostics && replayEnd!=null)
+                diagnostic+=(beforeLastStep!=null?" Replay before last step: "+BoardEvidence(beforeLastStep):"")+
+                    " Replay end: "+BoardEvidence(replayEnd);
             failure=ending.TrainingTimedOut==trainingTimedOut &&
                 ending.Victory==partySurvived && route.Steps.Length==stepIndices.Length &&
                 ending.PostCombatHp.SequenceEqual(result.PartyCombatEndHp) && route.EnemyHp!=expectedEnemies
@@ -130,16 +182,22 @@ internal static class PackedRouteReplay
         else if (!(ending.AfterVictoryHp??ending.PostCombatHp).SequenceEqual(result.PartyPostCombatHp))
             failure="CoopSolver route post-victory health differs from the packed search.";
         else if (!ending.CombatEndMaxHp!.SequenceEqual(result.PartyCombatEndMaxHp))
-            failure="CoopSolver route ending max HP differs from the packed search.";
+            failure=$"CoopSolver route ending max HP differs. Packed: [{string.Join(",",result.PartyCombatEndMaxHp)}]. Replay: [{string.Join(",",ending.CombatEndMaxHp!)}].";
         else if (ending.UnrecoveredGold!=(result.Snapshot.UnrecoveredGold??0) ||
             ending.UnrecoveredCards!=(result.Snapshot.UnrecoveredCards??0) ||
             ending.TheftCarrierEscaped!=result.TheftCarrierEscaped ||
             ending.EncounterGoldPercent!=result.EncounterGoldPercent)
-            failure="CoopSolver route ending loot differs from the packed search.";
+            failure=$"CoopSolver route ending loot differs from the packed search. "+
+                $"Packed (gold/cards/carrier escaped/reward percent): {result.Snapshot.UnrecoveredGold??0}/"+
+                $"{result.Snapshot.UnrecoveredCards??0}/{result.TheftCarrierEscaped}/{result.EncounterGoldPercent}. "+
+                $"Replay: {ending.UnrecoveredGold}/{ending.UnrecoveredCards}/{ending.TheftCarrierEscaped}/{ending.EncounterGoldPercent}.";
         else if (potionCursor!=result.PotionUses.Count || revivalCursor!=result.Revivals.Count)
             failure = "Packed route has extra resource events.";
         return failure==null ? route with { PackedResult = result }
             : keepReplayedEnding && route.Risks.Length==0 ? route : null;
+
+        string FirstReplayFailure(string fallback)=>difference==null?replayFailure??fallback:
+            replayFailure==null?difference:difference+" Later failure: "+replayFailure;
 
         bool ResourcesMatch(KernelSession before,KernelSession after,int step)
         {
@@ -186,6 +244,8 @@ internal static class PackedRouteReplay
             out KernelTeamSearch.Action? played, out TreeStep? recipe)
         {
             int step=stepIndices[index];
+            if(BatchDiagnostics && index==stepIndices.Length-1)
+                beforeLastStep=parent;
             var action=plan.Actions[step];
             string model=action.Kind==Hot.PlanActionKind.UsePotion?action.PotionId:action.CardId;
             played = null;
@@ -202,7 +262,9 @@ internal static class PackedRouteReplay
                     || played is null)
                     throw new InvalidOperationException(error);
                 if (pending.Count != 0)
-                    throw new InvalidOperationException("Packed route left an unconsumed choice.");
+                    throw new InvalidOperationException("Packed route left an unconsumed choice: "+
+                        string.Join(", ",pending.Select(choice=>$"{choice.SourceId}/{choice.Effect}/{choice.Timing}"))+
+                        (BatchDiagnostics?". Replay before: "+BoardEvidence(parent)+"; replay after: "+BoardEvidence(child):""));
                 observeAction?.Invoke(index,child);
                 var checkpoint = plan.ReplayStates?[step];
                 if(difference==null)
@@ -212,6 +274,8 @@ internal static class PackedRouteReplay
                     if(mismatch!=null)
                     {
                         difference=$"Packed route step {index + 1}, turn {action.Turn}, {action.Kind}/{model}: {mismatch}.";
+                        if(BatchDiagnostics)
+                            difference+=" Replay before: "+BoardEvidence(parent)+"; replay after: "+BoardEvidence(child);
                         if(!keepReplayedEnding)return false;
                     }
                 }
@@ -229,6 +293,74 @@ internal static class PackedRouteReplay
             }
         }
     }
+
+    private static string BoardEvidence(KernelSession position)
+    {
+        var party=string.Join(" | ",position.Party.Select(player=>
+            $"{position.Hp(player.Creature)} HP, sandpit {position.SandpitTurnsRemaining(player.Creature)} "+
+            $"[{string.Join(", ",position.Hand(player).Select(card=>card.Id.Entry))}]"));
+        var enemies=string.Join(", ",position.Enemies.Select(enemy=>
+            $"{enemy.Monster?.Id.Entry}#{enemy.CombatId}={position.Hp(enemy)}"));
+        return $"turn {position.TurnNumber}: {party}; enemies [{enemies}]";
+    }
+
+    private static bool ReusesPrefix(PreviewCheckpoint previous,KernelSession root,Hot.SolverResult result,int[] steps)
+    {
+        int length=previous.StepIndices.Length;
+        if(!ReferenceEquals(previous.Root,root) || length==0 || length>steps.Length)return false;
+        var plan=result.BestNode;
+        for(int i=0;i<length;i++)
+            if(!SameAction(previous.Plan.Actions[previous.StepIndices[i]],plan.Actions[steps[i]]))return false;
+        int last=steps[length-1];
+        return plan.ReplayStates?[last] is {} boundary && boundary.FirstDifference(previous.End)==null &&
+            previous.Potions.SequenceEqual(result.PotionUses.TakeWhile(item=>item.StepIndex<=last)) &&
+            previous.Revivals.SequenceEqual(result.Revivals.TakeWhile(item=>item.StepIndex<=last));
+    }
+
+    // Both results belong to one search root. Match executable instructions
+    // and the checked outcome separately from mutable search telemetry.
+    internal static bool SameTerminal(Hot.SolverResult a,Hot.SolverResult b)
+    {
+        if(ReferenceEquals(a,b))return true;
+        if(a.TurnSetupPlayState!=null || b.TurnSetupPlayState!=null || a.StartTurnNumber!=b.StartTurnNumber ||
+            a.CombatOutcome!=b.CombatOutcome || a.Snapshot.Turn!=b.Snapshot.Turn || a.Snapshot.EnemyHp!=b.Snapshot.EnemyHp ||
+            a.Snapshot.UnrecoveredGold!=b.Snapshot.UnrecoveredGold || a.Snapshot.UnrecoveredCards!=b.Snapshot.UnrecoveredCards ||
+            a.TheftCarrierEscaped!=b.TheftCarrierEscaped || a.EncounterGoldPercent!=b.EncounterGoldPercent ||
+            !SameHealth(a.PartyCombatEndHp,b.PartyCombatEndHp) || !SameHealth(a.PartyPostCombatHp,b.PartyPostCombatHp) ||
+            !SameHealth(a.PartyCombatEndMaxHp,b.PartyCombatEndMaxHp) ||
+            !a.PotionUses.SequenceEqual(b.PotionUses) || !a.Revivals.SequenceEqual(b.Revivals))
+            return false;
+        var prior=a.BestNode.Actions;
+        var next=b.BestNode.Actions;
+        if(prior.Count!=next.Count)return false;
+        for(int i=0;i<prior.Count;i++)
+            if(!SameAction(prior[i],next[i]))return false;
+        return true;
+    }
+
+    private static bool SameHealth(int[]? a,int[]? b)=>a!=null && b!=null && a.AsSpan().SequenceEqual(b);
+
+    private static bool SameAction(Hot.PlanAction a,Hot.PlanAction b)=>
+        a.Kind==b.Kind && a.Turn==b.Turn && a.PlayerSeat==b.PlayerSeat &&
+        a.CardId==b.CardId && a.CardStateKey==b.CardStateKey && a.CardStateOccurrence==b.CardStateOccurrence &&
+        a.TargetIndex==b.TargetIndex && a.TargetCombatId==b.TargetCombatId && a.TargetPlayerSeat==b.TargetPlayerSeat &&
+        a.PotionSlot==b.PotionSlot && a.PotionId==b.PotionId &&
+        a.NestedChoicesBeforePrimary==b.NestedChoicesBeforePrimary && SameChoice(a.Choice,b.Choice) &&
+        SameChoices(a.NestedChoices,b.NestedChoices) && SameChoices(a.TurnStartChoices,b.TurnStartChoices);
+
+    private static bool SameChoices(IReadOnlyList<Hot.PlanCardChoice>? a,IReadOnlyList<Hot.PlanCardChoice>? b)
+    {
+        int count=a?.Count??0;
+        if(count!=(b?.Count??0))return false;
+        for(int i=0;i<count;i++)
+            if(!SameChoice(a![i],b![i]))return false;
+        return true;
+    }
+
+    private static bool SameChoice(Hot.PlanCardChoice? a,Hot.PlanCardChoice? b)=>
+        ReferenceEquals(a,b) || (a!=null && b!=null && a.Effect==b.Effect && a.SourcePile==b.SourcePile &&
+            a.SourceId==b.SourceId && a.ContextId==b.ContextId && a.Timing==b.Timing && a.PlayerSeat==b.PlayerSeat &&
+            a.Cards.SequenceEqual(b.Cards));
 
     internal static bool CheckActionChoices(KernelSession root,Move move,IEnumerable<Hot.PlanCardChoice> choices,
         Func<IReadOnlyList<KernelChoice>,bool> accept)

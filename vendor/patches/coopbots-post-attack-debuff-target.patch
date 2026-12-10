@@ -1,0 +1,12 @@
+--- a/src/CoopBots.Kernel/Vendor/Prediction/CardEffectSpecRegistry.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/CardEffectSpecRegistry.cs
+@@ -214,6 +214,9 @@
+                     {
+                         foreach (Creature enemy in originalEnemies ?? combat.HittableEnemies)
+                         {
++                            // Native finishes death and revival hooks before applying post-hit effects.
++                            if (originalEnemies != null && !simulator.State.IsHittable(enemy))
++                                continue;
+                             ApplyPower(combat, effect.PowerType, enemy, amount, owner);
+                             if (simulator.HasPendingChoice)
+                                 return true;

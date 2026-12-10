@@ -1,0 +1,108 @@
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotPlanMaterializer.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotPlanMaterializer.cs
+index b7f3613..0fba78b 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotPlanMaterializer.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotPlanMaterializer.cs
+@@ -447,7 +447,7 @@ internal static class HotPlanMaterializer
+             AngerCopiesGenerated: state.AngerCopiesGenerated,
+             ProjectedPlayerHp: finalSummary.PlayerHp,
+             PlayerBlock: finalSummary.PlayerBlock,
+-            EnemyHp: finalSummary.EnemyHpSum,
++            EnemyHp: HotMonsters.RemainingOppositionHp(in state,rules),
+             AliveEnemyCount: finalSummary.AliveEnemyCount,
+             Energy: finalSummary.Energy,
+             Stars: finalSummary.Stars,
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs
+index f1365de..8879af1 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs
+@@ -2309,9 +2309,7 @@ internal static class HotMonsters
+         if (monsterId == HotMonsterId.TestSubject && string.Equals(moveId, "RESPAWN_MOVE", StringComparison.Ordinal))
+         {
+             int respawns = ++s.Enemies[slot].AiRegs[0];
+-            int hp = respawns == 1
+-                ? GetStaticInt(monsterDef, "SecondFormHp", IsTough(rules) ? 212 : 200)
+-                : GetStaticInt(monsterDef, "ThirdFormHp", IsTough(rules) ? 313 : 300);
++            int hp = TestSubjectFormHp(in s,rules,monsterDef,respawns);
+ 
+             s.Enemies[slot].Vital.MaxHp = hp;
+             s.Enemies[slot].Vital.CurrentHp = hp;
+@@ -2333,21 +2331,7 @@ internal static class HotMonsters
+ 
+         if (IsDecimillipedeSegment(monsterId) && string.Equals(moveId, "REATTACH_MOVE", StringComparison.Ordinal))
+         {
+-            bool allOthersDead = true;
+-            for (int r = 0; r < s.RosterCount; r++)
+-            {
+-                byte other = s.ActiveEnemyRoster[r];
+-                if (other == slot)
+-                    continue;
+-                if (HotCombatEngine.GetPowerAmountById(in s, rules, (byte)(3 + other), HotPowerId.ReattachPower) > 0
+-                    && CanPerformMonsterMove(in s, other))
+-                {
+-                    allOthersDead = false;
+-                    break;
+-                }
+-            }
+-
+-            if (!allOthersDead)
++            if (HasReattachingTeammate(in s,rules,slot))
+             {
+                 int healAmt = HotCombatEngine.GetPowerAmountById(in s, rules, dealerSlot, HotPowerId.ReattachPower);
+                 if (healAmt > 0)
+@@ -2368,6 +2352,56 @@ internal static class HotMonsters
+         }
+     }
+ 
++    private static int TestSubjectFormHp(in CombatHotState s,HotRules rules,HotMonsterDef monster,int respawns)
++    {
++        int hp=respawns==1?GetStaticInt(monster,"SecondFormHp",IsTough(rules)?212:200):
++            GetStaticInt(monster,"ThirdFormHp",IsTough(rules)?313:300);
++        return s.TeamSize>1?(int)(hp*(decimal)s.TeamSize*rules.EnemyPowerMultiplier):hp;
++    }
++
++    private static bool HasReattachingTeammate(in CombatHotState s,HotRules rules,int slot)
++    {
++        for(int index=0;index<s.RosterCount;index++)
++        {
++            byte other=s.ActiveEnemyRoster[index];
++            if(other!=slot && CanPerformMonsterMove(in s,other) &&
++                HotCombatEngine.GetPowerAmountById(in s,rules,(byte)(3+other),HotPowerId.ReattachPower)>0)return true;
++        }
++        return false;
++    }
++
++    // Compare a materialized route with the surviving primary opposition,
++    // including scheduled forms. Evaluation still uses the current board HP.
++    internal static int RemainingOppositionHp(in CombatHotState s,HotRules rules)
++    {
++        int total=0;
++        for(int index=0;index<s.RosterCount;index++)
++        {
++            byte slot=s.ActiveEnemyRoster[index],owner=(byte)(3+slot);
++            ref readonly var enemy=ref s.Enemies[slot];
++            if(enemy.SteamPhase!=0 || (enemy.Vital.Flags & HotCreatureFlags.Escaped)!=0 ||
++                enemy.DeathPhase==HotDeathPhase.PermanentlyDead ||
++                HotCombatEngine.GetPowerAmountById(in s,rules,owner,HotPowerId.MinionPower)>0)continue;
++
++            int hp=Math.Max(0,enemy.Vital.CurrentHp);
++            var monster=rules.Monsters[enemy.MonsterDefId];
++            var kind=ResolveMonsterId(monster);
++            if(kind==HotMonsterId.TestSubject && HotCombatEngine.GetPowerAmountById(in s,rules,owner,HotPowerId.AdaptablePower)>0)
++            {
++                for(int form=enemy.AiRegs[0]+1;form<=2;form++)hp+=TestSubjectFormHp(in s,rules,monster,form);
++            }
++            else if(hp==0 && enemy.DeathPhase==HotDeathPhase.Reviving)
++            {
++                if(IsDecimillipedeSegment(kind) && HasReattachingTeammate(in s,rules,slot))
++                    hp=Math.Max(0,HotCombatEngine.GetPowerAmountById(in s,rules,owner,HotPowerId.ReattachPower));
++                else if(HotCombatEngine.GetPowerAmountById(in s,rules,owner,HotPowerId.IllusionPower)>0)
++                    hp=enemy.Vital.MaxHp;
++            }
++            total+=hp;
++        }
++        return total;
++    }
++
+     private static void ResolveKnowledgeDemonCurse(
+         ref CombatHotState s,
+         ref HotColdSidecar? cold,

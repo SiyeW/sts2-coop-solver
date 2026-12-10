@@ -78,7 +78,8 @@ internal sealed class RouteShare
         RitsuLibSidecarTypedMessageRegistry.Subscribe(data,ctx=>
         {
             if(ctx.IsHostIngest || ctx.Message.Frame is not {State:not null,Choice:not null} f ||
-                f.Plan!=null && (f.Plan.Party==null || f.Plan.Steps==null || f.Plan.Result==null || f.Plan.Party.Any(s=>s==null)) ||
+                f.Plan!=null && (f.Plan.Party==null || f.Plan.Steps==null || f.Plan.Result==null || f.Plan.Party.Any(s=>s==null) ||
+                    f.Plan.BattleParty is {} battleParty && (battleParty.Length!=f.Plan.Party.Length || battleParty.Any(s=>s==null))) ||
                 f.Graphs is {Length:>2} || f.Graphs?.Any(r=>r==null || r.Graph is {} g &&
                     (g.Round!=r.Round || g.Party==null || g.Actions==null || g.Dependencies==null ||
                      g.Party.Any(s=>s==null) || g.Actions.Any(a=>a?.Name==null)))==true)return;
@@ -312,7 +313,7 @@ internal sealed class RouteShare
                 continue;
             }
             var summary=shown with {Plan=null,Choice="",Pv=null,State="共享路线过大",Warnings=null,SearchError=null,Graphs=null,History=null,
-                Executed=null,PotionMenu=null,Opening=shown.Opening is {} o?o with {Options=null}:null,
+                Executed=null,PotionMenu=null,BattleCue=null,Opening=shown.Opening is {} o?o with {Options=null}:null,
                 Realtime=shown.Realtime is {} r?r with {Options=null}:null};
             RitsuLibSidecarTypedMessageRegistry.SendToPeer(net,id,data,new(battle,h.Token,++serial,0,HudWire.Send(summary,h.Structured)));
         }

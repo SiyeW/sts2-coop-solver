@@ -1,0 +1,13 @@
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.Damage.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.Damage.cs
+@@ -472,6 +472,10 @@
+             if (HasPendingChoice)
+                 return false;
+ 
++            // Steam Eruption restores the boss before the original damage command returns.
++            if (State.CombatState is SimulatedCombatState combat)
++                combat.TryTriggerSteamEruptionDeath(this, creature);
++
+             var aliveTeammates = State.GetTeammatesOf(creature)
+                 .Where(c => State.GetCreature(c).IsAlive)
+                 .ToArray();

@@ -1,0 +1,14 @@
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
+@@ -918,6 +918,11 @@
+ 
+     public void ApplyFromMonster<T>(Creature target, int amount, Creature applier) where T : PowerModel
+     {
++        // The attack's target list predates damage settlement. A player can
++        // go down before the monster applies the move's follow-up debuff.
++        if (target.Player != null && _predictionState?.GetCreature(target).IsDead == true)
++            return;
++
+         bool alreadyPresent = GetAmount<T>(target) > 0;
+         Apply<T>(target, amount, applier);
+         if (UsesSyntheticDurationSkip(typeof(T)) && !alreadyPresent && amount > 0 && GetAmount<T>(target) > 0)

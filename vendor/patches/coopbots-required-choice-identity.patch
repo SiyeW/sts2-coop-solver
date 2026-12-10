@@ -1,0 +1,29 @@
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotParallelExpander.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotParallelExpander.cs
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotParallelExpander.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotParallelExpander.cs
+@@ -1191,6 +1191,10 @@
+             if(required.Kind==HotActionKind.UsePotion &&
+                 (required.SlotOrHandIdx>=ws.ParentState.PotionSlotCount || ws.ParentState.Potions[required.SlotOrHandIdx]==0))
+                 return;
++            // The observed-input path also starts from a packed state.
++            // Its card selections must use the same IDs as route replay.
++            if(parentCold?.Team==null)
++                AssignDeterministicCardUids(ref ws.ParentState);
+             ws.ObservedRootCold=parentCold;
+             byte used=required.Kind==HotActionKind.UsePotion?(byte)1:(byte)0;
+             ushort bit=used!=0 && required.PlayerSeat==0 &&
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotPotions.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotPotions.cs
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotPotions.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotPotions.cs
+@@ -395,8 +395,9 @@
+                 if (!HotCombatEngine.RequestChoice(ref s, ref cold, scratch, HotChoiceKind.DrawPile, sourceCardDefId: 0, minCount: 1, maxCount: 1, out HotChoiceSelection sel))
+                     return;
+                 int idx = HotCombatEngine.FindCardIndexByUid(in s, HotPileKind.Draw, sel.CardUidOrIndex);
+-                if (idx >= 0)
+-                    HotCombatEngine.MoveCardToHandOrDiscard(ref s, idx);
++                if (idx < 0)
++                    throw new InvalidOperationException("Selected draw-pile card is missing for Droplet of Precognition.");
++                HotCombatEngine.MoveCardToHandOrDiscard(ref s, idx);
+                 break;
+             }
+ 

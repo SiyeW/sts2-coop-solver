@@ -17,6 +17,7 @@ internal static partial class Ui
         ["余线与现盘不符 · 下方仅供对照，正在重算"]="status.005",
         ["正在重算 · 上一盘面路线"]="status.006",
         ["已复算可继续执行的步骤"]="status.007",
+        ["已复核可继续执行的步骤"]="status.007",
         ["盘面匹配，复核余线"]="status.008",
         ["动作匹配，复核余线"]="status.009",
         ["正在从现盘试接余线"]="status.010",
@@ -32,6 +33,7 @@ internal static partial class Ui
         ["等待房主共享"]="status.020",
         ["正在计算当前盘面"]="status.021",
         ["当前盘面已复算"]="status.022",
+        ["当前盘面已复核"]="status.022",
         ["核对实战盘面"]="status.023",
         ["正在评估当前选牌"]="status.024",
         ["已保留开局路线"]="status.025",
@@ -55,6 +57,7 @@ internal static partial class Ui
         ["扣血超过起始路线"]="status.043",
         ["无法核实当前局面"]="status.044",
         ["无法复算起始路线"]="status.045",
+        ["无法复核起始路线"]="status.045",
         ["当前局面无法沿原损失路线继续"]="status.046",
         ["动作未完成"]="status.047",
         ["选牌未完成"]="status.048",
@@ -95,6 +98,7 @@ internal static partial class Ui
         ["动作执行前战斗已结束"]="extra.combat_ended",
         ["达到验证预算"]="extra.validation_budget",
         ["原路线未通过复算："]="extra.original_replay_failed",
+        ["原路线未通过复核："]="extra.original_replay_failed",
         ["动作进度组合超出验证范围"]="extra.progress_combinations",
         ["达到换序验证预算"]="extra.reorder_budget",
         ["已验证，箭头简化达到预算"]="extra.simplify_budget",
@@ -105,15 +109,19 @@ internal static partial class Ui
         ["没有找到与这条路线对应的模拟盘面"]="extra.missing_sim_state",
         ["路线缺少该回合的动作"]="extra.missing_round_actions",
         ["无法复算原行动顺序"]="extra.original_order_failed",
+        ["无法复核原行动顺序"]="extra.original_order_failed",
         ["盘面已变化，请重新求解。"]="extra.state_changed_restart",
         ["候选路线未能从原盘面复算到胜利。"]="extra.candidate_win_failed",
+        ["候选路线未能从原盘面复核到胜利。"]="extra.candidate_win_failed",
         ["本次搜索未找到完整胜线。"]="extra.no_complete_win",
         ["已到搜索时间上限。"]="extra.time_limit",
         ["发现时搜索量未记录"]="extra.found_unrecorded",
         ["供对照"]="extra.reference",
         ["待复算"]="extra.pending_verify",
+        ["待复核"]="extra.pending_verify",
         ["发现时"]="extra.found_at",
         ["胜后复活，余 1 血"]="extra.victory_revive_one",
+        ["胜后复活"]="extra.victory_revive_one",
         ["搜索中"]="status.037",
         ["正在搜索当前盘面"]="status.021",
         ["等待主机路线"]="status.020",
@@ -127,11 +135,18 @@ internal static partial class Ui
     private static readonly Regex legacyGraphError=new(@"^第(?<round>\d+)回合(?<status>(?:路线图|分列图)生成失败|仅支持原顺序)：(?<reason>.*)$",
         RegexOptions.Compiled|RegexOptions.Singleline);
     private static readonly Regex graphStepFailure=new(
-        @"^(?:原路线未通过复算|无法恢复该回合起点)：#(?<step>\d+) P(?<seat>\d+) (?<move>.+?) · (?<cause>.*)$",
+        @"^(?:原路线未通过复[算核]|无法恢复该回合起点)：#(?<step>\d+) P(?<seat>\d+) (?<move>.+?) · (?<cause>.*)$",
         RegexOptions.Compiled|RegexOptions.Singleline);
     private static readonly Regex graphEffectState=new(
         @"facts-unavailable:(?<cause>missing-captured-power-state|unqualified-internal-power-state|unqualified-field):(?<type>[\w.]+)",
         RegexOptions.Compiled);
+
+    internal static bool IsRouteVerificationNotice(string raw)
+    {
+        int separator=raw.IndexOf('：');
+        return raw.AsSpan().TrimStart().StartsWith("compact:replay:",StringComparison.Ordinal) ||
+            separator>=0 && raw.AsSpan(separator+1).TrimStart().StartsWith("compact:replay:",StringComparison.Ordinal);
+    }
 
     internal static string Warning(string raw)
     {
@@ -139,6 +154,7 @@ internal static partial class Ui
         if(raw.EndsWith(legacyHoverSuffix,StringComparison.Ordinal))
             raw=raw[..^legacyHoverSuffix.Length].TrimEnd();
         if(raw=="内存已达到搜索上限，计算暂停。")return "";
+        if(IsRouteVerificationNotice(raw))return Text("compact.error.replay");
         var graph=legacyGraphError.Match(raw);
         if(graph.Success)
         {
@@ -149,7 +165,7 @@ internal static partial class Ui
                 rawReason=rawReason[missingEndpoint.Length..].Trim().TrimStart('·','：',':').TrimStart();
             var step=graphStepFailure.Match(rawReason);
             string rawCause=step.Success?step.Groups["cause"].Value.Trim():rawReason;
-            if(rawCause=="无法复算原行动顺序")rawCause="";
+            if(rawCause is "无法复算原行动顺序" or "无法复核原行动顺序")rawCause="";
             string? cause=GraphFailureReason(rawCause);
             string label=cause??Text("notice.graph_unknown_cause");
             if(step.Success)
@@ -192,6 +208,7 @@ internal static partial class Ui
         var parts=details.Split(':',3);
         if(parts.Length!=3)return Text("compact.error.position");
         string kind=parts[1], detail=parts[2];
+        if(kind=="worker")return Text("compact.error.worker");
         if(kind=="enemy_hp")
         {
             var values=detail.Split('|',2)[0].Split(':',2);

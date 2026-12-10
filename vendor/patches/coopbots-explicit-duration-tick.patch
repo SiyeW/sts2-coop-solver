@@ -1,0 +1,23 @@
+diff --git a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
+@@ -851,6 +851,18 @@ internal sealed partial class SimulatedCombatState
+         bool alreadyPresent = EffectivePowers().Any(power =>
+             power.GetType() == powerType && ReferenceEquals(power.Owner, target) && power.Amount > 0);
+         ApplyPower(powerType, target, amount, applier);
+-        if (UsesSyntheticDurationSkip(powerType) && !alreadyPresent && amount > 0)
++        if (alreadyPresent || amount <= 0)
++            return;
++
++        // Hand-end curses request the skip on the player side. These powers
++        // consume the native flag rather than a synthetic duration marker.
++        if (PowerLifecycleSupport.UsesNativeDurationSkip(powerType))
++        {
++            var power = EffectivePowers().FirstOrDefault(candidate =>
++                candidate.GetType() == powerType && ReferenceEquals(candidate.Owner, target) && candidate.Amount > 0);
++            if (power != null)
++                GetMutablePowerInstance(power).SkipNextDurationTick = true;
++        }
++        else if (UsesSyntheticDurationSkip(powerType))
+             (_skipNextDurationTick ??= []).Add((target, powerType));
+     }

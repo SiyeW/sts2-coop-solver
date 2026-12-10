@@ -31,10 +31,11 @@ internal static class LocalRouteSlots
     }
 
     internal static string FilePath=>ProjectSettings.GlobalizePath("user://coop-solver-routes.json");
-    private static Slots Read(string path)
+    private static Slots Read(string path,bool restoreCaptions=true)
     {
         if(!File.Exists(path))return new();
         var slots=JsonSerializer.Deserialize<Slots>(File.ReadAllBytes(path))??throw new JsonException();
+        if(!restoreCaptions)return slots;
         LocalBattleRoutes? Restore(LocalBattleRoutes? battle)=>battle==null?null:battle with {
             Opening=RestoreChoiceCaptions(battle.Opening),Live=RestoreChoiceCaptions(battle.Live)
         };
@@ -123,7 +124,7 @@ internal static class LocalRouteSlots
         {
             Slots slots;
             bool recover=false;
-            try{slots=Read(path);}
+            try{slots=Read(path,restoreCaptions:false);}
             catch(JsonException){slots=new();recover=true;}
             var entry=slots.Get(role);
             if(entry!=null && entry.RunKey==null && entry.Battle==battle)
@@ -136,7 +137,7 @@ internal static class LocalRouteSlots
             try
             {
                 File.WriteAllBytes(temp,JsonSerializer.SerializeToUtf8Bytes(slots.With(role,updated)));
-                if(recover)File.Copy(path,path+".invalid-"+Guid.NewGuid().ToString("N"));
+                if(recover)File.Copy(path,path+".invalid",overwrite:true);
                 File.Move(temp,path,true);
             }
             finally {if(File.Exists(temp))File.Delete(temp);}

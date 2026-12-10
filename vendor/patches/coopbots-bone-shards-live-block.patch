@@ -1,0 +1,16 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRegentNecro.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRegentNecro.cs
+@@ -860,7 +860,12 @@
+                     if (scratch.NeedsChoice)
+                         return PauseForChoice(in s, out result);
+ 
+-                    int block = def.GetBlock(card.UpgradeLevel, card.Var1Delta);
++                    // Killing Magi Knight can restore the active card's upgrade before block is evaluated.
++                    playIdx = HotCombatEngine.FindCardIndexByUid(in s, HotPileKind.Play, card.CardUid);
++                    ref readonly HotCard blockCard = ref (playIdx >= 0 && s.Cards[playIdx].CardDefId == cardDefId
++                        ? ref s.Cards[playIdx]
++                        : ref card);
++                    int block = def.GetBlock(blockCard.UpgradeLevel, blockCard.Var1Delta);
+                     if (block > 0)
+                         HotCombatEngine.GainBlockInternal(ref s, ref cold, rules, scratch, 0, block, isCardBlock: true, cardIdx: playIdx, cardDefId: cardDefId);
+                     if (scratch.NeedsChoice)

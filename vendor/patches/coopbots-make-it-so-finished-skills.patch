@@ -1,0 +1,15 @@
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Card/AfterCardPlayedMirrors.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Card/AfterCardPlayedMirrors.cs
+@@ -1001,10 +1001,8 @@
+ 
+         SimulatedCombatState combat = context.CombatState as SimulatedCombatState
+             ?? throw new InvalidOperationException("Make It So requires simulated combat state.");
+-        // Vanilla records CardPlayFinished before dispatching AfterCardPlayedLate.
+-        // The simulated lifecycle counter is committed after this hook, so include
+-        // the skill that is currently finishing.
+-        int count = combat.GetSkillCardsPlayedThisTurn(card.Owner.Creature) + 1;
++        // The card tail has already recorded the skill that just finished.
++        int count = combat.GetSkillCardsPlayedThisTurn(card.Owner.Creature);
+         if (count % card.DynamicVars.Cards.IntValue == 0)
+         {
+             context.Simulator.AddToPile(predictedCard, PileType.Hand);

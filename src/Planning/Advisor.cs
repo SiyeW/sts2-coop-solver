@@ -19,6 +19,7 @@ internal sealed partial class Advisor(SceneTree tree)
 {
     public static void Attach()
     {
+        RouteTrace.Install(ProjectSettings.GlobalizePath("user://logs/coop-solver-route.jsonl"));
         SearchCapacity.Load();
         RouteTurnClock.Install();
         SimulationMeter.Install();
@@ -63,7 +64,7 @@ internal sealed partial class Advisor(SceneTree tree)
     }
 
     private int ViewPercent=>showLive?100-SearchCapacity.OpeningPercent:SearchCapacity.OpeningPercent;
-    private bool requested, holdingKey;
+    private bool requested;
     private CombatState? board;
     private Player[] participants = Array.Empty<Player>();
     private KernelSession? root;
@@ -74,18 +75,23 @@ internal sealed partial class Advisor(SceneTree tree)
     {
         try
         {
-            SearchFramePacing.ObserveFrame(searchEnabled);
+            SearchPerformanceMonitor.ObserveFrame(searchEnabled);
             Update();AdvanceArchivedChoices();
             FlushRouteArchive();liveAdvisor?.FlushRouteArchive();AdvancePlayback();
             if(tickError!=null && Environment.TickCount64-tickErrorAt>2000){tickError=null;nextHud=0;}
         }
         catch (Exception e)
         {
+            combatHighlights?.Clear();
             StopPlayback();
             ClearTree();
             liveAdvisor?.ClearTree();
             var message="当前盘面搜索出错："+e.GetBaseException().Message;
-            if(tickError!=message)GD.PrintErr("[CoopSolver] "+e);
+            if(tickError!=message)
+            {
+                GD.PrintErr("[CoopSolver] "+e);
+                TraceRoute(hudRoom,"advisor_error",new {error=e.ToString()});
+            }
             tickError=message;tickErrorAt=Environment.TickCount64;nextHud=0;
         }
     }
@@ -99,7 +105,7 @@ internal sealed partial class Advisor(SceneTree tree)
             CloseImplicitBoundaryChoices(room);
             RefreshOpeningMenu(room);
         }
-        if (openingChecked && observedBoard!=null && !running && liveAdvisor?.running!=true && !requested && !switchRequested && Environment.TickCount64<nextCheck && !Input.IsKeyPressed(Key.F8))return;
+        if (openingChecked && observedBoard!=null && !running && liveAdvisor?.running!=true && !requested && !switchRequested && Environment.TickCount64<nextCheck)return;
         nextCheck = Environment.TickCount64 + 100;
         var manager = CombatManager.Instance;
         var live = hudRoom; // TickHud already selected the combat and handled remote clients.
@@ -110,11 +116,8 @@ internal sealed partial class Advisor(SceneTree tree)
         canSolve=playing || CanSearchOpeningMenu(live) && !manager.IsPaused && !manager.IsEnding;
         if(liveAdvisor!=null)liveAdvisor.canSolve=playing;
 
-        bool pressed = Input.IsKeyPressed(Key.F8);
-        bool hotkey=pressed && !holdingKey;
-        bool reopen=hotkey && window?.IsShown!=true;
-        bool start=requested || hotkey && !reopen;
-        holdingKey=pressed;requested=false;
+        bool start=requested;
+        requested=false;
         if(Environment.GetEnvironmentVariable("STS2_CASE_AUDIT_ONLY")=="1")return;
         WatchNativeInput(live);
         ObserveOpening(live,playing);
@@ -134,8 +137,6 @@ internal sealed partial class Advisor(SceneTree tree)
         {
             RecordInputGroup(SlCache.CaptureGroup(live!,tapeInputs.ToArray()));
         }
-        // Keep the opening and actual moves available for a later local search.
-        if(hotkey && (playing || hudRoom!=null || window!=null))OpenRoute();
         if(FollowingHost)
         {
             if(playing && rejectedPosition.HasValue)CaptureStable(live!);
@@ -149,9 +150,9 @@ internal sealed partial class Advisor(SceneTree tree)
         {
             searchEnabled=!searchEnabled;manuallyPaused=!searchEnabled;
             pauseReason=null;
+            openingMenuProbe?.SetEnabled(searchEnabled);
             if(manuallyPaused)
             {
-                openingMenuProbe?.Cancel();openingMenuProbe=null;
                 foreach(var slot in PendingChoices){slot.Probe?.Cancel();slot.Probe=null;}
             }
             nextHud=0;
@@ -163,10 +164,10 @@ internal sealed partial class Advisor(SceneTree tree)
              phase==MegaCrit.Sts2.Core.Entities.Multiplayer.ActionSynchronizerCombatState.EndTurnPhaseOne ||
              liveAdvisor!.completedInputs.Any(input=>input.Kind=="end") &&
              phase==MegaCrit.Sts2.Core.Entities.Multiplayer.ActionSynchronizerCombatState.NotPlayPhase);
-        if(advancing && sharedOpening && liveSide.nextTurnSearch!=null)SeparateLiveSearch(live!);
+        if(advancing && sharedOpening && liveSide.roundAdvance!=null)SeparateLiveSearch(live!);
         bool wantOpening=searchEnabled && (sharedOpening || SearchCapacity.OpeningPercent>0);
         bool wantLive=searchEnabled && !sharedOpening && SearchCapacity.OpeningPercent<100;
-        bool liveHasWork=liveSide.nextTurnSearch!=null || liveSide.engine?.IsExhausted!=true;
+        bool liveHasWork=liveSide.roundAdvance is {Input:null} || liveSide.engine?.IsExhausted!=true;
         InteractiveSearch.Dispatcher.Split(wantOpening && root!=null && engine?.IsExhausted!=true && !Memory.Waiting() &&
              (wantLive && (playing || advancing) && liveHasWork || SelectingHand && SearchCapacity.OpeningPercent<100));
         openingWanted=wantOpening;
@@ -174,7 +175,6 @@ internal sealed partial class Advisor(SceneTree tree)
         if(root!=null && exchange?.TakeLine() is {} promoted)RenderLine(promoted with {FoundAt=meter.Actions+exchange.ConnectedWork});
         if(root!=null && ReferenceEquals(board,live))UpdateTree(playing,wantOpening!=running);
         wantLive &= searchEnabled;
-        if(!wantLive)liveSide.ClearNextTurnSearch();
         if(!wantLive && liveSide.running)
         {
             liveSide.running=false;liveSide.activeTime.Stop();liveSide.engine?.Pump(false);
@@ -223,6 +223,7 @@ internal sealed partial class Advisor(SceneTree tree)
             e is InvalidOperationException && e.Message.Contains("Collection was modified",StringComparison.Ordinal))
         {return null;} // Retry after the native transition settles.
         host.rejectedPosition=position;host.nextHud=0;
+        TraceRoute(live,"capture_rejected",new {warnings=host.captureWarnings,board=TraceBoardState(live)});
         return null;
     }
 
@@ -236,8 +237,13 @@ internal sealed partial class Advisor(SceneTree tree)
         var active=players.Where(p=>p.Creature.IsAlive && p.PlayerCombatState?.Phase==PlayerTurnPhase.Play &&
             !CombatManager.Instance.IsPlayerReadyToEndTurn(p)).ToArray();
         if(active.Length==0)return false;
-        var capturedStamp=BoardStamp(live);
-        board=live;participants=players;root=captured;
+        SetCapturedRoot(live,captured,BoardStamp(live));
+        return true;
+    }
+
+    private void SetCapturedRoot(CombatState live,KernelSession captured,string capturedStamp)
+    {
+        board=live;participants=captured.Party.ToArray();root=captured;
         stamp=capturedStamp;rootRound=captured.TurnNumber;
         initialActionId=RunManager.Instance.ActionQueueSet.NextActionId;
         revision=KernelSession.LiveRevision;
@@ -245,7 +251,6 @@ internal sealed partial class Advisor(SceneTree tree)
         startHp=participants.Select(p=>root.Hp(p.Creature)).ToArray();
         startBottles=participants.Sum(root.HeldPotionCount);
         CaptureLabels(board);
-        return true;
     }
 
     internal static HudCardLabel[] ChoiceCards(KernelChoice choice,bool live=false)

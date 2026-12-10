@@ -1,0 +1,57 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRelics.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRelics.cs
+@@ -1496,9 +1496,9 @@
+         if (relicId == HotRelicId.MightyWings
+             && args.IsPoweredAttack
+             && (args.ActorSlot == 0 || args.ActorSlot == 1)
+             && args.Amount >= 30)
+         {
+-            HotCombatEngine.ApplyPowerById(ref s, ref cold, rules, scratch, 0, 0, HotPowerId.StrengthPower, 2);
++            HotCombatEngine.ApplyPowerById(ref s, ref cold, rules, scratch, 0, 0xFF, HotPowerId.StrengthPower, 2);
+         }
+     }
+ 
+@@ -2421,6 +2421,7 @@
+                     {
+                         HotCombatEngine.SetPendingGeneratedChoiceOptions(options[..rolled]);
+                         scratch.BeginChoiceGroup(HotChoiceGroupFlags.None);
++                        scratch.BindOpeningMenu(in s, cold, rules, "CHOICES_PARADOX", 1, 1, options[..rolled]);
+                         if (!HotCombatEngine.RequestChoice(ref s, ref cold, scratch, HotChoiceKind.GeneratedCard, sourceCardDefId: 0, minCount: 1, maxCount: 1, out HotChoiceSelection sel))
+                             return;
+                         scratch.EndChoiceGroup(ref s, ref cold);
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotOpeningMenu.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotOpeningMenu.cs
+@@ -52,6 +52,10 @@
+ 
+         var expected = openingMenus[openingMenuIndex];
+         bool isGenerated = !generated.IsEmpty;
++        // Choices Paradox draws distinct canonical cards, then adds Retain to
++        // all of them. Match their identities without depending on how the
++        // preview serializes that shared modifier.
++        bool fixedGeneratedCards = isGenerated && source == "CHOICES_PARADOX";
+         int count = isGenerated ? generated.Length : state.HandCount;
+         InvalidOpeningMenu = true;
+         if (expected.Minimum != minimum || expected.Maximum != maximum || expected.Options.Length != count ||
+@@ -61,7 +65,9 @@
+         var keys = new string[count];
+         for (int i = 0; i < count; i++)
+         {
+-            if (isGenerated)
++            if (fixedGeneratedCards)
++                keys[i] = rules.Cards[generated[i]].Entry + "+0";
++            else if (isGenerated)
+             {
+                 ushort id = generated[i];
+                 var card = HotPlanMaterializer.BuildSyntheticGeneratedChoiceCard(id, rules.Cards[id], 0, false);
+@@ -78,7 +84,10 @@
+         Span<int> actualToPacked = stackalloc int[count];
+         for (int i = 0; i < count; i++)
+         {
+-            int slot = Array.IndexOf(keys, expected.Options[i]);
++            string key = expected.Options[i];
++            if (fixedGeneratedCards && key.IndexOf('|') is >= 0 and var delimiter)
++                key = key[..delimiter];
++            int slot = Array.IndexOf(keys, key);
+             if (slot < 0)
+                 return;
+             actualToPacked[i] = slot;

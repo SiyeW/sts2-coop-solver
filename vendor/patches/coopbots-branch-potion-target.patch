@@ -1,0 +1,109 @@
+--- a/src/CoopBots.Kernel/KernelSession.Potions.cs
++++ b/src/CoopBots.Kernel/KernelSession.Potions.cs
+@@ -22,14 +22,12 @@
+     private sealed record PotionSnapshot(
+         IReadOnlyDictionary<PotionModel, (int Slot, PotionModel Captured)> Slots,
+         IReadOnlyDictionary<Player, PotionInventory> Inventories,
+-        IReadOnlyDictionary<PotionModel, IReadOnlyDictionary<string, decimal>> Values,
+-        IReadOnlyDictionary<PotionModel, IReadOnlyDictionary<Creature, bool>> TargetRules)
++        IReadOnlyDictionary<PotionModel, IReadOnlyDictionary<string, decimal>> Values)
+     {
+         internal static readonly PotionSnapshot Empty = new(
+             new Dictionary<PotionModel, (int, PotionModel)>(),
+             new Dictionary<Player, PotionInventory>(),
+-            new Dictionary<PotionModel, IReadOnlyDictionary<string, decimal>>(),
+-            new Dictionary<PotionModel, IReadOnlyDictionary<Creature, bool>>());
++            new Dictionary<PotionModel, IReadOnlyDictionary<string, decimal>>());
+     }
+ 
+     private PotionSnapshot potionSnapshot = PotionSnapshot.Empty;
+@@ -52,9 +50,7 @@
+ 
+         var values = slots.Keys.ToDictionary(p => p,
+             p => (IReadOnlyDictionary<string, decimal>)p.DynamicVars.Values.ToDictionary(v => v.Name, v => v.BaseValue));
+-        var targets = slots.Keys.ToDictionary(p => p,
+-            p => (IReadOnlyDictionary<Creature, bool>)live.Creatures.ToDictionary(c => c, p.IsValidTarget));
+-        return new(slots, inventories, values, targets);
++        return new(slots, inventories, values);
+     }
+ 
+     private PotionModel? FindCapturedPotion(PotionModel original) => FindCapturedPotion(original, out _);
+@@ -123,31 +119,38 @@
+ 
+     public IReadOnlyList<Creature?> PotionTargets(PotionModel potion)
+     {
+-        bool generated=GeneratedPotionSlot(potion)>=0;
+-        bool Allowed(Creature target)
+-        {
+-            if(generated)return Hp(target)>0;
+-            // Native target rules may read IsAlive. Freeze their answers for
+-            // native identities on Capture's thread; later summons are private
+-            // simulated creatures and can still use the native rule directly.
+-            if (potionSnapshot.TargetRules.TryGetValue(potion, out var targets) && targets.TryGetValue(target, out var allowed))
+-                return allowed;
+-            return potion.IsValidTarget(target);
+-        }
+-        switch (generated && potion is FoulPotion?TargetType.AllEnemies:potion.TargetType)
++        switch (PotionTargetType(potion))
+         {
+             case TargetType.AllEnemies:
+                 return [null];
+             case TargetType.AnyEnemy:
+-                return Enemies.Where(Allowed).Cast<Creature?>().ToArray();
++                return Enemies.Where(enemy => IsPotionTarget(potion, enemy)).Cast<Creature?>().ToArray();
+             case TargetType.AnyPlayer:
+-                return Combat.Players.Where(p => Hp(p.Creature) > 0 && Allowed(p.Creature))
+-                    .Select(p => (Creature?)p.Creature).ToArray();
++                return Combat.Players.Select(p => p.Creature).Where(target => IsPotionTarget(potion, target))
++                    .Cast<Creature?>().ToArray();
+             case TargetType.Self:
+-                return Hp(potion.Owner.Creature) > 0 ? [potion.Owner.Creature] : [];
++                return IsPotionTarget(potion, potion.Owner.Creature) ? [potion.Owner.Creature] : [];
+             default:
+                 return [];
+         }
++    }
++
++    private static TargetType PotionTargetType(PotionModel potion)
++        => GeneratedPotionSlot(potion) >= 0 && potion is FoulPotion ? TargetType.AllEnemies : potion.TargetType;
++
++    private bool IsPotionTarget(PotionModel potion, Creature target)
++    {
++        // Creatures shared with the live combat carry the live HP. Only the
++        // simulated branch can say whether a target is alive at this step.
++        if (Hp(target) <= 0) return false;
++
++        return PotionTargetType(potion) switch
++        {
++            TargetType.AnyEnemy => target.Side != potion.Owner.Creature.Side,
++            TargetType.AnyPlayer => target.IsPlayer,
++            TargetType.Self => target == potion.Owner.Creature,
++            _ => false
++        };
+     }
+ 
+     /// <summary>
+@@ -220,8 +223,8 @@
+         var owner = potion.Owner;
+         var recipient = target?.Player;
+         if (!CanFork || !CanAct(owner) || recipient is null ||
+-            !Party.Contains(recipient) || !potion.IsValidTarget(target) ||
+-            Hp(recipient.Creature) <= 0 || FindCapturedPotion(potion, out int slot) is not { } native)
++            !Party.Contains(recipient) || !IsPotionTarget(potion, recipient.Creature) ||
++            FindCapturedPotion(potion, out int slot) is not { } native)
+         {
+             reason = "药水或目标已变化";
+             return false;
+--- a/src/CoopBots.Kernel/KernelPotionChoices.cs
++++ b/src/CoopBots.Kernel/KernelPotionChoices.cs
+@@ -143,8 +143,8 @@
+         simulated = null; historyStart = 0;
+         if (failedBoundary is not null) { boundary = failedBoundary; return false; }
+         if (!CanAct(potion.Owner)) { boundary = "owner-ended"; return false; }
+-        if (target?.Player is null || !Combat.Creatures.Contains(target) || Hp(target) <= 0
+-            || !potion.IsValidTarget(target)) { boundary = "potion-target-invalid"; return false; }
++        if (target?.Player is null || !Combat.Creatures.Contains(target) || !IsPotionTarget(potion, target))
++        { boundary = "potion-target-invalid"; return false; }
+         simulated = FindCapturedPotion(potion, out int slot);
+         if (slot < 0) { boundary = "potion-not-captured"; return false; }
+         historyStart = simulator.History.Entries.Count;

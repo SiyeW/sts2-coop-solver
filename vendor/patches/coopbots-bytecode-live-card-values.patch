@@ -1,0 +1,194 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Bytecode.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Bytecode.cs
+@@ -110,6 +110,13 @@
+             HotCardOpFlags flags = (HotCardOpFlags)op.Flags;
+             int liveCardIdx = playOffsetInPlay >= 0 && playOffsetInPlay < s.PlayCount ? s.PlayStart + playOffsetInPlay : cardIdx;
+ 
++            // A death hook can restore the upgrade of the card still being played.
++            // Read its current values when each subsequent command starts.
++            bool samePlayCard = liveCardIdx >= s.PlayStart && liveCardIdx < s.PlayStart + s.PlayCount
++                && s.Cards[liveCardIdx].CardUid == playedCard.CardUid
++                && s.Cards[liveCardIdx].CardDefId == playedCard.CardDefId;
++            ref readonly HotCard effectCard = ref (samePlayCard ? ref s.Cards[liveCardIdx] : ref playedCard);
++
+             switch (op.Op)
+             {
+                 case HotCardOpKind.Nop:
+@@ -120,9 +127,9 @@
+                     if (IsOverOrEnding(in s) || (uint)targetEnemySlot >= (uint)s.EnemyCount)
+                         break;
+ 
+-                    int dmg = ResolveOpAmount(op, in playedCard, cardDef, potionPrimaryValue, cold);
++                    int dmg = ResolveOpAmount(op, in effectCard, cardDef, potionPrimaryValue, cold);
+                     int hits = cardDef != null && (flags & HotCardOpFlags.UseCardHits) != 0
+-                        ? cardDef.GetHits(playedCard.UpgradeLevel)
++                        ? cardDef.GetHits(effectCard.UpgradeLevel)
+                         : 1;
+                     bool powered = (flags & HotCardOpFlags.Unpowered) == 0;
+                     ExecuteSingleTargetAttack(ref s, ref cold, rules, scratch, liveCardIdx, targetEnemySlot, dmg, hits, powered);
+@@ -134,9 +141,9 @@
+                     if (IsOverOrEnding(in s))
+                         break;
+ 
+-                    int dmg = ResolveOpAmount(op, in playedCard, cardDef, potionPrimaryValue, cold);
++                    int dmg = ResolveOpAmount(op, in effectCard, cardDef, potionPrimaryValue, cold);
+                     int hits = cardDef != null && (flags & HotCardOpFlags.UseCardHits) != 0
+-                        ? cardDef.GetHits(playedCard.UpgradeLevel)
++                        ? cardDef.GetHits(effectCard.UpgradeLevel)
+                         : 1;
+                     bool powered = (flags & HotCardOpFlags.Unpowered) == 0;
+                     ExecuteAllEnemiesAttack(ref s, ref cold, rules, scratch, liveCardIdx, dmg, hits, powered);
+@@ -148,9 +155,9 @@
+                     if (IsOverOrEnding(in s))
+                         break;
+ 
+-                    int dmg = ResolveOpAmount(op, in playedCard, cardDef, potionPrimaryValue, cold);
++                    int dmg = ResolveOpAmount(op, in effectCard, cardDef, potionPrimaryValue, cold);
+                     int hits = cardDef != null && (flags & HotCardOpFlags.UseCardHits) != 0
+-                        ? cardDef.GetHits(playedCard.UpgradeLevel)
++                        ? cardDef.GetHits(effectCard.UpgradeLevel)
+                         : 1;
+                     bool powered = (flags & HotCardOpFlags.Unpowered) == 0;
+                     ExecuteRandomEnemiesAttack(ref s, ref cold, rules, scratch, liveCardIdx, dmg, hits, powered);
+@@ -167,9 +174,9 @@
+                         break;
+                     }
+ 
+-                    int dmg = ResolveOpAmount(op, in playedCard, cardDef, potionPrimaryValue, cold);
++                    int dmg = ResolveOpAmount(op, in effectCard, cardDef, potionPrimaryValue, cold);
+                     int hits = cardDef != null && (flags & HotCardOpFlags.UseCardHits) != 0
+-                        ? cardDef.GetHits(playedCard.UpgradeLevel)
++                        ? cardDef.GetHits(effectCard.UpgradeLevel)
+                         : 1;
+                     bool powered = (flags & HotCardOpFlags.Unpowered) == 0;
+                     ExecuteOstyAttack(ref s, ref cold, rules, scratch, liveCardIdx, targetEnemySlot, dmg, hits, powered);
+@@ -178,7 +185,7 @@
+ 
+                 case HotCardOpKind.GainBlock:
+                 {
+-                    int blk = ResolveOpAmount(op, in playedCard, cardDef, potionPrimaryValue, cold);
++                    int blk = ResolveOpAmount(op, in effectCard, cardDef, potionPrimaryValue, cold);
+                     bool isCardBlock = (flags & HotCardOpFlags.Unpowered) == 0;
+                     GainBlockInternal(ref s, ref cold, rules, scratch, targetSlot: 0, baseAmount: blk, isCardBlock: isCardBlock, cardIdx: liveCardIdx, cardDefId: cardDefId);
+                     break;
+@@ -186,14 +193,14 @@
+ 
+                 case HotCardOpKind.Draw:
+                 {
+-                    int drawCount = ResolveOpAmount(op, in playedCard, cardDef, potionPrimaryValue, cold);
++                    int drawCount = ResolveOpAmount(op, in effectCard, cardDef, potionPrimaryValue, cold);
+                     DrawCards(ref s, ref cold, rules, scratch, drawCount, fromHandDraw: false);
+                     break;
+                 }
+ 
+                 case HotCardOpKind.DrawRetained:
+                 {
+-                    int drawCount = ResolveOpAmount(op, in playedCard, cardDef, potionPrimaryValue, cold);
++                    int drawCount = ResolveOpAmount(op, in effectCard, cardDef, potionPrimaryValue, cold);
+                     DrawRetainedCards(ref s, ref cold, rules, scratch, drawCount);
+                     break;
+                 }
+@@ -202,7 +209,7 @@
+                 case HotCardOpKind.ApplyTempStat:
+                 {
+                     ushort powerDefId = (ushort)op.Arg0;
+-                    int amt = ResolvePowerOpAmount(op, in playedCard, cardDef, potionPrimaryValue, cold);
++                    int amt = ResolvePowerOpAmount(op, in effectCard, cardDef, potionPrimaryValue, cold);
+                     int applied = ApplyPower(ref s, ref cold, rules, scratch, ownerSlot: 0, applierSlot: applierSlot, powerDefId: powerDefId, amount: amt, isCardSource: isCardSource);
+                     if (cardDef != null && (cardDef.CardId == HotCustomCardId.Inferno || cardDef.CardId == HotCustomCardId.Ennui))
+                     {
+@@ -246,7 +253,7 @@
+                 case HotCardOpKind.ApplyPowerTarget:
+                 {
+                     ushort powerDefId = (ushort)op.Arg0;
+-                    int amt = ResolvePowerOpAmount(op, in playedCard, cardDef, potionPrimaryValue, cold);
++                    int amt = ResolvePowerOpAmount(op, in effectCard, cardDef, potionPrimaryValue, cold);
+                     int targetPlayer = HotAction.GetPlayerTarget(targetEnemySlot);
+                     if (targetPlayer >= 0)
+                     {
+@@ -266,7 +273,7 @@
+                 case HotCardOpKind.ApplyPowerAllEnemies:
+                 {
+                     ushort powerDefId = (ushort)op.Arg0;
+-                    int amt = ResolvePowerOpAmount(op, in playedCard, cardDef, potionPrimaryValue, cold);
++                    int amt = ResolvePowerOpAmount(op, in effectCard, cardDef, potionPrimaryValue, cold);
+                     Span<byte> targets = stackalloc byte[HotLimits.MaxEnemies];
+                     int targetCount = SnapshotLivingEnemies(in s, targets);
+                     for (int t = 0; t < targetCount; t++)
+@@ -283,14 +290,14 @@
+ 
+                 case HotCardOpKind.GainEnergy:
+                 {
+-                    int amt = ResolveOpAmount(op, in playedCard, cardDef, potionPrimaryValue, cold);
++                    int amt = ResolveOpAmount(op, in effectCard, cardDef, potionPrimaryValue, cold);
+                     GainEnergy(ref s, rules, amt);
+                     break;
+                 }
+ 
+                 case HotCardOpKind.GainEnergyTarget:
+                 {
+-                    int amount = ResolveOpAmount(op, in playedCard, cardDef, potionPrimaryValue, cold);
++                    int amount = ResolveOpAmount(op, in effectCard, cardDef, potionPrimaryValue, cold);
+                     HotTeamState.ApplyToCardRecipient(ref s, ref cold, rules, scratch,
+                         HotAction.GetPlayerTarget(targetEnemySlot), amount,
+                         static (ref CombatHotState target, ref HotColdSidecar? _, HotRules targetRules, HotExecScratch _, int gain)
+@@ -300,14 +307,14 @@
+ 
+                 case HotCardOpKind.GainStars:
+                 {
+-                    int amt = ResolveOpAmount(op, in playedCard, cardDef, potionPrimaryValue, cold);
++                    int amt = ResolveOpAmount(op, in effectCard, cardDef, potionPrimaryValue, cold);
+                     GainStars(ref s, ref cold, rules, scratch, amt);
+                     break;
+                 }
+ 
+                 case HotCardOpKind.LoseHp:
+                 {
+-                    int amt = ResolveOpAmount(op, in playedCard, cardDef, potionPrimaryValue, cold);
++                    int amt = ResolveOpAmount(op, in effectCard, cardDef, potionPrimaryValue, cold);
+                     if (amt > 0)
+                     {
+                         DealDamageInternal(
+@@ -328,14 +335,14 @@
+ 
+                 case HotCardOpKind.Heal:
+                 {
+-                    int amt = ResolveOpAmount(op, in playedCard, cardDef, potionPrimaryValue, cold);
++                    int amt = ResolveOpAmount(op, in effectCard, cardDef, potionPrimaryValue, cold);
+                     HealCreature(ref s, ref cold, rules, scratch, targetSlot: 0, amount: amt);
+                     break;
+                 }
+ 
+                 case HotCardOpKind.Forge:
+                 {
+-                    int amt = ResolveOpAmount(op, in playedCard, cardDef, potionPrimaryValue, cold);
++                    int amt = ResolveOpAmount(op, in effectCard, cardDef, potionPrimaryValue, cold);
+                     Forge(ref s, ref cold, rules, scratch, amt);
+                     break;
+                 }
+@@ -345,7 +352,7 @@
+                     HotOrbId orbId = (HotOrbId)op.Arg0;
+                     int count = (flags & HotCardOpFlags.FixedOne) != 0
+                         ? 1
+-                        : Math.Max(1, ResolvePowerOpAmount(op, in playedCard, cardDef, potionPrimaryValue, cold));
++                        : Math.Max(1, ResolvePowerOpAmount(op, in effectCard, cardDef, potionPrimaryValue, cold));
+                     for (int k = 0; k < count && !scratch.NeedsChoice; k++)
+                         ChannelOrb(ref s, ref cold, rules, scratch, orbId);
+                     break;
+@@ -353,14 +360,14 @@
+ 
+                 case HotCardOpKind.EvokeOrb:
+                 {
+-                    int count = ResolveOpAmount(op, in playedCard, cardDef, potionPrimaryValue, cold);
++                    int count = ResolveOpAmount(op, in effectCard, cardDef, potionPrimaryValue, cold);
+                     EvokeOrb(ref s, ref cold, rules, scratch, orbIdx: 0, repeat: Math.Max(1, count), dequeue: true);
+                     break;
+                 }
+ 
+                 case HotCardOpKind.SummonOsty:
+                 {
+-                    int amt = ResolveOpAmount(op, in playedCard, cardDef, potionPrimaryValue, cold);
++                    int amt = ResolveOpAmount(op, in effectCard, cardDef, potionPrimaryValue, cold);
+                     SummonOsty(ref s, ref cold, rules, scratch, amt);
+                     break;
+                 }

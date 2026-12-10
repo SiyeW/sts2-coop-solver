@@ -13,7 +13,8 @@ namespace CoopSolver;
 internal sealed class OpeningChoiceProbe
 {
     internal const string Dominion="KNOWLEDGE_DEMON_DOMINION",GamblingChip="GAMBLING_CHIP";
-    private const string ChoicesParadox="CHOICES_PARADOX",Toolbox="TOOLBOX",ToastyMittens="TOASTY_MITTENS";
+    internal const string ChoicesParadox="CHOICES_PARADOX";
+    private const string Toolbox="TOOLBOX",ToastyMittens="TOASTY_MITTENS";
     private static bool IsOpeningSource(string? id)
         => id is Dominion or GamblingChip or ChoicesParadox or Toolbox or ToastyMittens;
     internal static string? Source(AbstractModel? model)
@@ -25,7 +26,7 @@ internal sealed class OpeningChoiceProbe
     internal readonly SimulationMeter Meter=new();
     private readonly SearchMemoryBudget memory;
     private readonly IEnumerator<bool> work;
-    private volatile bool cancelled,finished;
+    private volatile bool cancelled,finished,enabled,archiveChecked;
     private int queued;
     internal sealed record VerifiedOpening(InteractiveSearch.Line Line,KernelPlanningState Position,
         IReadOnlySet<CardModel> PriorCards,KernelChoice[] Menus)
@@ -34,28 +35,42 @@ internal sealed class OpeningChoiceProbe
             => Position.Matches(actual.PlanningState(actual.Party.Select(player=>player.NetId)),PriorCards);
     }
 
-    private sealed record Publication(KernelChoice[] Menus,InteractiveSearch.Line Line,
+    internal sealed record Display(KernelChoice[] Menus,
+        (InteractiveSearch.Line Line,KernelSession Origin)? Route=null,OpeningResult? Archive=null);
+    private sealed record Publication(Display Display,InteractiveSearch.Line Line,
         TerminalRecord OpeningQuality,VerifiedOpening? Verified);
+    internal sealed record CachedOpening(OpeningResult Result,string Witness,ulong Owner,NativeAutoMenu.Offer Offer);
     private Publication? publication;
+    private Display? restored,preview;
     internal VerifiedOpening? VerifiedRoute=>Volatile.Read(ref publication)?.Verified;
-    internal KernelChoice[]? Recommendation=>Volatile.Read(ref publication)?.Menus;
+    internal Display? CurrentDisplay=>Volatile.Read(ref publication)?.Display ??
+        Volatile.Read(ref restored) ?? Volatile.Read(ref preview);
     internal bool Finished=>finished && !cancelled;
     internal string? Error {get;private set;}
 
     internal OpeningChoiceProbe(KernelSession root,SearchMemoryBudget memory,
         IReadOnlyList<Resolved> alreadyChosen,((ulong Owner,string Source) Key,NativeAutoMenu.Offer Offer)? localOffer,
-        PackedGameplaySearch.Input? packedInput=null)
+        PackedGameplaySearch.Input? packedInput,CachedOpening? cachedOpening,bool enabled,
+        OpeningChoiceProbe? previous=null)
     {
         this.memory=memory;
+        this.enabled=enabled;
+        if(previous!=null)
+        {
+            publication=Volatile.Read(ref previous.publication);
+            restored=Volatile.Read(ref previous.restored);
+        }
         if(packedInput==null)Error="compact:action:";
-        work=(packedInput is {} input?RunPacked(root,input,alreadyChosen,localOffer):Enumerable.Empty<bool>()).GetEnumerator();
+        work=(packedInput is {} input?RunPacked(root,input,alreadyChosen,localOffer,cachedOpening):Enumerable.Empty<bool>()).GetEnumerator();
         Pump();
     }
 
     internal void Cancel(){cancelled=true;Pump();}
-    internal void Pump()
+    internal void SetEnabled(bool value){enabled=value;Pump();}
+    private void Pump()
     {
-        if(finished || !cancelled && memory.Waiting(active:true) || Interlocked.CompareExchange(ref queued,1,0)!=0)return;
+        if(finished || !cancelled && (archiveChecked && !enabled || memory.Waiting(active:true)) ||
+            Interlocked.CompareExchange(ref queued,1,0)!=0)return;
         InteractiveSearch.Dispatcher.Post(Step,true);
     }
 
@@ -93,45 +108,116 @@ internal sealed class OpeningChoiceProbe
     {
         if(line.Ending is not {Verified:true} ending)return false;
         var quality=openingQuality??ending;
+        if(Volatile.Read(ref restored)?.Archive is {Ending:{} saved} archive &&
+            RouteComparison.CompareRecommendations(quality,line.Steps.Length,saved,archive.Steps,
+                line.Rounds,archive.Hud?.Rounds)<=0)return false;
         var previous=Volatile.Read(ref publication);
         if(previous!=null &&
-            RouteComparison.ComparePlans(quality,line.Steps.Length,previous.OpeningQuality,previous.Line.Steps.Length,
+            RouteComparison.CompareRecommendations(quality,line.Steps.Length,previous.OpeningQuality,previous.Line.Steps.Length,
                 line.Rounds,previous.Line.Rounds)<=0)
             return false;
         VerifiedOpening? verified=prepared?.PlanningState(players) is {Reusable:true} position
             ? new(line,position,priorCards,choices) : null;
         if(verified==null && previous?.Verified!=null)return false;
-        Volatile.Write(ref publication,new(choices,line,quality,verified));
+        Volatile.Write(ref publication,new(new(choices,prepared==null?null:(line,prepared)),line,quality,verified));
         return true;
     }
 
-    private IEnumerable<bool> RunPacked(KernelSession root,PackedGameplaySearch.Input input,
-        IReadOnlyList<Resolved> alreadyChosen,((ulong Owner,string Source) Key,NativeAutoMenu.Offer Offer)? localOffer)
+    private IEnumerable<bool> Restore(KernelSession root,CachedOpening saved)
     {
+        // Older archives carry the exact post-setup witness, but no opening
+        // menu receipt. Replay each current option and require that witness.
+        foreach(var selected in saved.Offer.Options)
+        {
+            if(cancelled)yield break;
+            var prepared=root.ForkForReplay();
+            IReadOnlyList<KernelChoice>? receipts=null;
+            var plan=new NativeMenuPlan((_,owner,request,options,min,max)=>
+            {
+                var actor=options.FirstOrDefault()?.Preview.Owner??owner;
+                var tokens=KernelChoice.MenuTokens(options).ToArray();
+                if(actor?.NetId!=saved.Owner || (request.MenuSource??request.SourceId)!=ChoicesParadox ||
+                    min!=1 || max!=1 || tokens.Length!=saved.Offer.Options.Length ||
+                    !tokens.ToHashSet().SetEquals(saved.Offer.Options))
+                    throw new InvalidOperationException("Saved opening offer does not match the replay.");
+                int slot=Array.IndexOf(tokens,selected);
+                return slot<0?throw new InvalidOperationException("Saved opening card is missing."):new[]{slot};
+            },record:false);
+            try
+            {
+                using var exact=new ExactMenus(prepared,[],opening:true,guide:plan);
+                if(prepared.ForecastOpeningSetup(out var journal))receipts=journal;
+            }
+            catch(InvalidOperationException) { }
+            if(receipts is {Count:1} && SlCache.Witness(prepared)==saved.Witness)
+            {
+                Volatile.Write(ref restored,new(receipts.ToArray(),Archive:saved.Result));
+                RouteTrace.Write("opening_archive_matched_before_choice",new {root=RouteTrace.RootId(root),
+                    choice=selected.Id,seat=root.Party.ToList().FindIndex(p=>p.NetId==saved.Owner)+1});
+                yield break;
+            }
+            yield return false;
+        }
+        RouteTrace.Write("opening_archive_choice_miss",new {root=RouteTrace.RootId(root),options=saved.Offer.Options.Length});
+    }
+
+    private IEnumerable<bool> RunPacked(KernelSession root,PackedGameplaySearch.Input input,
+        IReadOnlyList<Resolved> alreadyChosen,((ulong Owner,string Source) Key,NativeAutoMenu.Offer Offer)? localOffer,
+        CachedOpening? cachedOpening)
+    {
+        if(cachedOpening!=null && publication==null && restored==null)
+            foreach(var _ in Restore(root,cachedOpening))yield return false;
+        archiveChecked=true;
+        while(!enabled && !cancelled)yield return false;
+        if(cancelled)yield break;
+
         Meter.BeginRoot(root);
         var search = new PackedGameplaySearch(input,root,Meter,lease:new PackedWorkLease(true,
-            ()=>!cancelled && !memory.Waiting(active:true),memory.Trees),
+            ()=>enabled && !cancelled && !memory.Waiting(active:true),memory.Trees),
             acceptOpening:choices=>Accepts(OpeningMenus(choices),alreadyChosen,localOffer));
         var players=root.Party.Select(player=>player.NetId).ToArray();
         var priorCards=root.PlanningState(players).CardIdentities();
+        RouteTrace.Write("opening_choice_search_started",new {root=RouteTrace.RootId(root),
+            menus=input.Policy.OpeningMenus?.Select(menu=>menu.SourceId).ToArray(),visible=localOffer?.Key.Source});
         Hot.SolverResult? inspected = null;
-        PackedGameplaySearch.ReplayedEnding? replayedEnding = null;
+        PackedGameplaySearch.ReplayedEnding? admittedEnding=null,replayedEnding=null;
         try
         {
             while (!cancelled)
             {
                 bool done = search.Read(out var result);
-                if (result is { } candidate && !ReferenceEquals(candidate,inspected))
+                if(search.OpeningAdmission() is {} admitted && !ReferenceEquals(admitted,admittedEnding))
+                {
+                    admittedEnding=admitted;
+                    Publish(admitted.Line,admitted.Prepared,priorCards,OpeningMenus(admitted.Opening),players);
+                }
+                if(result is {CombatOutcome:Hot.HotCombatOutcome.Ongoing} prefix &&
+                    !ReferenceEquals(prefix,inspected))
+                {
+                    inspected=prefix;
+                    if(publication==null && restored==null)
+                    {
+                        KernelChoice[] menus=[];
+                        if(PackedRouteReplay.VerifyPrefix(root,prefix,null,out _,choices=>menus=OpeningMenus(choices))
+                            is {HasActionablePreview:true} && Accepts(menus,alreadyChosen,localOffer))
+                            Volatile.Write(ref preview,new(menus));
+                    }
+                }
+                if (result is { CombatOutcome:not Hot.HotCombatOutcome.Ongoing } candidate &&
+                    !ReferenceEquals(candidate,inspected))
                 {
                     inspected = candidate;
-                    KernelChoice[] opening = [];
-                    KernelSession? prepared = null;
-                    var line = PackedRouteReplay.Convert(root,candidate,out var error,observeOpening:position=>prepared=position,
-                        observeOpeningChoices:choices=>opening=OpeningMenus(choices),keepReplayedEnding:true);
-                    if(error!=null && candidate.CombatOutcome!=Hot.HotCombatOutcome.Ongoing)
-                        search.ReportBranchError(PackedGameplaySearch.ReplayError(error));
-                    if (line is {Ending.Verified:true,Risks.Length:0} && Accepts(opening,alreadyChosen,localOffer))
-                        Publish(line,prepared,priorCards,opening,players);
+                    if(search.OpeningAdmission(candidate)==null)
+                    {
+                        KernelChoice[] opening = [];
+                        KernelSession? prepared = null;
+                        var line = PackedRouteReplay.Convert(root,candidate,out var error,observeOpening:position=>prepared=position,
+                            observeOpeningChoices:choices=>opening=OpeningMenus(choices),keepReplayedEnding:true);
+                        if(error!=null)
+                            search.ReportBranchError(PackedGameplaySearch.ReplayError(error));
+                        if (line is {Ending.Verified:true,Risks.Length:0} && Accepts(opening,alreadyChosen,localOffer))
+                            Publish(line with {FoundAt=Meter.Actions},prepared,priorCards,opening,players);
+                    }
                 }
                 if(search.Recovered is {} replayed && !ReferenceEquals(replayed,replayedEnding))
                 {
@@ -143,6 +229,8 @@ internal sealed class OpeningChoiceProbe
                 {
                     Error=search.TerminalError??search.BranchError;
                     if(Error==null && result?.HadCapacityRejection==true)Error="compact:capacity:"+search.CapacityError;
+                    RouteTrace.Write("opening_choice_search_finished",new {root=RouteTrace.RootId(root),
+                        visits=Meter.Actions,Error,published=CurrentDisplay!=null});
                     break;
                 }
                 yield return false;

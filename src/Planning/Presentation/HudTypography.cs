@@ -14,6 +14,18 @@ internal static class HudTypography
 
     internal static float ActionRowHeight()=>Mathf.Max(RowHeight,Mathf.Ceil(Face().GetHeight(Body))+2);
 
+    internal static HBoxContainer SectionDivider(string text,Color ink)
+    {
+        var row=new HBoxContainer{Name="HudRouteSection",MouseFilter=Control.MouseFilterEnum.Ignore};
+        row.AddThemeConstantOverride("separation",6);
+        HSeparator Rule()=>new(){SizeFlagsHorizontal=Control.SizeFlags.ExpandFill,
+            SizeFlagsVertical=Control.SizeFlags.ShrinkCenter,MouseFilter=Control.MouseFilterEnum.Ignore};
+        row.AddChild(Rule());
+        row.AddChild(CombatHud.Caption(text,ink,small:true));
+        row.AddChild(Rule());
+        return row;
+    }
+
     internal static Label ChoiceCaption(string text)
     {
         var label=CombatHud.Caption(text,Damage,small:true);

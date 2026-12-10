@@ -1,0 +1,500 @@
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/CombatPlan.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/CombatPlan.cs
+index 46dc486..681fc30 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/CombatPlan.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/CombatPlan.cs
+@@ -196,7 +196,9 @@ internal sealed record SelectedSearchPlan(
+     int ActionCount,
+     double Score)
+ {
++    [System.Text.Json.Serialization.JsonInclude]
+     internal PlanReplayState?[]? ReplayStates { get; init; }
++    [System.Text.Json.Serialization.JsonInclude]
+     internal PlanReplayState? PreparedReplayState { get; init; }
+ }
+ 
+@@ -259,6 +261,7 @@ internal sealed class SolverResult
+     public SolverResultScope ResultScope { get; internal set; } = SolverResultScope.SearchCompletion;
+     public bool SingleSessionSearch { get; internal set; }
+     public bool HadCapacityRejection { get; internal set; }
++    [System.Text.Json.Serialization.JsonInclude]
+     internal bool DeferredSearchRunning { get; set; }
+     /// <summary>
+     /// True when emitted early via <c>onPreliminaryResult</c> while the search continues.
+@@ -301,7 +304,7 @@ internal sealed class SolverResult
+     public IReadOnlyList<PredictedPotionUse> PotionUses { get; init; } = [];
+     public IReadOnlyList<PredictedRevival> Revivals { get; init; } = [];
+     public required SolverSnapshot Snapshot { get; init; }
+-    public required IntentForecast Forecast { get; init; }
++    public required IntentForecast Forecast { get; set; }
+     public required int ExpandedNodes { get; init; }
+     public long TotalExpandedNodes { get; internal set; }
+     public SearchRequestBudgetSnapshot? RequestBudget { get; internal set; }
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/CombatRootSnapshot.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/CombatRootSnapshot.cs
+index 782bd0a..e467998 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/CombatRootSnapshot.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/CombatRootSnapshot.cs
+@@ -51,6 +51,23 @@ internal sealed class CombatRootSnapshot
+     public PostCombatRelicHealProfile PostCombatRelicHeal { get; }
+     public PotionRewardOutlook PotionRewardOutlook { get; }
+ 
++    internal sealed record WireRoot(HotRootBundle Bundle,ContinuationStamp Continuation,int Players,int Turn,int Floor,
++        int Hp,int MaxHp,int PotionSlots,SearchablePotionSlotSnapshot[] Potions,ulong EnemyMask,CombatSide Side,
++        PlayerTurnPhase Phase,RoomType? Room,BossHpRelief BossHp,double CaptureMs,int Cards,int Powers,string[] CardIds,
++        bool RenewablePotion,PostCombatRelicHealProfile Heal,PotionRewardOutlook Reward);
++
++    internal WireRoot Freeze()=>new(HotRoot,ContinuationStamp,PlayerCount,StartTurnNumber,TotalFloor,
++        InitialPlayerHp,InitialPlayerMaxHp,PotionSlotCount,SearchablePotions.ToArray(),InitialAliveEnemyMask,
++        CurrentSide,PlayerPhase,EncounterRoomType,BossHpRelief,CaptureElapsedMilliseconds,CapturedCardCount,
++        CapturedPowerCount,PlayerCardIds.ToArray(),HasRenewablePotionShapedRock,PostCombatRelicHeal,PotionRewardOutlook);
++
++    internal static CombatRootSnapshot FromWire(WireRoot root,HotRootBundle bundle)=>new(bundle,null!,[],
++        new IntentForecast{Rounds=[],HasUnsupportedIntent=false,IsExactForModeledDamage=false,UnsupportedDetails=[],
++            ApproximationDetails=[],MonsterAiCountersByRound=[]},
++        LiveCombatStamp.FromContinuation(root.Continuation),root.Continuation,root.Players,root.Turn,root.Floor,root.Hp,root.MaxHp,
++        root.PotionSlots,root.Potions,root.EnemyMask,root.Side,root.Phase,root.Room,root.BossHp,root.CaptureMs,root.Cards,
++        root.Powers,root.CardIds.ToFrozenSet(StringComparer.Ordinal),root.RenewablePotion,root.Heal,root.Reward);
++
+     private CombatRootSnapshot(
+         HotRootBundle hotRoot,
+         Player playerIdentity,
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/PlanReplayState.Powers.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/PlanReplayState.Powers.cs
+index ac6326c..49f067b 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/PlanReplayState.Powers.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/PlanReplayState.Powers.cs
+@@ -27,7 +27,7 @@ internal sealed partial class PlanReplayState
+     }
+ 
+     private readonly record struct Power(string Id, Participant Owner, Participant Applier,
+-        Participant Target, int Amount, int StartAmount, bool SkipDuration,CardModel? StolenDeckVersion,
++        Participant Target, int Amount, int StartAmount, bool SkipDuration,long StolenDeckIdentity,
+         int PlatingDecrement, ulong CoveredSeats, int? SurroundedFacing);
+ 
+     private static readonly Comparer<Power> PowerOrder = Comparer<Power>.Create(static (a, b) =>
+@@ -95,7 +95,7 @@ internal sealed partial class PlanReplayState
+                 continue;
+             var def = rules.Powers[power.PowerDefId];
+             Participant target=Resolve(in state,rules,seat,power.TargetSlot,cold);
+-            CardModel? stolen=null;
++            long stolen=0;
+             if (def.PowerId==HotPowerId.SwipePower && target.Kind==ParticipantKind.Player)
+             {
+                 var physical=party!=null?party.PhysicalCardsFor((int)target.Id):cold?.RootPhysicalCards;
+@@ -103,7 +103,7 @@ internal sealed partial class PlanReplayState
+                     foreach (var item in physical)
+                         if (item.CombatId==power.Aux0)
+                         {
+-                            stolen=item.DeckVersion;
++                            stolen=item.DeckIdentity;
+                             break;
+                         }
+             }
+@@ -139,7 +139,7 @@ internal sealed partial class PlanReplayState
+                 power.Amount,
+                 HotImportSupport.SemanticallyRelevantAmountOnTurnStart(power),
+                 HotImportSupport.SemanticallyRelevantSkipNextDurationTick(power),
+-                (power as SwipePower)?.StolenCard?.DeckVersion,
++                HotPhysicalCard.Identify((power as SwipePower)?.StolenCard?.DeckVersion),
+                 power is PlatingPower plating?plating.DynamicVars["Decrement"].IntValue:0,
+                 power is InterceptPower intercept?combat.GetInterceptState(intercept, writable: false).Seats:0,
+                 power is SurroundedPower surrounded ? (int)PowerPredictionStateSupport.SurroundedFacing(session.Simulator, surrounded) : null));
+@@ -152,7 +152,7 @@ internal sealed partial class PlanReplayState
+             Power expected = powers[i], observed = native[i];
+             if (HasUnknownLink(in expected) || HasUnknownLink(in observed))
+                 return $"power {expected.Id} has an unresolved participant";
+-            if (!ReferenceEquals(expected.StolenDeckVersion,observed.StolenDeckVersion))
++            if (expected.StolenDeckIdentity!=observed.StolenDeckIdentity)
+                 return $"power {expected.Id} stolen card";
+             if (expected != observed)
+                 return $"power {expected}/{observed}";
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/PlanReplayState.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/PlanReplayState.cs
+index caefe9a..753491f 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/PlanReplayState.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/PlanReplayState.cs
+@@ -14,13 +14,20 @@ internal sealed partial class PlanReplayState
+     private sealed record Seat(int Turn, Vitals Health, int Energy, int Stars, int Gold, int OrbCapacity, Orb[] Orbs, int CardsCreated,
+         Card[][] Piles, string?[] Potions, PredictionRngState NonCombatGeneration);
+ 
++    [System.Text.Json.Serialization.JsonInclude]
+     private readonly Seat[] seats;
++    [System.Text.Json.Serialization.JsonInclude]
+     private readonly Enemy[] enemies;
++    [System.Text.Json.Serialization.JsonInclude]
+     private readonly Power[] powers;
++    [System.Text.Json.Serialization.JsonInclude]
+     private readonly Pet[] pets;
++    [System.Text.Json.Serialization.JsonInclude]
+     private readonly PredictionRngState[] random;
++    [System.Text.Json.Serialization.JsonInclude]
+     private readonly StolenLoot loot;
+ 
++    [System.Text.Json.Serialization.JsonConstructor]
+     private PlanReplayState(Seat[] seats, Enemy[] enemies, Power[] powers, Pet[] pets,
+         PredictionRngState[] random, StolenLoot loot)
+     {
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/SearchProcessWire.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/SearchProcessWire.cs
+new file mode 100644
+index 0000000..5513cf0
+--- /dev/null
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/SearchProcessWire.cs
+@@ -0,0 +1,162 @@
++using System.Reflection;
++using System.Runtime.InteropServices;
++using System.Text.Json;
++using System.Text.Json.Serialization;
++using System.Text.Json.Serialization.Metadata;
++
++namespace CoopBots.Kernel.ReferenceHot;
++
++// The process pair ships the same kernel. Only the captured data crosses this
++// boundary. Models, simulator sessions and callbacks remain in their owner.
++internal static class SearchProcessWire
++{
++    internal const int Version=1;
++
++    internal sealed record Policy(SolverSearchProfile Profile,SolverPotionPolicy PotionPolicy,
++        PotionStrategySnapshot Strategy,bool Detailed,bool Verify,bool FixedBudget,bool Measure,int Workers,int? BudgetMs,
++        bool Setup,SolverTheftPolicy? Theft,BossHpStrategy ActBoss,BossHpStrategy FinalBoss,int AcceptableLoss,
++        bool CaptureReplay,bool Continue,bool NodeBudget,bool IgnoreRewards,bool StopAtTarget,bool Act3,
++        HotOpeningMenu[]? Menus,HotAction? First,HotTeamPotionPolicies.WireActor[]? Team)
++    {
++        internal static Policy Capture(SearchPolicySnapshot policy)=>new(policy.Profile,policy.PotionPolicy,
++            policy.PotionStrategy,policy.DetailedDiagnostics,policy.VerifyIncrementalSearch,policy.FixedBudget,
++            policy.MeasurePhasePerformance,policy.MaxDegreeOfParallelism,policy.BudgetOverrideMilliseconds,
++            policy.IncludeTurnSetup,policy.TheftPolicy,policy.ActTransitionBossHpStrategy,policy.FinalBossHpStrategy,
++            policy.AcceptableBattleHpLoss,policy.CaptureReplayState,policy.ContinueFrontier,policy.UseNodeBudgets,
++            policy.IgnoreLongTermRewards,policy.StopAtAcceptableBattleHpLoss,policy.Act3BossStrategy,
++            policy.OpeningMenus,policy.RequiredFirst,policy.TeamPotions?.Freeze());
++
++        internal SearchPolicySnapshot Restore(HotTeamState? team)=>new(Profile,PotionPolicy,Strategy,Detailed,
++            Verify,FixedBudget,Measure,Workers,BudgetMs,Setup,Theft,ActBoss,FinalBoss,AcceptableLoss,
++            new SearchDiagnosticsSink(_=>{},_=>{}))
++        {
++            CaptureReplayState=CaptureReplay,ContinueFrontier=Continue,UseNodeBudgets=NodeBudget,
++            IgnoreLongTermRewards=IgnoreRewards,StopAtAcceptableBattleHpLoss=StopAtTarget,Act3BossStrategy=Act3,
++            OpeningMenus=Menus,RequiredFirst=First,Interaction=new SearchInteractionState(),
++            TeamPotions=Team==null?null:HotTeamPotionPolicies.Restore(Team,team??throw new InvalidDataException("Missing party"))
++        };
++    }
++
++    internal sealed record Search(Guid Battle,Guid Layout,long MemoryLimit,CombatRootSnapshot.WireRoot Root,
++        SolverDisplayNames.WireNames Names,BattleDamageSnapshot Damage,Policy Policy,bool Alternatives,bool ChoiceFilter);
++    internal sealed record Choice(CombatHotState State,HotColdSidecar? Cold,HotRules Rules,
++        HotAction Action,HotChoiceSelection[] Picks);
++    internal sealed record Work(long Transitions,long Reused,long Inherited,long Expanded,long Lookahead);
++    internal sealed record Memory(Guid Battle,Guid[] Layouts,long Limit,bool Reclaim,long OtherBytes=0);
++    internal sealed record Footprint(Guid Layout,long Bytes);
++    internal sealed record Message(string Kind,long Job=0,long Reply=0,Search? Search=null,
++        SolverResult? Result=null,Choice? Choice=null,Work? Work=null,Memory? Memory=null,
++        Footprint[]? Footprints=null,string? Error=null,bool Accepted=false,int Workers=0);
++
++    internal static readonly JsonSerializerOptions Json=MakeJson();
++
++    private static JsonSerializerOptions MakeJson()
++    {
++        var resolver=new DefaultJsonTypeInfoResolver();
++        resolver.Modifiers.Add(info=>{
++            if(info.Type==typeof(SolverResult))
++            {
++                for(int i=info.Properties.Count-1;i>=0;i--)
++                {
++                    var property=info.Properties[i];
++                    // Forecast carries native identities and is used for
++                    // presentation only. The original request still owns it.
++                    if(property.Name==nameof(SolverResult.Forecast)){info.Properties.RemoveAt(i);continue;}
++                    if(property.Set==null && property.AttributeProvider is PropertyInfo {SetMethod:not null} prop)
++                        property.Set=prop.SetValue;
++                }
++            }
++            if(info.Type==typeof(HotSearchPolicy))
++            {
++                info.Properties.Clear();
++                foreach(var field in info.Type.GetFields(BindingFlags.Public|BindingFlags.Instance))
++                {
++                    if(field.Name==nameof(HotSearchPolicy.TeamPotions))continue;
++                    var value=info.CreateJsonPropertyInfo(field.FieldType,field.Name);
++                    value.Get=field.GetValue;
++                    value.Set=field.SetValue;
++                    info.Properties.Add(value);
++                }
++            }
++        });
++        var options=new JsonSerializerOptions {
++            TypeInfoResolver=resolver,IncludeFields=true,IgnoreReadOnlyProperties=true,
++            NumberHandling=JsonNumberHandling.AllowNamedFloatingPointLiterals
++        };
++        options.Converters.Add(new BoardConverter());
++        options.Converters.Add(new TeamConverter());
++        options.Converters.Add(new PotionConverter());
++        options.Converters.Add(new ThresholdConverter());
++        options.Converters.Add(new Raw<HotCard>());
++        options.Converters.Add(new Raw<HotCardEffectOp>());
++        options.Converters.Add(new Raw<HotMonsterMoveEffect>());
++        options.Converters.Add(new Raw<HotMonsterAttack>());
++        options.Converters.Add(new Raw<HotRelicTargetEntry>());
++        options.Converters.Add(new Raw<HotEnergyCostMod>());
++        options.Converters.Add(new Raw<HotAction>());
++        options.Converters.Add(new Raw<HotChoiceSelection>());
++        return options;
++    }
++
++    private sealed class TeamConverter:JsonConverter<HotTeamState>
++    {
++        public override HotTeamState Read(ref Utf8JsonReader reader,Type type,JsonSerializerOptions options)=>
++            (JsonSerializer.Deserialize<HotTeamState.Wire>(ref reader,options)??throw new JsonException()).Restore();
++        public override void Write(Utf8JsonWriter writer,HotTeamState team,JsonSerializerOptions options)=>
++            JsonSerializer.Serialize(writer,HotTeamState.Wire.Capture(team),options);
++    }
++
++    private sealed class BoardConverter:JsonConverter<CombatHotState>
++    {
++        public override CombatHotState Read(ref Utf8JsonReader reader,Type type,JsonSerializerOptions options)
++        {
++            CombatHotState state=default;
++            HotStatePacker.Unpack(reader.GetBytesFromBase64(),ref state);
++            return state;
++        }
++        public override void Write(Utf8JsonWriter writer,CombatHotState state,JsonSerializerOptions options)
++        {
++            var bytes=new byte[HotStatePacker.ComputePackedSize(in state)];
++            HotColdSidecar? cold=null;
++            HotStatePacker.Pack(ref state,ref cold,bytes,canonicalize:false);
++            writer.WriteBase64StringValue(bytes);
++        }
++    }
++
++    private sealed class Raw<T>:JsonConverter<T> where T:unmanaged
++    {
++        public override T Read(ref Utf8JsonReader reader,Type type,JsonSerializerOptions options)
++        {
++            var bytes=reader.GetBytesFromBase64();
++            if(bytes.Length!=System.Runtime.CompilerServices.Unsafe.SizeOf<T>())throw new JsonException("Packed size changed");
++            return MemoryMarshal.Read<T>(bytes);
++        }
++        public override void Write(Utf8JsonWriter writer,T value,JsonSerializerOptions options)=>
++            writer.WriteBase64StringValue(MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref value,1)));
++    }
++
++    private sealed class PotionConverter:JsonConverter<PotionStrategySnapshot>
++    {
++        private sealed record Data(SolverPotionPolicy Policy,PotionSlotDirective[] Directives,PotionHpThresholds Thresholds);
++        public override PotionStrategySnapshot Read(ref Utf8JsonReader reader,Type type,JsonSerializerOptions options)
++        {
++            var data=JsonSerializer.Deserialize<Data>(ref reader,options)??throw new JsonException();
++            return new(data.Policy,data.Directives){Thresholds=data.Thresholds};
++        }
++        public override void Write(Utf8JsonWriter writer,PotionStrategySnapshot value,JsonSerializerOptions options)=>
++            JsonSerializer.Serialize(writer,new Data(value.DefaultPolicy,value.Directives.ToArray(),value.Thresholds),options);
++    }
++
++    private sealed class ThresholdConverter:JsonConverter<PotionHpThresholds>
++    {
++        public override PotionHpThresholds Read(ref Utf8JsonReader reader,Type type,JsonSerializerOptions options)
++        {
++            var overrides=JsonSerializer.Deserialize<KeyValuePair<string,int>[]>(ref reader,options)??[];
++            var value=PotionHpThresholds.Default;
++            foreach(var item in overrides)value=value.WithOverride(item.Key,item.Value);
++            return value;
++        }
++        public override void Write(Utf8JsonWriter writer,PotionHpThresholds value,JsonSerializerOptions options)=>
++            JsonSerializer.Serialize(writer,value.Overrides,options);
++    }
++}
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/SolverDisplayNames.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/SolverDisplayNames.cs
+index bb672f7..bc5ecb9 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/SolverDisplayNames.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/SolverDisplayNames.cs
+@@ -275,6 +275,22 @@ internal sealed class SolverDisplayNames
+     public string Monster(string monsterId)
+         => _monsters.GetValueOrDefault(monsterId, monsterId);
+ 
++    internal sealed record CardCaption(string Id,int Upgrade,string Name);
++    internal sealed record WireNames(CardCaption[] Canonical,CardCaption[] Cards,DingyDaggerDisplayNames Dagger,
++        Dictionary<string,string> Potions,Dictionary<string,string> Relics,IReadOnlyDictionary<string,string> Monsters,
++        Dictionary<uint,string> Creatures,Dictionary<string,int> Slots,bool Positioned,bool English);
++
++    internal WireNames Freeze()=>new(_canonicalCards.Select(pair=>new CardCaption(pair.Key.Id,pair.Key.Upgrade,pair.Value)).ToArray(),
++        _combatCards.Select(pair=>new CardCaption(pair.Key.Id,pair.Key.Upgrade,pair.Value)).ToArray(),_daggerNames,
++        _potions,_relics,_monsters,_creatures,_slotOrder,_positioned,_english);
++
++    internal static SolverDisplayNames FromWire(WireNames names)=>new(
++        names.Canonical.ToDictionary(caption=>(caption.Id,caption.Upgrade),caption=>caption.Name),
++        names.Cards.ToDictionary(caption=>(caption.Id,caption.Upgrade),caption=>caption.Name),
++        names.Dagger,names.Potions,names.Relics,names.Monsters,names.Creatures,names.Slots,names.Positioned,names.English);
++
++    internal string? CapturedCreature(uint id)=>_creatures.GetValueOrDefault(id);
++
+     public string Creature(Creature? creature) => Creature(creature, null);
+ 
+     public string Creature(Creature? creature, IReadOnlyList<Creature>? knownEnemies)
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotRootBuilder.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotRootBuilder.cs
+index 137f05c..ff0c58f 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotRootBuilder.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotRootBuilder.cs
+@@ -669,11 +669,11 @@ internal static partial class HotRootBuilder
+             var physicalCards=new List<HotPhysicalCard>();
+             foreach (var (card,uid) in cardToUid)
+                 if (card.DeckVersion is {} deck && CaptureCombatCardId(card) is >0 and var id)
+-                    physicalCards.Add(new(uid,id,deck));
++                    physicalCards.Add(new(uid,id,HotPhysicalCard.Identify(deck)));
+             foreach (var swipe in state.Enemies.SelectMany(enemy=>enemy.Powers).OfType<SwipePower>())
+                 if (swipe.StolenCard is {DeckVersion:{} deck} card && ReferenceEquals(card.Owner,player) &&
+                     CaptureCombatCardId(card) is >0 and var id)
+-                    physicalCards.Add(new(0,id,deck));
++                    physicalCards.Add(new(0,id,HotPhysicalCard.Identify(deck)));
+             if (physicalCards.Count>0)
+             {
+                 physicalCards.Sort(static (a,b)=>a.CombatId.CompareTo(b.CombatId));
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotPlanMaterializer.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotPlanMaterializer.cs
+index 0fba78b..7eade66 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotPlanMaterializer.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotPlanMaterializer.cs
+@@ -133,13 +133,6 @@ internal static class HotPlanMaterializer
+         Dictionary<int, int> potionCostByTurn = [];
+         Dictionary<int, IReadOnlyList<string>> killsAfterAction = [];
+ 
+-        Dictionary<uint, Creature> rootEnemiesByCombatId = new(root.Enemies.Count);
+-        for (int i = 0; i < root.Enemies.Count; i++)
+-        {
+-            if (root.Enemies[i].CombatId is uint cid)
+-                rootEnemiesByCombatId[cid] = root.Enemies[i];
+-        }
+-
+         int currentTurn = state.PlayerTurnNumber;
+         int turnStartHpLost = state.Counters[(int)HotCounterSlot.PlayerCumulativeHpLost];
+         int turnStartHpRecovered = state.Counters[(int)HotCounterSlot.PlayerRecoveredHp];
+@@ -283,7 +276,6 @@ internal static class HotPlanMaterializer
+                 actionCold,
+                 actionRules,
+                 displayNames,
+-                rootEnemiesByCombatId,
+                 hotAction,
+                 choices,
+                 actionTurn);
+@@ -316,7 +308,7 @@ internal static class HotPlanMaterializer
+                         continue;
+                     if ((state.Enemies[eSlot].Vital.Flags & HotCreatureFlags.Escaped) != 0)
+                         continue;
+-                    killedNames.Add(ResolveEnemyDisplayName(in state, eSlot, rules, displayNames, rootEnemiesByCombatId));
++                    killedNames.Add(ResolveEnemyDisplayName(in state, eSlot, rules, displayNames));
+                 }
+                 if (killedNames.Count > 0)
+                     killsAfterAction[planActions.Count] = killedNames;
+@@ -601,7 +593,6 @@ internal static class HotPlanMaterializer
+         HotColdSidecar? coldBefore,
+         HotRules rules,
+         SolverDisplayNames displayNames,
+-        Dictionary<uint, Creature> rootEnemiesByCombatId,
+         HotAction action,
+         ReadOnlySpan<HotChoiceSelection> choices,
+         int turn)
+@@ -616,7 +607,7 @@ internal static class HotPlanMaterializer
+             byte eSlot = (byte)action.TargetEnemySlot;
+             targetIndex = FindRosterIndex(in stateBefore, eSlot);
+             targetCombatId = stateBefore.Enemies[eSlot].Vital.CombatId;
+-            targetName = ResolveEnemyDisplayName(in stateBefore, eSlot, rules, displayNames, rootEnemiesByCombatId);
++            targetName = ResolveEnemyDisplayName(in stateBefore, eSlot, rules, displayNames);
+         }
+ 
+         if (action.TargetPlayerSeat == stateBefore.PlayerSeat)
+@@ -2229,12 +2220,11 @@ internal static class HotPlanMaterializer
+         in CombatHotState s,
+         int enemySlot,
+         HotRules rules,
+-        SolverDisplayNames displayNames,
+-        Dictionary<uint, Creature> rootEnemiesByCombatId)
++        SolverDisplayNames displayNames)
+     {
+         ref readonly HotEnemy enemy = ref s.Enemies[enemySlot];
+-        if (rootEnemiesByCombatId.TryGetValue(enemy.Vital.CombatId, out Creature? rootCreature))
+-            return displayNames.Creature(rootCreature);
++        if (displayNames.CapturedCreature(enemy.Vital.CombatId) is { } caption)
++            return caption;
+ 
+         string entry = enemy.MonsterDefId > 0 && enemy.MonsterDefId < rules.Monsters.Length
+             ? rules.Monsters[enemy.MonsterDefId].Entry
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotTeamPotionPolicies.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotTeamPotionPolicies.cs
+index 167cd3c..5f43a76 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotTeamPotionPolicies.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotTeamPotionPolicies.cs
+@@ -28,6 +28,20 @@ internal sealed class HotTeamPotionPolicies
+ 
+     internal Actor ForSeat(int seat) => actors[seat];
+ 
++    internal sealed record WireActor(HotSearchPolicy Policy,short[] Costs);
++
++    internal WireActor[] Freeze()=>actors.Select(actor=>new WireActor(actor.Policy,actor.RootCosts)).ToArray();
++
++    internal static HotTeamPotionPolicies Restore(WireActor[] policy,HotTeamState team)
++    {
++        if(policy.Length!=team.PlayerCount)throw new InvalidDataException("Search policy does not match party size");
++        var actors=new Actor[policy.Length];
++        CombatHotState state=default;
++        for(int seat=0;seat<actors.Length;seat++)
++            actors[seat]=new Actor(policy[seat].Policy,policy[seat].Costs,team.Read(seat,ref state,out _));
++        return new HotTeamPotionPolicies(actors);
++    }
++
+     internal int InitialPartyHp {get;}
+     internal int InitialPartyMaxHp {get;}
+     internal bool HasForcedDirectives {get;}
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotColdSidecar.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotColdSidecar.cs
+index 8d978da..5297dc4 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotColdSidecar.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotColdSidecar.cs
+@@ -2,7 +2,14 @@ using MegaCrit.Sts2.Core.Models;
+ 
+ namespace CoopBots.Kernel.ReferenceHot;
+ 
+-internal readonly record struct HotPhysicalCard(ushort CardUid,int CombatId,CardModel DeckVersion);
++internal readonly record struct HotPhysicalCard(ushort CardUid,int CombatId,long DeckIdentity)
++{
++    private sealed record Identity(long Value);
++    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<CardModel,Identity> identities=new();
++    private static long nextIdentity;
++    internal static long Identify(CardModel? card)=>card==null?0:
++        identities.GetValue(card,_=>new(System.Threading.Interlocked.Increment(ref nextIdentity))).Value;
++}
+ 
+ internal readonly record struct HotDecimalVarEntry(ushort CardUid, decimal Delta);
+ 
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
+index ca82f99..66d592b 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
+@@ -37,6 +37,36 @@ internal sealed partial class HotTeamState
+     private HotCombatFlags flags;
+     private HotMonsterStateLogOverflow[]? monsterLogs;
+ 
++    internal sealed class Wire
++    {
++        [System.Text.Json.Serialization.JsonInclude] private Seat[] Seats { get; init; }=[];
++        public CombatHotState Shared { get; init; }
++        public HotMonsterStateLogOverflow[]? MonsterLogs { get; init; }
++        public bool PlayerEndSettled { get; init; }
++        public bool BeforeOpeningSetup { get; init; }
++        public int SearchTurn { get; init; }
++
++        internal static Wire Capture(HotTeamState team)
++        {
++            if(team.seats.Any(seat=>seat.WorkspaceRow>=0))
++                throw new InvalidOperationException("Search root has a mutable round workspace");
++            CombatHotState shared=default;
++            team.Read(0,ref shared,out _);
++            return new Wire {Seats=team.seats,Shared=shared,MonsterLogs=team.monsterLogs,
++                PlayerEndSettled=team.playerEndSettled,BeforeOpeningSetup=team.beforeOpeningSetup,SearchTurn=team.searchTurn};
++        }
++
++        internal HotTeamState Restore()
++        {
++            if(Seats.Length==0)throw new InvalidDataException("Search root has no players");
++            var shared=Shared;
++            return new HotTeamState(Seats,in shared,new HotColdSidecar(MonsterLogs:MonsterLogs))
++            {
++                playerEndSettled=PlayerEndSettled,beforeOpeningSetup=BeforeOpeningSetup,searchTurn=SearchTurn
++            };
++        }
++    }
++
+     // Native combat history has one event stream. Most consumers filter by
+     // owner, but these totals are party-wide in both the live importer and rules.
+     private readonly record struct PartyHistory(int FinishedPlays,int Exhausted,int FlameMaxHp)

@@ -11,12 +11,13 @@ namespace CoopSolver;
 internal sealed partial class Advisor
 {
     private PausedRoute? pausedRoute,retainedLiveRoute;
+    private SeedRoute? earlyOpeningSeed;
 
     private void CheckRetainedLiveRoute()
     {
         if(owner is not {searchEnabled:true} controller || root==null || capturedWitness==null ||
             pendingSuffix!=null || pendingCheckVisible || savedResult!=null)return;
-        var seed=controller.localRoutes?.ForPosition(capturedWitness)?.Seed;
+        var seed=earlyOpeningSeed??controller.localRoutes?.ForPosition(capturedWitness)?.Seed;
         if(livePosition==null && seed?.Terminal!=true)return;
         retainedLiveRoute=new PausedRoute(root,null,controller.exchange,livePosition,controller.SeedDirectory,
             capturedWitness,localSeed:seed);
@@ -33,6 +34,9 @@ internal sealed partial class Advisor
         if(lookup.Done)
         {
             retainedLiveRoute=null;
+            if(earlyOpeningSeed!=null)
+                TraceRoute(board,"opening_choice_suffix_checked",new {accepted=lookup.Result?.Ending?.Verified==true,
+                    steps=lookup.Result?.Steps.Length});
         }
         if(lookup.Result is {} result && !ReferenceEquals(result,lookup.Published))
         {
@@ -48,32 +52,41 @@ internal sealed partial class Advisor
     }
 
     private bool pausedRouteRead;
+    private SeedRoute? checkedOpeningSeed;
 
     private void CancelPausedRoute()
     {
         if(pausedRoute!=null)pausedRoute.Cancelled=true;
         pausedRoute=null;pausedRouteRead=false;
+        checkedOpeningSeed=null;
     }
 
     private void UpdatePausedRoute()
     {
-        if(root==null || capturedWitness==null || pausedRouteRead || pausedRoute==null && savedResult?.Ending?.Verified==true)return;
+        if(root==null || capturedWitness==null || savedResult?.Ending?.Verified==true)return;
+        if(pausedRouteRead)
+        {
+            // The opening worker can find a continuation after the live
+            // position's first lookup, even without a new player action.
+            if(owner is not {searchEnabled:true,exchange:{} battle} || SearchCapacity.OpeningPercent!=100 ||
+                livePosition is not {} position || battle.OpeningRoute is not {Terminal:true} seed ||
+                ReferenceEquals(checkedOpeningSeed,seed))return;
+            checkedOpeningSeed=seed;
+            int used=battle.MatchedPrefix(position,seed);
+            if(used<0 || used>=seed.Steps.Length)return;
+            CancelPausedRoute();
+        }
         if(pausedRoute==null)
         {
+            checkedOpeningSeed=owner?.exchange?.OpeningRoute;
             var suffix=pendingSuffix??(pendingCheckVisible?shownLine:null);
             var packed=PackedGameplaySearch.Capture(board,root,suffix,memory:owner?.Memory,
                 battle:owner?.packedBattle,retainedOnly:true);
-            if(packed?.RetainedRootWork is {Length:>0} retained)
-            {
-                meter.BeginRoot(root);
-                meter.SetPackedTransitions(root,0,retained.Length);
-                owner!.nextHud=0;
-            }
             pausedRoute=new PausedRoute(root,suffix,owner?.exchange,livePosition,owner?.SeedDirectory,capturedWitness,
-                owner?.localRoutes?.ForPosition(capturedWitness)?.Seed,packed);
+                earlyOpeningSeed??owner?.localRoutes?.ForPosition(capturedWitness)?.Seed,packed);
         }
         var verified=pausedRoute.Result;
-        ReadRequestedSuffix(pausedRoute.RequestedSuffixVerified,pausedRoute.RequestedSuffixFailed);
+        ReadRequestedSuffixFailure(pausedRoute.RequestedSuffixFailed);
         if(verified!=null && !ReferenceEquals(verified,pausedRoute.Published))
         {
             pausedRoute.Published=verified;
@@ -85,13 +98,15 @@ internal sealed partial class Advisor
         // Acquire the final publication even if the worker finished between reads.
         if(!ReferenceEquals(verified,pausedRoute.Result))return;
         pausedRouteRead=true;
-        ReadRequestedSuffix(pausedRoute.RequestedSuffixVerified,pausedRoute.RequestedSuffixFailed);
-        pendingReadyWork=0;pendingCheckVisible=false;
+        ReadRequestedSuffixFailure(pausedRoute.RequestedSuffixFailed);
+        pendingCheckVisible=false;
         if(verified==null)
         {
             if(!pausedRoute.RequestedSuffixFailed)RejectLiveRoute(deviated:!pendingInputMatched);
             liveMessage="当前盘面没有已核实的路线";
         }
+        TraceRoute(board,"retained_route_check",new {hasRoute=verified!=null,
+            requestedSuffixFailed=pausedRoute.RequestedSuffixFailed,openingPercent=SearchCapacity.OpeningPercent});
         owner!.nextHud=0;
     }
 
@@ -124,7 +139,13 @@ internal sealed partial class Advisor
                     InteractiveSearch.Dispatcher.Post(Slice,true);return;
                 }
             }
-            catch(Exception e){Godot.GD.PrintErr("[CoopSolver] Cached route: "+e.GetBaseException().Message);}
+            catch(Exception e)
+            {
+                Godot.GD.PrintErr("[CoopSolver] Cached route: "+e.GetBaseException().Message);
+                RouteTrace.Write("retained_route_error",new {
+                    root=RouteTrace.RootId(Root),replayRound=Root.TurnNumber,error=e.ToString()
+                });
+            }
             job.Dispose();Done=true;
         }
         private IEnumerable<bool> Check(KernelSession board,InteractiveSearch.Line? line,BattleExchange? battle,

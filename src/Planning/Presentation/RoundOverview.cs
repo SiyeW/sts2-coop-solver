@@ -7,12 +7,16 @@ namespace CoopSolver;
 
 internal sealed class RoundOverview
 {
+    private const float PreferredRows=13.5f;
+    internal sealed record Entry(int Number,HudBattleRound? Record);
     internal readonly PanelContainer Panel=new(){Name="RoundOverview",Visible=false};
     private readonly ScrollContainer scroll=new(){HorizontalScrollMode=ScrollContainer.ScrollMode.Disabled,
         VerticalScrollMode=ScrollContainer.ScrollMode.Reserve};
     private readonly VBoxContainer body=new(){SizeFlagsHorizontal=Control.SizeFlags.ExpandFill};
     private readonly Action<int> choose;
     private readonly VBoxContainer table;
+    private MarginContainer? header;
+    private float availableHeight=float.PositiveInfinity;
     private static readonly Color DefaultInk=new("#dce4e7"),Highlighted=new("#d0f6e4");
 
     internal RoundOverview(Action<int> choose)
@@ -87,7 +91,7 @@ internal sealed class RoundOverview
         return label;
     }
 
-    private static HBoxContainer Fill(Layout layout,HudRoundHp? hp,int round,bool heading,bool selected,int local)
+    private static HBoxContainer Fill(Layout layout,HudRoundHp? hp,int round,bool heading,bool selected,int local,bool actual=false)
     {
         var row=Line();
         Color ink=selected?Highlighted:DefaultInk;
@@ -121,7 +125,7 @@ internal sealed class RoundOverview
             for(int seat=0;seat<layout.Seats;seat++)
             {
                 int? value=values!=null && seat<values.Length?values[seat]:null;
-                var label=Text(heading?$"P{seat+1}":MetricText(hp,i,seat,layout.DamageAt(round)),heading?ink:MetricInk(i,value,ink),
+                var label=Text(heading?$"P{seat+1}":MetricText(hp,i,seat,actual?null:layout.DamageAt(round)),heading?ink:MetricInk(i,value,ink),
                     layout.Cells[i][seat]);
                 if(!heading)
                 {
@@ -144,14 +148,16 @@ internal sealed class RoundOverview
         return row;
     }
 
-    internal static void RenderSummary(VBoxContainer target,int number,HudPlan? plan,int localSeat,int leftInset,string?[]? damage=null)
+    internal static void RenderSummary(VBoxContainer target,int number,HudPlan? plan,int localSeat,int leftInset,string?[]? damage=null,
+        HudBattleRecord? record=null)
     {
         Clear(target);
-        if(plan==null || number<0)return;
-        var rounds=plan.Rounds??Array.Empty<HudRoundHp>();
+        if(plan==null && record==null || number<0)return;
+        var party=record?.Party??plan!.Party;
+        var rounds=record?.Rounds.Select(r=>r.Report).ToArray()??plan?.Rounds??Array.Empty<HudRoundHp>();
         var hp=rounds.FirstOrDefault(r=>r.Round==number);
         var titles=Titles();
-        int seats=Math.Max(1,plan.Party.Length);
+        int seats=Math.Max(1,party.Length);
         float cellWidth=TextWidth("00");
         foreach(var round in rounds)
             for(int field=0;field<3;field++)
@@ -187,17 +193,17 @@ internal sealed class RoundOverview
                 string text=MetricText(hp,field,seat,damage);
                 var label=Text(text,ink,Math.Max(cellWidth,TextWidth(text)));
                 PanelContainer badge;
-                if(plan.Party.Length<2 && lethal)badge=CombatHud.Outline(label,Ui.Text("ui.097"));
+                if(party.Length<2 && lethal)badge=CombatHud.Outline(label,Ui.Text("ui.097"));
                 else
                 {
                     badge=new PanelContainer{MouseFilter=Control.MouseFilterEnum.Ignore};
-                    var style=plan.Party.Length>=2?HudRouteView.SeatBox(plan.Party[seat],4,0,lethal):
+                    var style=party.Length>=2?HudRouteView.SeatBox(party[seat],4,0,lethal):
                         HudSurface.Box("#00000000","",4,0);
                     badge.AddThemeStyleboxOverride("panel",style);
                     badge.AddChild(label);
                 }
                 group.AddChild(badge);
-                CombatHud.SeatUnderline(badge,plan.Party.Length>=2 && seat+1==localSeat,ink);
+                CombatHud.SeatUnderline(badge,party.Length>=2 && seat+1==localSeat,ink);
             }
             if(field==2 && hp is {IncludesBlockDamage:true,UnassignedDamage:{} unassigned} &&
                 unassigned.Values.Sum() is int other && other>0)
@@ -205,40 +211,90 @@ internal sealed class RoundOverview
         }
     }
 
-    internal void Render(IReadOnlyList<int> numbers,HudPlan? plan,int selected,int localSeat,IReadOnlyDictionary<int,string?[]>? roundDamage=null)
+    internal void Render(IReadOnlyList<Entry> entries,HudPlan? plan,HudBattleRecord? record,int selected,int localSeat,
+        IReadOnlyDictionary<int,string?[]>? roundDamage=null)
     {
         int oldScroll=scroll.ScrollVertical;
         if(scroll.GetParent()==table)table.RemoveChild(scroll);
         Clear(table);Clear(body);
-        var layout=new Layout(plan,true,roundDamage);
-        var header=new MarginContainer();
+        var widths=entries.Select(entry=>entry.Record?.Report??plan?.Rounds?.FirstOrDefault(r=>r.Round==entry.Number)).OfType<HudRoundHp>().ToArray();
+        var party=plan?.Party??record?.Party??Array.Empty<HudSeat>();
+        var sizing=new HudPlan(0,0,party,"","","",Rounds:widths);
+        var layout=new Layout(sizing,true,roundDamage);
+        header=new MarginContainer();
         header.AddChild(Fill(layout,null,0,true,false,localSeat));table.AddChild(header);
         table.AddChild(scroll);
-        foreach(int n in numbers)
+        bool? historySection=null;
+        for(int index=0;index<entries.Count;index++)
         {
-            var hp=plan?.Rounds?.FirstOrDefault(r=>r.Round==n);
-            if(hp==null)continue;
-            var line=Fill(layout,hp,n,false,n==selected,localSeat);
-            var button=new Button{Name="RoundEntry"+n,FocusMode=Control.FocusModeEnum.None,
+            var entry=entries[index];
+            bool actual=entry.Record!=null;
+            if(record!=null && historySection!=actual)
+            {
+                body.AddChild(HudTypography.SectionDivider(
+                    Ui.Text(actual?"route.battle_record":"route.best_recommendation"),DefaultInk));
+                historySection=actual;
+            }
+            var hp=entry.Record?.Report??plan?.Rounds?.FirstOrDefault(r=>r.Round==entry.Number);
+            bool current=index==selected;
+            var line=Fill(layout,hp,entry.Number,false,current,localSeat,actual);
+            var button=new Button{Name=(actual?"BattleRoundEntry":"RoundEntry")+entry.Number,FocusMode=Control.FocusModeEnum.None,
                 CustomMinimumSize=new(line.GetCombinedMinimumSize().X,HudTypography.ActionRowHeight())};
-            var background=HudSurface.Box(n==selected?"#68a89560":body.GetChildCount()%2==0?"#92a7b420":"#23344148",
-                n==selected?"#9dd7bc88":"",0,0);
+            var background=HudSurface.Box(current?"#68a89560":index%2==0?"#92a7b420":"#23344148",
+                current?"#9dd7bc88":"",0,0);
             button.AddThemeStyleboxOverride("normal",background);
-            button.AddThemeStyleboxOverride("hover",HudSurface.Box(n==selected?"#68a89575":"#91b4bc48","",0,0));
+            button.AddThemeStyleboxOverride("hover",HudSurface.Box(current?"#68a89575":"#91b4bc48","",0,0));
             button.AddThemeStyleboxOverride("pressed",background);
             button.AddThemeStyleboxOverride("hover_pressed",background);
             button.AddThemeStyleboxOverride("focus",new StyleBoxEmpty());
             button.AddChild(line);line.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
-            button.Pressed+=()=>choose(n);body.AddChild(button);
+            int picked=index;
+            button.Pressed+=()=>choose(picked);body.AddChild(button);
             var required=line.GetCombinedMinimumSize();
             button.CustomMinimumSize=new(required.X,Math.Max(HudTypography.ActionRowHeight(),required.Y));
         }
+        UpdateScrollHeight();
+        scroll.ScrollVertical=scroll.VerticalScrollMode==ScrollContainer.ScrollMode.Disabled?0:oldScroll;
+    }
+
+    internal void FitHeight(float height)
+    {
+        if(availableHeight==height)return;
+        availableHeight=height;
+        UpdateScrollHeight();
+    }
+
+    private void UpdateScrollHeight()
+    {
+        if(header==null)return;
+        float rowHeight=HudTypography.ActionRowHeight();
+        float chrome=Panel.GetThemeStylebox("panel").GetMinimumSize().Y+
+            header.GetCombinedMinimumSize().Y+table.GetThemeConstant("separation");
+        float limit=Math.Clamp(availableHeight-chrome,rowHeight*.5f,rowHeight*PreferredRows);
         float content=body.GetCombinedMinimumSize().Y;
-        bool overflow=content>240;
+        bool overflow=content>limit;
+        float height=content;
+        if(overflow)
+        {
+            float top=0;
+            foreach(Control row in body.GetChildren())
+            {
+                float rowSize=row.GetCombinedMinimumSize().Y;
+                if(top+rowSize>limit)
+                {
+                    // Keep a visible slice of a row, including when the
+                    // available height lands exactly on a row boundary.
+                    if(top==0 || limit-top>=rowSize*.25f)
+                        height=Math.Min(limit,top+rowSize*.5f);
+                    break;
+                }
+                height=top+rowSize*.5f;
+                top+=rowSize;
+            }
+        }
         scroll.VerticalScrollMode=overflow?ScrollContainer.ScrollMode.Reserve:ScrollContainer.ScrollMode.Disabled;
         header.AddThemeConstantOverride("margin_right",overflow?(int)Math.Ceiling(scroll.GetVScrollBar().GetCombinedMinimumSize().X):0);
-        scroll.CustomMinimumSize=new(0,Math.Min(240,content));
-        scroll.ScrollVertical=overflow?oldScroll:0;
+        scroll.CustomMinimumSize=new(0,height);
     }
 
     private static void Clear(Container container)

@@ -55,7 +55,11 @@ internal sealed record SeedRoute(SavedStep[] Steps,int Turn,int[] Hp,int EnemyCo
         line.EndTurn,line.Hp,line.EnemyCount,line.EnemyHp,line.Bottles,line.Ending!=null,line.Ending?.Victory==true);
 }
 internal sealed record CardCopy(string Key,int Occurrence);
-internal sealed record TapeAction(ulong Seat,string Kind,string Id,int Slot,uint? Target,CardCopy? Copy=null,int ReadyRound=0);
+internal sealed record TapeAction(ulong Seat,string Kind,string Id,int Slot,uint? Target,CardCopy? Copy=null,int ReadyRound=0)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal SavedStep? MenuStep {get;init;}
+}
 internal sealed record TapeGroup(TapeAction[] Actions,string Witness)
 {
     [System.Text.Json.Serialization.JsonIgnore]
@@ -65,7 +69,7 @@ internal static class SlCache
 {
     internal static string FileId(SeedRoute route)=>Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(route)));
     private static string Digest(string text)=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
-    private static string BoardText(CombatState live)=>KernelSession.CaptureLivePartyText(live)+"|"+
+    internal static string BoardText(CombatState live)=>KernelSession.CaptureLivePartyText(live)+"|"+
         string.Join(",",live.Players.Select(CombatManager.Instance.IsPlayerReadyToEndTurn));
     internal static string Witness(CombatState live)=>Digest(BoardText(live));
     internal static TapeGroup CaptureGroup(CombatState live,TapeAction[] actions)
@@ -76,14 +80,18 @@ internal static class SlCache
     internal static string Difference(TapeGroup group,KernelSession state,string hash)
     {
         if(group.ObservedBoard is not {} expected)return "replayed board "+hash;
-        string actual=state.PartyStateText()+"|"+string.Join(",",state.Party.Select(state.IsReady));
+        return Difference(expected,BoardText(state));
+    }
+    internal static string Difference(string expected,string actual)
+    {
         int i=0;
         while(i<expected.Length && i<actual.Length && expected[i]==actual[i])i++;
         int from=Math.Max(0,i-42);
         string Near(string value)=>value.Substring(from,Math.Min(100,value.Length-from));
         return $"board differs at {i}: expected [{Near(expected)}], replay [{Near(actual)}]";
     }
-    internal static string Witness(KernelSession state)=>Digest(state.PartyStateText()+"|"+string.Join(",",state.Party.Select(state.IsReady)));
+    internal static string BoardText(KernelSession state)=>state.PartyStateText()+"|"+string.Join(",",state.Party.Select(state.IsReady));
+    internal static string Witness(KernelSession state)=>Digest(BoardText(state));
     internal static void SaveSeed(string dir,SeedRoute seed)
     {
         Directory.CreateDirectory(dir);
@@ -122,6 +130,22 @@ internal sealed partial class BattleExchange
             int seat=Array.FindIndex(party,player=>player.NetId==want.Seat);
             if(seat<0)yield break;
             var hand=want.Kind=="card"?start.Hand(party[seat]):Array.Empty<MegaCrit.Sts2.Core.Models.CardModel>();
+            if(want.MenuStep is {} saved && saved.Seat==want.Seat && saved.Target==want.Target &&
+                saved.Id==(want.Kind=="end"?"end":want.Id) && saved.Slot==want.Slot)
+            {
+                var child=start.ForkForReplay();
+                var recipe=saved.Recipe==null?null:ActionFrontier.RebindEquivalent(child,saved.Recipe,saved.Occurrence);
+                var input=recipe==null?saved.Bind(child):null;
+                if(ActionFrontier.ReplayRecorded(start,ref child,input,ref recipe,out _,out _,recoverKey:true) &&
+                    recipe!=null && MatchesInput(recipe.Move))
+                {
+                    chosen.Add(recipe);
+                    foreach(var tick in Find(child,index+1))yield return tick;
+                    if(matched!=null)yield break;
+                    chosen.RemoveAt(chosen.Count-1);
+                }
+                yield return false;
+            }
             int recordedSlot=-1;
             if(want.Copy is {} copy)
             {
@@ -159,7 +183,7 @@ internal sealed partial class BattleExchange
             {
                 MoveKind.Card=>want.Kind=="card" && hand[move.Slot].Id.Entry==want.Id &&
                     (want.Copy==null || move.Key==want.Copy.Key),
-                MoveKind.Potion=>want.Kind=="potion" && move.Slot==want.Slot,
+                MoveKind.Potion=>want.Kind=="potion" && move.Slot==want.Slot && move.Key==want.Id,
                 _=>want.Kind=="end"
             });
         }

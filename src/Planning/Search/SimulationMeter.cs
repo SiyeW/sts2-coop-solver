@@ -18,16 +18,17 @@ internal sealed class SimulationMeter
 {
     private static readonly AsyncLocal<SimulationMeter?> owner=new();
     [ThreadStatic] internal static long ThreadActions;
-    private const int RateWindowMs=2000,RateSampleMs=200,MinimumRateMs=1000;
+    internal const int RateWindowMs=2000;
+    private const int RateSampleMs=200,MinimumRateMs=1000;
     private readonly Queue<(long At,long Count)> rateSamples=new();
     private long sampleAt,samplePacked,rate;
     private Book? sampleBook;
     private long PackedTransitions=>currentBook is {} book?Interlocked.Read(ref book.PackedTransitions):0;
-    internal long NewActions=>Fresh.Total+PackedTransitions;
     private long PackedInherited=>currentBook is {} book?Interlocked.Read(ref book.PackedInherited):0;
+    internal bool WorkPending=>currentBook?.WorkPending==true;
     internal void SetPackedTransitions(KernelSession root,long count,long inherited=0)
     {
-        if(tags.TryGetValue(root,out var tag))tag.Book.PublishPacked(count,inherited);
+        if(tags.TryGetValue(root,out var tag))tag.Book.SetPacked(count,inherited);
     }
     internal (Action<long,long> Publish,Action<int> CountLookahead) TrackPacked(KernelSession root)
     {
@@ -59,7 +60,7 @@ internal sealed class SimulationMeter
         rate=elapsed>=MinimumRateMs?(count-oldest.Count)*1000/elapsed:0;
         return rate;
     }
-    private long retained,verifiedReadyWork;
+    private long retained;
     internal void Retain(long count)=>Interlocked.Add(ref retained,count);
     internal sealed class Counter
     {
@@ -70,11 +71,10 @@ internal sealed class SimulationMeter
     internal long Plays=>Interlocked.Read(ref Fresh.Plays);
     internal long Potions=>Interlocked.Read(ref Fresh.Potions);
     internal long Ends=>Interlocked.Read(ref Fresh.Ends);
-    internal void PreserveVerifiedReadyWork(long value)=>Interlocked.Exchange(ref verifiedReadyWork,value);
-    private long SharedInherited=>Math.Max(Interlocked.Read(ref verifiedReadyWork),
-        Interlocked.Read(ref retained));
+    private long SharedInherited=>Interlocked.Read(ref retained);
     internal long Inherited=>Math.Max(PackedInherited,SharedInherited);
     internal long Actions=>ActionsWithPacked(PackedTransitions,PackedInherited);
+    internal long NewActions=>Fresh.Total+PackedTransitions;
     internal long ActionsWithPacked(long count,long inherited)=>Fresh.Total+count+Math.Max(inherited,SharedInherited);
     private readonly record struct FirstMove(ulong Seat,string Id,int Slot,uint? Target);
     private sealed class Bucket {internal long Count;}
@@ -82,10 +82,16 @@ internal sealed class SimulationMeter
     {
         internal ulong[] Players=Array.Empty<ulong>();
         internal long PackedTransitions,PackedInherited,PackedLookahead;
-        internal void PublishPacked(long count,long inherited)
+        internal volatile bool WorkPending;
+        internal void SetPacked(long count,long inherited)
         {
             Interlocked.Exchange(ref PackedTransitions,count);
             Interlocked.Exchange(ref PackedInherited,inherited);
+        }
+        internal void PublishPacked(long count,long inherited)
+        {
+            SetPacked(count,inherited);
+            WorkPending=false;
         }
         internal void CountLookahead(int steps)
         {
@@ -105,14 +111,14 @@ internal sealed class SimulationMeter
         if(currentBook is {} b && survey.Include(b,64))
             survey.Owned(96+64L*b.Branches.Count+32L*b.Cards.EnsureCapacity(0)+32L*b.Potions.EnsureCapacity(0));
     }
-    internal void BeginRoot(KernelSession root,KernelSession? samePosition=null)
+    internal void BeginRoot(KernelSession root,KernelSession? samePosition=null,bool awaitingPackedWork=false)
     {
         if(samePosition!=null && tags.TryGetValue(samePosition,out var existing) && ReferenceEquals(currentBook,existing.Book))
         {
             tags.AddOrUpdate(root,new(existing.Book,null));
             return;
         }
-        var book=new Book{Players=root.Party.Select(p=>p.NetId).ToArray()};
+        var book=new Book{Players=root.Party.Select(p=>p.NetId).ToArray(),WorkPending=awaitingPackedWork};
         foreach(var p in root.Party)
         {
             var hand=root.Hand(p);

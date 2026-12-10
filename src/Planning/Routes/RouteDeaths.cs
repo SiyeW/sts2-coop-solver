@@ -31,8 +31,14 @@ internal sealed class RouteDeaths
     private int[] roundLost,roundRestored,priorLost,priorRestored;
     private int[] startHp,previousHp;
     private Dictionary<int,int[]> endLoss=new();
-    internal RouteDeaths(KernelSession root)
+    internal RouteDeaths(KernelSession root,InteractiveSearch.Line? completedPrefix=null)
     {
+        if(completedPrefix!=null)
+        {
+            if(completedPrefix.Rounds is {} priorRounds)rounds.AddRange(priorRounds);
+            if(completedPrefix.Kills is {} priorKills)kills.AddRange(priorKills);
+            if(completedPrefix.Formations is {} priorFormations)formations.AddRange(priorFormations);
+        }
         lastRevive=DeathSaves.Read(root);roundRestored=new int[root.Party.Count];roundLost=new int[root.Party.Count];
         var combat=(SimulatedCombatState)root.Simulator.State.CombatState;
         priorLost=root.Party.Select(p=>combat.GetCumulativeHpLost(p.Creature)).ToArray();

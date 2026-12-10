@@ -1,0 +1,142 @@
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRegentNecro.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRegentNecro.cs
+index 14058cf..d458a47 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRegentNecro.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRegentNecro.cs
+@@ -834,18 +834,15 @@ internal static class HotRegentNecro
+                 if ((uint)targetEnemySlot < (uint)s.EnemyCount)
+                 {
+                     byte targetSlot = (byte)(3 + targetEnemySlot);
+-                    int hpBefore = s.Enemies[targetEnemySlot].Vital.CurrentHp;
+-                    int blkBefore = s.Enemies[targetEnemySlot].Vital.Block;
++                    uint targetId = s.Enemies[targetEnemySlot].Vital.CombatId;
+                     int dmg = def.GetDamage(card.UpgradeLevel, card.Var0Delta);
+-                    ExecutePlayedCardSingleAttack(ref s, ref cold, rules, scratch, card.CardUid, cardDefId, targetEnemySlot, dmg, hits: 1);
+-                    int unblocked = HotCombatEngine.t_lastAttackUnblockedDamage;
++                    int totalDealt = ExecutePlayedCardSingleAttack(
++                        ref s, ref cold, rules, scratch, card.CardUid, cardDefId, targetEnemySlot, dmg);
+                     if (scratch.NeedsChoice)
+                         return PauseForChoice(in s, out result);
+ 
+-                    int blockedUsed = Math.Max(0, blkBefore - s.Enemies[targetEnemySlot].Vital.Block);
+-                    int hpLost = Math.Max(0, hpBefore - s.Enemies[targetEnemySlot].Vital.CurrentHp);
+-                    int totalDealt = Math.Max(unblocked, hpLost) + blockedUsed;
+-                    if (totalDealt > 0 && (s.Enemies[targetEnemySlot].Vital.Flags & HotCreatureFlags.Alive) != 0)
++                    if (totalDealt > 0 && s.Enemies[targetEnemySlot].Vital.CombatId == targetId &&
++                        (s.Enemies[targetEnemySlot].Vital.Flags & HotCreatureFlags.Alive) != 0)
+                         HotCombatEngine.ApplyPowerById(ref s, ref cold, rules, scratch, targetSlot, 0, HotPowerId.DoomPower, totalDealt, isCardSource: true);
+                 }
+                 return Complete(in s, scratch, out result);
+@@ -2872,7 +2869,7 @@ internal static class HotRegentNecro
+         return fallback;
+     }
+ 
+-    private static void ExecutePlayedCardSingleAttack(
++    private static int ExecutePlayedCardSingleAttack(
+         ref CombatHotState s,
+         ref HotColdSidecar? cold,
+         HotRules rules,
+@@ -2884,9 +2881,9 @@ internal static class HotRegentNecro
+         int hits = 1)
+     {
+         if ((uint)targetEnemySlot >= (uint)s.EnemyCount)
+-            return;
++            return 0;
+         int playIdx = HotCombatEngine.FindCardIndexByUid(in s, HotPileKind.Play, cardUid);
+-        HotCombatEngine.ExecuteDealerSingleTargetAttack(
++        return HotCombatEngine.ExecuteDealerSingleTargetAttack(
+             ref s, ref cold, rules, scratch,
+             dealerSlot: 0, cardIdx: playIdx, cardDefId: cardDefId,
+             targetEnemySlot: targetEnemySlot, baseDamage: dmg, hits: hits, powered: true);
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
+index 01f304a..c7f3357 100644
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
+@@ -328,7 +328,27 @@ internal static partial class HotCombatEngine
+         bool deferKill = false,
+         bool capOnlyModifiers = false,
+         List<DamageSettlement>? batch = null)
++        => SettleDamage(ref s, ref cold, rules, scratch, dealerSlot, targetSlot, baseDamage, isPoweredAttack,
++            isUnblockable, cardIdx, cardDefId, out _, deferKill, capOnlyModifiers, batch);
++
++    private static int SettleDamage(
++        ref CombatHotState s,
++        ref HotColdSidecar? cold,
++        HotRules rules,
++        HotExecScratch scratch,
++        byte dealerSlot,
++        byte targetSlot,
++        int baseDamage,
++        bool isPoweredAttack,
++        bool isUnblockable,
++        int cardIdx,
++        ushort cardDefId,
++        out int settledDamage,
++        bool deferKill = false,
++        bool capOnlyModifiers = false,
++        List<DamageSettlement>? batch = null)
+     {
++        settledDamage = 0;
+         t_lastHitTotalPlusOverkill = 0;
+ 
+         if (batch == null && dealerSlot != 0xFF)
+@@ -553,6 +573,9 @@ internal static partial class HotCombatEngine
+         int unblockedDamage = hpPrev - target.CurrentHp;
+         int overkillDamage = wasTargetKilled ? Math.Max(hpLoss - hpPrev, 0) : 0;
+         int hitTotalPlusOverkill = blockedInt + unblockedDamage + overkillDamage;
++        // AttackCommand's DamageResults include block and redirected HP
++        // loss, but exclude overkill and any damage dealt by ensuing hooks.
++        settledDamage = blockedInt + unblockedDamage + wuppyLoss + ostyLoss;
+         bool wasFullyBlocked = !isUnblockable && (blockedDamage > 0m || target.Block > 0) && unblockedDamage == 0 && ostyLoss == 0;
+ 
+         var hit = new DamageSettlement(s.PlayerSeat, dealerSlot, targetSlot, cardIdx, cardUid, cardDefId,
+@@ -1007,7 +1030,7 @@ internal static partial class HotCombatEngine
+         s.ActiveHookMask = RecomputeActiveHookMask(in s, rules);
+     }
+ 
+-    internal static void ExecuteDealerSingleTargetAttack(
++    internal static int ExecuteDealerSingleTargetAttack(
+         ref CombatHotState s,
+         ref HotColdSidecar? cold,
+         HotRules rules,
+@@ -1023,11 +1046,11 @@ internal static partial class HotCombatEngine
+         t_lastAttackUnblockedDamage = 0;
+         t_lastAttackTotalPlusOverkill = 0;
+         if (IsOverOrEnding(in s) || (uint)targetEnemySlot >= (uint)s.EnemyCount)
+-            return;
++            return 0;
+         if (dealerSlot == 0 && (s.Player.Flags & HotCreatureFlags.Alive) == 0)
+-            return;
++            return 0;
+         if (dealerSlot == 1 && ((s.CombatFlags & HotCombatFlags.HasOsty) == 0 || (s.Osty.Flags & HotCreatureFlags.Alive) == 0))
+-            return;
++            return 0;
+         if (cardDefId == 0 && cardIdx >= 0 && cardIdx < s.TotalCardCount)
+             cardDefId = s.Cards[cardIdx].CardDefId;
+         ushort cardUid = (uint)cardIdx < (uint)s.TotalCardCount ? s.Cards[cardIdx].CardUid : (ushort)0;
+@@ -1039,6 +1062,7 @@ internal static partial class HotCombatEngine
+ 
+         int totalUnblocked = 0;
+         int totalPlusOverkill = 0;
++        int totalDamage = 0;
+         HotAttackCommandScope scope = EnterAttackCommand(scratch, dealerSlot);
+         try
+         {
+@@ -1057,7 +1081,9 @@ internal static partial class HotCombatEngine
+                 if (dealerSlot == 1 && (s.Osty.Flags & HotCreatureFlags.Alive) == 0)
+                     break;
+                 cardIdx = RefreshCardIdxByUid(in s, cardIdx, cardUid);
+-                totalUnblocked += DealDamageInternal(ref s, ref cold, rules, scratch, dealerSlot, targetCreatureSlot, baseDamage, isPoweredAttack: powered, isUnblockable: false, cardIdx: cardIdx, cardDefId: cardDefId);
++                totalUnblocked += SettleDamage(ref s, ref cold, rules, scratch, dealerSlot, targetCreatureSlot,
++                    baseDamage, powered, false, cardIdx, cardDefId, out int hitDamage);
++                totalDamage += hitDamage;
+                 totalPlusOverkill += t_lastHitTotalPlusOverkill;
+             }
+             scratch.AttackActive = false;
+@@ -1075,6 +1101,7 @@ internal static partial class HotCombatEngine
+         }
+         t_lastAttackUnblockedDamage = totalUnblocked;
+         t_lastAttackTotalPlusOverkill = totalPlusOverkill;
++        return totalDamage;
+     }
+ 
+     internal static void ExecuteDealerAllEnemiesAttack(

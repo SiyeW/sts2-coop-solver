@@ -1,0 +1,251 @@
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs
+@@ -455,25 +455,55 @@
+                     hotPolicy,rootPotionCosts,trace.Actions,trace.Choices,key,metrics));
+             }
+ 
+-            void PublishCompletedTurn(int nodeId, HotRouteKey key, HotWaveStats stats, int searchedTurns)
++            (int Turn,int Depth) previewPosition = (-1,-1);
++            HotRouteKey previewKey = default;
++            long nextPreviewAt = 0;
++
++            bool AcceptPreview(int turn, int depth, HotRouteKey key, bool published)
+             {
+-                if (cancellationToken.IsCancellationRequested)
++                var position = (turn,depth);
++                if (requestClock.ElapsedMilliseconds < nextPreviewAt || position.CompareTo(previewPosition) < 0 ||
++                    (position == previewPosition && !HotRouteQuality.IsBetter(in key,in previewKey,in hotPolicy)))
++                    return false;
++                if (published)
++                {
++                    nextPreviewAt = requestClock.ElapsedMilliseconds + HotSearchConstants.ProgressUiIntervalMilliseconds;
++                    previewPosition = position;
++                    previewKey = key;
++                }
++                return true;
++            }
++
++            void PublishFrontier(int nodeId, HotRouteKey key, HotWaveStats stats, int searchedTurns)
++            {
++                ref readonly var node = ref nodeArena.GetRef(nodeId);
++                int turn = node.Turn, depth = node.ActionsThisTurn;
++                if (cancellationToken.IsCancellationRequested || !AcceptPreview(turn,depth,key,false) ||
++                    !ContainsPlayedAction(nodeArena,nodeId))
+                     return;
+                 var observation = default(HotPassOutcome) with
+                 {
+                     BestNodeId = nodeId,
+                     BestKey = key,
+                     HasBest = true,
+-                    HasCompletedTurnOngoing = true,
++                    HasCompletedTurnOngoing = depth == 0,
+                     SearchedTurns = searchedTurns,
+                     Stats = stats
+                 };
+-                var preview = MaterializePassResult(root, displayNames, battleDamage, policy, rootBundle,
+-                    in hotPolicy, rootPotionCosts, nodeArena, in observation, tt,
+-                    totalExpanded + stats.ExpandedParents, totalTransitions + stats.Transitions,
+-                    totalChoices + stats.ChoiceBranches, totalAllocated + stats.WorkerAllocatedBytes,
+-                    requestClock.Elapsed, potionHpSaved, potionBranchesRejected);
+-                onPreliminaryResult?.Invoke(preview.CloneAsPreliminary(escalationStage: 1));
++                try
++                {
++                    var preview = MaterializePassResult(root, displayNames, battleDamage, policy, rootBundle,
++                        in hotPolicy, rootPotionCosts, nodeArena, in observation, tt,
++                        totalExpanded + stats.ExpandedParents, totalTransitions + stats.Transitions,
++                        totalChoices + stats.ChoiceBranches, totalAllocated + stats.WorkerAllocatedBytes,
++                        requestClock.Elapsed, potionHpSaved, potionBranchesRejected);
++                    AcceptPreview(turn,depth,key,true);
++                    onPreliminaryResult?.Invoke(preview.CloneAsPreliminary(escalationStage: 1));
++                }
++                catch (Exception error) when (HotSearchPolicy.IsBranchFailure(error) || error is HotCapacityExceededException)
++                {
++                    hotPolicy.ReportBranchFailure(error);
++                }
+             }
+ 
+             void EnsureBestMaterializedBeforeReset()
+@@ -652,7 +682,7 @@
+                         enableTurnBoundaryRollouts: policy.EnableTurnBoundaryRollouts,
+                         rolloutHorizonTurns: rolloutHorizonTurns,
+                         allowDeathSaveRescue: allowDeathSaveRescue, alternatives: phaseAOptions,
+-                        onCompletedTurnPreview: useNodeBudgets && stageNumber == 1 && onPreliminaryResult != null ? PublishCompletedTurn : null,
++                        onFrontierPreview: onPreliminaryResult != null ? PublishFrontier : null,
+                         deferred:deferred,observeTransitions:policy.ObserveTransitions);
+ 
+                     hadCapacityRejection |= phaseA.CapacityBounded || phaseA.RolloutStats.RolloutCapacityDrops != 0;
+@@ -828,7 +858,9 @@
+                     transitionOffset: totalTransitions,
+                     enableTurnBoundaryRollouts: policy.EnableTurnBoundaryRollouts,
+                     rolloutHorizonTurns: rolloutHorizonTurns,
+-                    allowDeathSaveRescue: phaseBAllowDeathSaveRescue, alternatives: phaseBOptions,deferred:deferred,observeTransitions:policy.ObserveTransitions);
++                    allowDeathSaveRescue: phaseBAllowDeathSaveRescue, alternatives: phaseBOptions,
++                    onFrontierPreview: onPreliminaryResult != null ? PublishFrontier : null,
++                    deferred:deferred,observeTransitions:policy.ObserveTransitions);
+ 
+                 retention.RelaxZeroPotionReserve = false;
+                 retention.MinZeroPotionReservePercent = 0;
+@@ -1160,7 +1192,7 @@
+             return ContinueDeferred(root,displayNames,battleDamage,policy,rootBundle,in hotPolicy,in evalLookup,
+                 rootPotionCosts,nodeArena,deferred,expander,mainStateArena,tt,requestClock,finalResult,
+                 bestPassKey,hasBestPass && finalResult.CombatOutcome!=HotCombatOutcome.Ongoing,
+-                ref sharedIncumbent,progressCallback,onPreliminaryResult,cancellationToken);
++                ref sharedIncumbent,progressCallback,onPreliminaryResult,AcceptPreview,cancellationToken);
+         }
+         finally
+         {
+@@ -1254,7 +1286,7 @@
+         int rolloutHorizonTurns = 4,
+         bool allowDeathSaveRescue = false,
+         HotPhaseOptions? alternatives = null,
+-        Action<int, HotRouteKey, HotWaveStats, int>? onCompletedTurnPreview = null,
++        Action<int, HotRouteKey, HotWaveStats, int>? onFrontierPreview = null,
+         HotDeferredFrontier? deferred=null,Action<long>? observeTransitions=null)
+     {
+         Stopwatch passClock = Stopwatch.StartNew();
+@@ -1405,7 +1437,7 @@
+         HotRouteKey bestCompletedTurnOngoingKey = default;
+         int bestCompletedTurnOngoingTurn = -1;
+         bool hasCompletedTurnOngoing = false;
+-        bool publishedHandoffPreview = false;
++        int lastPreviewNode = -1;
+ 
+         int bestMidTurnOngoingId = -1;
+         HotRouteKey bestMidTurnOngoingKey = default;
+@@ -1773,25 +1805,6 @@
+                         ref incumbentUpdates,
+                         ref stopTargetReached,alternatives);
+ 
+-                    // A turn handoff has already consumed its forced first action.
+-                    // Publish a completed following turn as soon as a wave finds
+-                    // a playable route. That preview does not update the frontier
+-                    // or the final completed-turn score.
+-                    if (onCompletedTurnPreview != null && !publishedHandoffPreview && !hasVictory &&
+-                        hotPolicy.RequiredFirst is { Kind: HotActionKind.EndTurn } && nextTurnCandidates.Count > 0)
+-                    {
+-                        int previewId = -1, previewTurn = -1;
+-                        HotRouteKey previewKey = default;
+-                        bool hasPreview = false;
+-                        UpdateBestCompletedTurnOngoing(nextTurnCandidates, nodeArena, in hotPolicy,
+-                            ref previewId, ref previewKey, ref previewTurn, ref hasPreview, requirePlayedAction: true);
+-                        if (hasPreview)
+-                        {
+-                            onCompletedTurnPreview(previewId, previewKey, stats, searchedTurns);
+-                            publishedHandoffPreview = true;
+-                        }
+-                    }
+-
+                     if (stopTargetReached)
+                         break;
+ 
+@@ -1833,6 +1846,24 @@
+                     activeFrontier.Clear();
+                     for (int i = 0; i < kept; i++)
+                         activeFrontier.Add(pruneOutBuf[i]);
++
++                    if (onFrontierPreview != null && !hasVictory &&
++                        (hotPolicy.RequiredFirst is not { Kind: HotActionKind.EndTurn } || turnLayer > 0))
++                    {
++                        // The retained wave already carries the search's ranking.
++                        // Prefer its best playable prefix while the turn is still open.
++                        foreach (int previewId in activeFrontier)
++                        {
++                            ref readonly var preview = ref nodeArena.GetRef(previewId);
++                            var previewKey = HotRouteQuality.Capture(in preview,in hotPolicy);
++                            if (previewKey.Survives && HotPotionPolicy.SatisfiesHardConstraints(in previewKey,in hotPolicy) &&
++                                ContainsPlayedAction(nodeArena,previewId))
++                            {
++                                onFrontierPreview(previewId,previewKey,stats,searchedTurns);
++                                break;
++                            }
++                        }
++                    }
+ 
+                     if (progressCallback != null
+                         && budget.ElapsedMilliseconds - lastProgressReportMs >= HotSearchConstants.ProgressUiIntervalMilliseconds)
+@@ -1956,12 +1987,12 @@
+                         ref hasCompletedTurnOngoing);
+                 }
+ 
+-                if (onCompletedTurnPreview != null && !hasVictory && hasCompletedTurnOngoing &&
+-                    (hotPolicy.RequiredFirst is not {Kind:HotActionKind.EndTurn} ||
+-                     nodeArena.GetRef(bestCompletedTurnOngoingId).ActionCount>1))
+-                {
+-                    onCompletedTurnPreview(bestCompletedTurnOngoingId, bestCompletedTurnOngoingKey, stats, searchedTurns);
+-                    onCompletedTurnPreview = null;
++                if (onFrontierPreview != null && !hasVictory && hasCompletedTurnOngoing &&
++                    bestCompletedTurnOngoingId != lastPreviewNode &&
++                    ContainsPlayedAction(nodeArena,bestCompletedTurnOngoingId))
++                {
++                    onFrontierPreview(bestCompletedTurnOngoingId, bestCompletedTurnOngoingKey, stats, searchedTurns);
++                    lastPreviewNode = bestCompletedTurnOngoingId;
+                 }
+ 
+                 if (stopTargetReached || boundaryReason is SearchBoundaryReason.TimeLimit or SearchBoundaryReason.NodeLimit)
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotDeferredFrontier.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotDeferredFrontier.cs
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotDeferredFrontier.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotDeferredFrontier.cs
+@@ -73,7 +73,8 @@
+         short[] potionCosts,HotNodeArena arena,HotDeferredFrontier deferred,HotParallelExpander expander,
+         PackedStateArena states,HotTranspositionTable table,Stopwatch clock,
+         SolverResult best,HotRouteKey bestKey,bool hasBest,ref HotIncumbentBound incumbent,
+-        Action<SolverProgress>? progress,Action<SolverResult>? preview,CancellationToken token)
++        Action<SolverProgress>? progress,Action<SolverResult>? preview,Func<int,int,HotRouteKey,bool,bool> acceptPreview,
++        CancellationToken token)
+     {
+         bool supported=true;
+         bool capacityRejected=best.HadCapacityRejection;
+@@ -93,7 +94,7 @@
+         long transitions=0,nodes=0,choices=0;
+         long baseChoices=best.TotalChoiceBranchesEvaluated;
+         int rootTurn=root.StartTurnNumber;
+-        long nextProgress=0;
++        long nextProgress=0, nextPreview=0;
+         var reader=policy.RetainedExecution;
+         int cacheStart=arena.Count;
+         bool disableTt=(policy.TranspositionPruningDisabledMask&1)!=0;
+@@ -207,6 +208,43 @@
+                     preview?.Invoke(best.CloneAsPreliminary(escalationStage:best.EscalationStage));
+                 }
+ 
++                if(preview!=null && best.CombatOutcome==HotCombatOutcome.Ongoing &&
++                    clock.ElapsedMilliseconds>=nextPreview)
++                {
++                    int previewId=-1, previewTurn=-1;
++                    HotRouteKey previewKey=default;
++                    bool hasPreview=false;
++                    UpdateBestCompletedTurnOngoing(ends,arena,in hotPolicy,
++                        ref previewId,ref previewKey,ref previewTurn,ref hasPreview,requirePlayedAction:true);
++                    if(!hasPreview)
++                    {
++                        UpdateBestOngoing(plays,arena,in hotPolicy,ref previewId,ref previewKey,ref hasPreview);
++                        if(hasPreview)previewTurn=arena.GetRef(previewId).Turn;
++                    }
++                    int depth=hasPreview?arena.GetRef(previewId).ActionsThisTurn:0;
++                    if(hasPreview && previewKey.Survives && acceptPreview(previewTurn,depth,previewKey,false) &&
++                        ContainsPlayedAction(arena,previewId))
++                    {
++                        var outcome=default(HotPassOutcome) with {
++                            BestNodeId=previewId,BestKey=previewKey,HasBest=true,HasCompletedTurnOngoing=depth==0,
++                            SearchedTurns=Math.Max(1,previewTurn-rootTurn),Stats=stats
++                        };
++                        try
++                        {
++                            var partial=MaterializePassResult(root,names,damage,policy,bundle,in hotPolicy,potionCosts,
++                                arena,in outcome,table,baseNodes+nodes,baseTransitions+transitions,
++                                baseChoices+choices,best.TotalWorkerAllocatedBytes,clock.Elapsed,0,0);
++                            acceptPreview(previewTurn,depth,previewKey,true);
++                            preview(partial.CloneAsPreliminary(escalationStage:best.EscalationStage));
++                        }
++                        catch(Exception error) when(HotSearchPolicy.IsBranchFailure(error) || error is HotCapacityExceededException)
++                        {
++                            hotPolicy.ReportBranchFailure(error);
++                        }
++                        nextPreview=clock.ElapsedMilliseconds+HotSearchConstants.ProgressUiIntervalMilliseconds;
++                    }
++                }
++
+                 deferred.MarkExpanded(arena,CollectionsMarshal.AsSpan(parents),incomplete:false);
+                 plays.AddRange(ends);
+                 plays.Sort((left,right)=>{

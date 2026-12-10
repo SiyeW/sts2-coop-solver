@@ -1,0 +1,51 @@
+diff --git a/src/CoopBots.Kernel/Vendor/Prediction/EnchantmentLifecycleSupport.cs b/src/CoopBots.Kernel/Vendor/Prediction/EnchantmentLifecycleSupport.cs
+--- a/src/CoopBots.Kernel/Vendor/Prediction/EnchantmentLifecycleSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/EnchantmentLifecycleSupport.cs
+@@ -71,6 +71,6 @@
+     {
+         SimPlayerCombatState state = simulator.State.GetPlayerCombatState(player);
+         foreach (PlasmaOrb orb in state.OrbQueue.Orbs.OfType<PlasmaOrb>())
+-            simulator.GainEnergy(player, orb.PassiveVal);
++            simulator.TriggerOrbPassive(orb, target: null);
+     }
+ }
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs
+@@ -2130,20 +2130,27 @@
+                 ExecuteSingleTargetAttack(ref s, ref cold, rules, scratch, livePlayIdx, targetEnemySlot, baseDmg, 1, powered: true);
+                 if (!scratch.NeedsChoice && !IsOverOrEnding(in s))
+                 {
+-                    int handBefore = s.HandCount;
+-                    int drawn = DrawCards(ref s, ref cold, rules, scratch, magic > 0 ? magic : 4, fromHandDraw: false);
++                    int drawCount = magic > 0 ? magic : 4;
++                    Span<ushort> drawnCards = drawCount <= HotLimits.MaxCards ?
++                        stackalloc ushort[drawCount] : new ushort[drawCount];
++                    int drawn = DrawCards(ref s, ref cold, rules, scratch, drawCount,
++                        fromHandDraw: false, out _, drawnCards);
+                     if (scratch.NeedsChoice)
+                         return;
+-                    Span<ushort> toDiscardUids = stackalloc ushort[16];
++
++                    // Nested draws such as Iteration do not belong to Scrape's draw result.
+                     int discCount = 0;
+-                    for (int i = handBefore; i < s.HandCount && discCount < toDiscardUids.Length; i++)
+-                    {
+-                        ref readonly HotCard c = ref s.Cards[i];
+-                        if ((c.Flags & HotCardFlags.CostsX) != 0 || GetEffectiveEnergyCost(in s, in c, cold, rules) != 0)
+-                            toDiscardUids[discCount++] = c.CardUid;
++                    foreach (ushort uid in drawnCards[..drawn])
++                    {
++                        int index = FindCardIndexByUid(in s, HotPileKind.Hand, uid);
++                        if (index < 0)
++                            continue;
++                        ref readonly HotCard card = ref s.Cards[index];
++                        if ((card.Flags & HotCardFlags.CostsX) != 0 || GetEffectiveEnergyCost(in s, in card, cold, rules) != 0)
++                            drawnCards[discCount++] = uid;
+                     }
+                     if (discCount > 0)
+-                        DiscardCardsAndDraw(ref s, ref cold, rules, scratch, toDiscardUids[..discCount], drawCount: 0);
++                        DiscardCardsAndDraw(ref s, ref cold, rules, scratch, drawnCards[..discCount], drawCount: 0);
+                 }
+                 break;
+             }

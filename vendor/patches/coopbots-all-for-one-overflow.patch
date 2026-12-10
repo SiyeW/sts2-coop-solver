@@ -1,0 +1,52 @@
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs
+@@ -1754,25 +1754,31 @@
+                 ExecuteSingleTargetAttack(ref s, ref cold, rules, scratch, livePlayIdx, targetEnemySlot, baseDmg, 1, powered: true);
+                 if (!scratch.NeedsChoice && !IsOverOrEnding(in s))
+                 {
++                    Span<ushort> selected = stackalloc ushort[HotLimits.MaxCards];
++                    int count = 0;
++                    int end = s.DiscardStart + s.DiscardCount;
++                    for (int index = s.DiscardStart; index < end; index++)
++                    {
++                        ref readonly HotCard card = ref s.Cards[index];
++                        CardType type = rules.Cards[card.CardDefId].Type;
++                        if ((card.Flags & HotCardFlags.CostsX) == 0
++                            && type is CardType.Attack or CardType.Skill or CardType.Power
++                            && GetEffectiveEnergyCost(in s, in card, cold, rules, isInPlayablePile: false) == 0)
++                            selected[count++] = card.CardUid;
++                    }
++
+                     int maxHand = s.MaxHandSize > 0 ? s.MaxHandSize : 10;
+-                    int idx = s.DiscardStart;
+-                    int end = idx + s.DiscardCount;
+-                    while (idx < end && s.HandCount < maxHand)
+-                    {
+-                        ref readonly HotCard dc = ref s.Cards[idx];
+-                        CardType t = rules.Cards[dc.CardDefId].Type;
+-                        if ((dc.Flags & HotCardFlags.CostsX) == 0
+-                            && t is CardType.Attack or CardType.Skill or CardType.Power
+-                            && GetEffectiveEnergyCost(in s, in dc, cold, rules, isInPlayablePile: false) == 0)
+-                        {
+-                            HotPiles.MoveCard(ref s, idx, HotPileKind.Hand, s.HandCount);
+-                            // DiscardStart shifted right by 1, so idx now points to next card in Discard!
+-                            idx++;
+-                        }
++                    foreach (ushort uid in selected[..count])
++                    {
++                        int index = FindCardIndexByUid(in s, HotPileKind.Discard, uid);
++                        if (index < 0)
++                            continue;
++                        // Native Add moves overflow cards to the bottom of discard,
++                        // including cards that were already in that pile.
++                        if (s.HandCount < maxHand)
++                            HotPiles.MoveCard(ref s, index, HotPileKind.Hand, s.HandCount);
+                         else
+-                        {
+-                            idx++;
+-                        }
++                            HotPiles.MoveCard(ref s, index, HotPileKind.Discard, s.DiscardCount);
+                     }
+                 }
+                 break;

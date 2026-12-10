@@ -26,14 +26,14 @@ internal sealed class SearchProgressView
     private bool hoveredResult;
 
     private readonly record struct Axis(double Top,double Step,int Count);
-    private static Axis Marks(double maximum,int intervals)
+    private static Axis Marks(double maximum,int intervals,bool exactTop=false)
     {
         double rough=Math.Max(1,maximum)/Math.Max(1,intervals);
         double magnitude=Math.Pow(10,Math.Floor(Math.Log10(rough)));
         double multiple=rough/magnitude;
         double step=Math.Max(1,magnitude*(multiple<=1.4?1:multiple<=2.8?2:multiple<=7?5:10));
         int count=Math.Max(1,(int)Math.Ceiling(maximum/step));
-        return new(step*count,step,count);
+        return new(exactTop?maximum:step*count,step,count);
     }
 
     internal static IEnumerable<double> InteriorTicks(double end,double step)
@@ -92,7 +92,9 @@ internal sealed class SearchProgressView
             enemySlots=Math.Clamp((int)Math.Round(slots*defeatWeight/(defeatWeight+winWeight)),minimum,slots-minimum);
         }
         var enemy=Marks(largestEnemy,enemySlots);
-        var loss=Marks(largestLoss,hasEnemy?slots-enemySlots:slots);
+        int partyHp=history?.BattleStartHp??0;
+        bool fixedLossTop=hasLoss && !hasEnemy && partyHp>0;
+        var loss=Marks(fixedLossTop?partyHp:largestLoss,hasEnemy?slots-enemySlots:slots,exactTop:fixedLossTop);
         var tree=Marks(largestTree,Math.Clamp((int)(mini/(line+4)),1,5));
         double treeTop=cap>0?cap:tree.Top;
         float memoryLabels=TextWidth(font,Number(treeTop));
@@ -129,7 +131,17 @@ internal sealed class SearchProgressView
             if(value==0 && hasLoss)continue;
             Tick(font,resultPlot,EnemyY(value),Remaining(value));
         }
-        for(int i=0;hasLoss && i<=loss.Count;i++)
+        if(fixedLossTop)
+        {
+            Tick(font,resultPlot,winTop,Loss(loss.Top));
+            foreach(double value in InteriorTicks(loss.Top,loss.Step))
+            {
+                float y=LossY(value);
+                Tick(font,resultPlot,y,y-winTop>=line+2?Loss(value):null);
+            }
+            Tick(font,resultPlot,resultPlot.End.Y,Loss(0),boundary:true);
+        }
+        else for(int i=0;hasLoss && i<=loss.Count;i++)
         {
             var value=(loss.Count-i)*loss.Step;
             Tick(font,resultPlot,LossY(value),Loss(value),boundary:value==0);

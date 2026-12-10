@@ -40,7 +40,7 @@ foreach ($root in @($stable,$beta)) {
         if (!$entries.Contains($name)) { $entries[$name] = $file.FullName }
     }
 }
-foreach ($file in @('CoopBots.Kernel.dll','CoopSolver.Planning.dll','embedded/STS2-RitsuLib.Runtime.dll')) {
+foreach ($file in @('CoopBots.Kernel.dll','CoopSolver.Planning.dll','CoopSolver.Worker.dll','CoopSolver.SearchHost.exe','embedded/STS2-RitsuLib.Runtime.dll')) {
     $entries["compat/0.111/$file"] = Join-Path $stable "compat/0.111/$file"
     $entries["compat/0.114/$file"] = Join-Path $beta "compat/0.114/$file"
 }

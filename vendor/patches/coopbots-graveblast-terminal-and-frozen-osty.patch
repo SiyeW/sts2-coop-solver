@@ -1,0 +1,39 @@
+diff --git a/src/CoopBots.Kernel/Vendor/Search/CardChoiceSupport.cs b/src/CoopBots.Kernel/Vendor/Search/CardChoiceSupport.cs
+--- a/src/CoopBots.Kernel/Vendor/Search/CardChoiceSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/CardChoiceSupport.cs
+@@ -93,7 +93,9 @@ internal static class CardChoiceSupport
+             SeekerStrike => BuildSeekerSpec(simulator, playedCard, owner),
+             TrueGrit when card.IsUpgraded => Spec(owner, PlanChoiceEffect.Exhaust, PileType.Hand, 1, owner.Hand.Cards),
+             Hologram => Spec(owner, PlanChoiceEffect.MoveToHand, PileType.Discard, 1, discardBeforeResolution),
+-            Graveblast => Spec(owner, PlanChoiceEffect.MoveToHand, PileType.Discard, 1, discardBeforeResolution),
++            // FromCombatPile returns without selecting once the lethal hit ends combat.
++            Graveblast when !simulator.IsOverOrEnding =>
++                Spec(owner, PlanChoiceEffect.MoveToHand, PileType.Discard, 1, discardBeforeResolution),
+             Headbutt or WahKi => Spec(owner, PlanChoiceEffect.MoveToDrawTop, PileType.Discard, 1, discardBeforeResolution),
+             Florescence => Spec(owner, PlanChoiceEffect.Transform, PileType.Hand, 1, owner.Hand.Cards),
+             CosmicIndifference => Spec(owner, PlanChoiceEffect.MoveToDrawTop, PileType.Discard, 1, discardBeforeResolution),
+diff --git a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
+@@ -283,6 +283,9 @@ internal sealed partial class SimulatedCombatState
+         _rootCreatures = inner.Creatures
+             .Concat(inner.Players.Select(player => player.Osty).OfType<Creature>())
+             .ToHashSet();
++        foreach (var player in _players)
++            if (player.Osty is {} osty)
++                (_simulatedOsties ??= [])[player] = osty;
+         _rootDeadCreatures = _rootCreatures.Where(creature => creature.CurrentHp <= 0).ToHashSet();
+         Dictionary<AbstractModel, AbstractModel> rootModelClones = [];
+         foreach (BadgeModel badge in inner.BadgeModels)
+diff --git a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.CardLifecycle.cs b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.CardLifecycle.cs
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.CardLifecycle.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.CardLifecycle.cs
+@@ -136,7 +136,7 @@ internal sealed partial class SimulatedCombatState
+     }
+ 
+     public Creature? GetOsty(Player player)
+-        => _simulatedOsties?.GetValueOrDefault(player) ?? player.Osty;
++        => _simulatedOsties?.GetValueOrDefault(player);
+ 
+     public void RecordCardLifecycle(CombatPredictionSimulator simulator, PredictedCard card)
+     {

@@ -1,10 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using CoopBots.Kernel;
-using Hot=CoopBots.Kernel.ReferenceHot;
+using Wire=CoopBots.Kernel.ReferenceHot.SearchProcessWire;
 
 namespace CoopSolver;
 
@@ -36,6 +37,9 @@ internal sealed class SearchTreeMemory
     private const int SurveySliceMs=3,SurveyContinueMs=12,SurveyIntervalMs=180;
     private bool scheduled,idleMeasured,reclaimScheduled,recountAfterReclaim;
     private long nextReclaim,blockedLimit,blockedBytes;
+    private Guid remoteBattle;
+    private Guid[] remoteLayouts=[];
+    private long remoteLimit=long.MinValue;
     private int blockedGeneration;
     private int generation;
     private long forkBytes,forkCount;
@@ -56,7 +60,18 @@ internal sealed class SearchTreeMemory
 
     internal void TrackBattle(BattleExchange exchange)
     {lock(gate){battle=new(exchange);Invalidate(false);}}
-    internal void Reset(){lock(gate){Invalidate(true);nextReclaim=blockedLimit=0;recountAfterReclaim=false;}}
+    internal void Reset()
+    {
+        Wire.Memory? clear;
+        lock(gate)
+        {
+            clear=remoteBattle==Guid.Empty?null:new(remoteBattle,[],SearchMemoryBudget.ConfiguredLimit,false);
+            remoteBattle=Guid.Empty;remoteLayouts=[];remoteLimit=long.MinValue;
+            packedExecutions.Clear();
+            Invalidate(true);nextReclaim=blockedLimit=0;recountAfterReclaim=false;
+        }
+        if(clear!=null)SearchWorkerClient.UpdateMemory(clear);
+    }
     internal bool ReclamationBlocked(long limit)
     {
         lock(gate)
@@ -72,61 +87,65 @@ internal sealed class SearchTreeMemory
                 blockedLimit==limit && blockedBytes==bytes && blockedGeneration==generation)return;
             reclaimScheduled=true;
         }
-        InteractiveSearch.Dispatcher.Post(()=>Reclaim(limit));
+        InteractiveSearch.Dispatcher.Post(Reclaim);
     }
 
-    private void Reclaim(long limit)
+    private void Reclaim()
     {
-        List<PackedGameplaySearch.RetainedBattle> packed=new();
-        long before;
+        PackedGameplaySearch.RetainedBattle[] packed;
+        long before,other,limit;
         int version;
         lock(gate)
         {
-            before=bytes;
-            if(limit!=SearchCapacity.MemoryLimitMb*1_000_000L || limit<=0 || before<limit)
-            {reclaimScheduled=false;return;}
-            foreach(var entry in packedExecutions)
-                if(entry.TryGetTarget(out var graph))packed.Add(graph);
-            // A paused census can still retain the old graph in its stack.
+            limit=SearchMemoryBudget.ConfiguredLimit;
+            packed=PackedLayouts();
+            if(bytes<limit || packed.Length==0){reclaimScheduled=false;return;}
+            var room=packed[^1].BattleId;
+            packed=packed.Where(graph=>graph.BattleId==room).ToArray();
+            before=packed.Sum(graph=>graph.PackedBytes);
+            other=Math.Max(0,bytes-before);
             Invalidate(false);
             version=generation;
         }
-
-        bool freed=false;
-        try
-        {
-            // Recount after each bounded batch. A cap lowered substantially
-            // mid-fight can take multiple passes without deleting the whole tree.
-            long target=Math.Min(before-limit*85/100,limit/8), optionalFreed=0;
-            foreach(var graph in packed)
-            {
-                optionalFreed+=graph.Graph.Reclaim(target-optionalFreed);
-                if(optionalFreed>=target)break;
-            }
-            foreach(var graph in packed)
-            {
-                if(optionalFreed>=target)break;
-                optionalFreed+=graph.Graph.ReclaimFrontiers(target-optionalFreed);
-            }
-            freed=optionalFreed>0;
-        }
-        catch(Exception error)
-        {
-            Godot.GD.PrintErr("[CoopSolver] Search tree reclamation: "+error);
-        }
-        finally
-        {
+        long started=Stopwatch.GetTimestamp();
+        var memory=new Wire.Memory(packed[0].BattleId,packed.Select(graph=>graph.LayoutId).ToArray(),limit,true,other);
+        SearchWorkerClient.UpdateMemory(memory,success=>{
+            long freed=success?Math.Max(0,before-packed.Sum(graph=>graph.PackedBytes)):0;
             lock(gate)
             {
                 reclaimScheduled=false;
                 bool changed=version!=generation;
-                recountAfterReclaim=freed || changed;
-                nextReclaim=Environment.TickCount64+(recountAfterReclaim?250:2000);
+                recountAfterReclaim=freed>0 || changed;
+                nextReclaim=recountAfterReclaim?0:Environment.TickCount64+2000;
                 blockedLimit=!recountAfterReclaim?limit:0;
                 blockedBytes=bytes;blockedGeneration=generation;
+                if(!success){remoteLimit=long.MinValue;Invalidate(false);}
             }
-        }
+            double elapsed=Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+            if(elapsed>=20)RouteTrace.Write("search_worker_reclaim",new {elapsedMs=elapsed,beforeBytes=before,limitBytes=limit,freedBytes=freed});
+        });
     }
+
+    private PackedGameplaySearch.RetainedBattle[] PackedLayouts()
+    {
+        packedExecutions.RemoveAll(entry=>!entry.TryGetTarget(out _));
+        var target=new List<PackedGameplaySearch.RetainedBattle>(packedExecutions.Count);
+        foreach(var entry in packedExecutions)
+            if(entry.TryGetTarget(out var graph))target.Add(graph);
+        return target.ToArray();
+    }
+
+    private void UpdateWorkerBudget(PackedGameplaySearch.RetainedBattle[] packed)
+    {
+        if(packed.Length==0)return;
+        var room=packed[^1].BattleId;
+        long limit=SearchMemoryBudget.ConfiguredLimit;
+        var layouts=packed.Where(layout=>layout.BattleId==room).Select(layout=>layout.LayoutId).ToArray();
+        if(room==remoteBattle && limit==remoteLimit && layouts.SequenceEqual(remoteLayouts))return;
+        remoteBattle=room;remoteLimit=limit;remoteLayouts=layouts;
+        SearchWorkerClient.UpdateMemory(new(room,layouts,limit,false));
+    }
+
     private void Invalidate(bool zero)
     {
         survey=null;next=0;idleMeasured=false;generation++;
@@ -227,11 +246,9 @@ internal sealed class SearchTreeMemory
             {
                 if(done)
                 {
-                    long packedBytes=0;
-                    packedExecutions.RemoveAll(entry=>!entry.TryGetTarget(out _));
-                    foreach(var entry in packedExecutions)
-                        if(entry.TryGetTarget(out var graph))packedBytes+=graph.Graph.PackedBytes;
-                    PublishEstimate(current.Bytes+packedBytes,opening,live);
+                    var packed=PackedLayouts();
+                    UpdateWorkerBudget(packed);
+                    PublishEstimate(current.Bytes+packed.Sum(graph=>graph.PackedBytes),opening,live);
                     survey=null;idleMeasured=!active;recountAfterReclaim=false;
                 }
                 else
@@ -320,7 +337,7 @@ internal sealed class SearchTreeMemory
             if(!Map(rounds,24))return;
             foreach(var round in rounds.Values)
             {
-                Owned(72);Board(round.Start);Board(round.Original.End);
+                Owned(80);Board(round.Start);Board(round.Original.End);Board(round.Original.Settled);
                 if(List(round.Original.Kills))
                     foreach(var kill in round.Original.Kills)
                         if(Include(kill,40))Numbers(kill.Before);
@@ -376,7 +393,7 @@ internal sealed class SearchTreeMemory
             }
             return true;
         }
-        private void Saved(SavedStep? s)
+        internal void Saved(SavedStep? s)
         {
             if(s==null || !Include(s,112))return;
             Text(s.Id);Text(s.Key);Text(s.Fee);Numbers(s.Ordinals);Choices(s.Choices);Turn(s.Turn);Step(s.Recipe);

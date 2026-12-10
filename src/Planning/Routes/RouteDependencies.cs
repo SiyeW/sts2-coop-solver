@@ -11,14 +11,16 @@ using MegaCrit.Sts2.Core.Models;
 
 namespace CoopSolver;
 
-// Analyze a fixed sequence of actions from a verified route. A shared progress
-// counter represents one state only after every incoming ordering agrees.
+// Analyze a fixed sequence from a verified route. Equivalent states share a
+// node. Distinct arrivals keep their own continuations until the round settles.
 internal static class RouteDependencies
 {
     internal readonly record struct Edge(int Before,int After);
-    internal sealed record OriginalOrder(KernelSession End,KillPath[] Kills);
+    internal sealed record OriginalOrder(KernelSession End,KillPath[] Kills,KernelSession? Settled=null);
+    internal delegate bool SettleRound(KernelSession end,out KernelSession settled,out string reason);
     internal readonly record struct ActionReading(ulong Before,int Energy,int Damage);
-    internal readonly record struct DamageTransition(ulong Before,ulong After,int[] BySeat);
+    internal readonly record struct ReadingPoint(ulong Progress,int Id);
+    internal readonly record struct DamageTransition(ReadingPoint Before,ReadingPoint After,int[] BySeat);
     internal readonly record struct ActionDisplay(int? Energy,int? Damage,int[]? EnergyValues=null,int[]? DamageValues=null);
     internal sealed record ActionReadings(ulong[] Radix,int[] LaneLengths,int[] Consumed,ActionReading[][] Actions,
         DamageTransition[]? DamageTransitions=null)
@@ -65,12 +67,14 @@ internal static class RouteDependencies
                 begin+=Radix[i]*(ulong)Consumed[i];
                 end+=Radix[i]*(ulong)LaneLengths[i];
             }
-            var totals=new Dictionary<ulong,SortedSet<int>[]>{
-                [begin]=Radix.Select(_=>new SortedSet<int>{0}).ToArray()
-            };
+            var totals=new Dictionary<ReadingPoint,SortedSet<int>[]>();
             foreach(var edge in DamageTransitions)
             {
-                if(!totals.TryGetValue(edge.Before,out var previous))continue;
+                if(!totals.TryGetValue(edge.Before,out var previous))
+                {
+                    if(edge.Before.Progress!=begin)continue;
+                    totals.Add(edge.Before,previous=Radix.Select(_=>new SortedSet<int>{0}).ToArray());
+                }
                 if(!totals.TryGetValue(edge.After,out var next))
                     totals.Add(edge.After,next=Radix.Select(_=>new SortedSet<int>()).ToArray());
                 for(int i=0;i<next.Length;i++)
@@ -80,7 +84,13 @@ internal static class RouteDependencies
                         if(next[i].Add(value+amount) && next[i].Count>shown+1)next[i].Remove(next[i].Max);
                 }
             }
-            if(!totals.TryGetValue(end,out var final) || final.All(values=>values.Count<=1))return null;
+            var final=Radix.Select(_=>new SortedSet<int>()).ToArray();
+            foreach(var (point,values) in totals)
+                if(point.Progress==end)
+                    for(int seat=0;seat<final.Length;seat++)
+                        foreach(int value in values[seat])
+                            if(final[seat].Add(value) && final[seat].Count>shown+1)final[seat].Remove(final[seat].Max);
+            if(final.All(values=>values.Count<=1))return null;
             return final.Select((values,seat)=>new HudDamageOptions(values.Take(shown)
                 .Select(value=>value+(closing?.ElementAtOrDefault(seat)??0)).ToArray(),values.Count>shown)).ToArray();
         }
@@ -98,9 +108,9 @@ internal static class RouteDependencies
     }
 
     internal static IEnumerable<bool> AnalyzeSteps(KernelSession root,IReadOnlyList<KernelTeamSearch.Action> actions,
-        IReadOnlyList<TreeStep?> recipes,int actionBudget,Action<Result> complete,Func<KernelSession,string?>? verifyClosingAction=null,
+        IReadOnlyList<TreeStep?> recipes,int actionBudget,Action<Result> complete,SettleRound? settleRound=null,
         OriginalOrder? verifiedOriginal=null)=>
-        new Analysis(root,actions,recipes,actionBudget).Run(complete,verifyClosingAction,verifiedOriginal);
+        new Analysis(root,actions,recipes,actionBudget,settleRound).Run(complete,verifiedOriginal);
 
     internal static bool HasReplayRisk(KernelSession state)=>
         state.LastActionHadEnvironmentalRisk && !string.IsNullOrWhiteSpace(state.LastActionRiskDetail);
@@ -127,7 +137,7 @@ internal static class RouteDependencies
             ((SimulatedCombatState)after.Simulator.State.CombatState).KnownEnemies,kills);
 
     private sealed record Trace(int Action,Trace? Previous);
-    private sealed record Point(KernelSession State,Trace? Path)
+    private sealed record Point(KernelSession State,Trace? Path,ReadingPoint Position,Point? Alternate=null)
     {
         internal KernelPlanningState? Evidence;
     }
@@ -139,12 +149,15 @@ internal static class RouteDependencies
         private readonly IReadOnlyList<KernelTeamSearch.Action> actions;
         private readonly IReadOnlyList<TreeStep?> recipes;
         private readonly int budget;
+        private readonly SettleRound? settleRound;
         private readonly ulong[] seats;
         private readonly int[] lane,ordinal;
         private readonly int[][] queues;
         private readonly ulong[] radix;
         private readonly List<Edge> dependencies=new();
-        private KernelPlanningState? expected;
+        private KernelPlanningState? expected,expectedSettled;
+        private OriginalOrder? original;
+        private int[]? expectedClosingDamage;
         private IReadOnlySet<CardModel>? originalCards;
         private Creature[] killTargets=Array.Empty<Creature>();
         private KillPath[] provedKills=Array.Empty<KillPath>();
@@ -159,9 +172,9 @@ internal static class RouteDependencies
         private readonly ConditionalWeakTable<KernelSession,KernelPlanningState> evidenceCache=new();
 
         internal Analysis(KernelSession root,IReadOnlyList<KernelTeamSearch.Action> actions,
-            IReadOnlyList<TreeStep?> recipes,int budget)
+            IReadOnlyList<TreeStep?> recipes,int budget,SettleRound? settleRound=null)
         {
-            this.root=root;this.actions=actions;this.recipes=recipes;this.budget=budget;
+            this.root=root;this.actions=actions;this.recipes=recipes;this.budget=budget;this.settleRound=settleRound;
             seats=root.Party.Select(p=>p.NetId).ToArray();
             lane=new int[actions.Count];ordinal=new int[actions.Count];
             var lists=seats.Select(_=>new List<int>()).ToArray();
@@ -183,8 +196,7 @@ internal static class RouteDependencies
             }
         }
 
-        internal IEnumerable<bool> Run(Action<Result> complete,Func<KernelSession,string?>? verifyClosingAction=null,
-            OriginalOrder? verifiedOriginal=null)
+        internal IEnumerable<bool> Run(Action<Result> complete,OriginalOrder? verifiedOriginal=null)
         {
             bool originalVerified=false;
             Result Fallback(string reason)=>new(false,Array.Empty<Edge>(),spent,checks,reason,OriginalOrderVerified:originalVerified);
@@ -200,17 +212,11 @@ internal static class RouteDependencies
                         var action=actions[i];
                         string move=action.Card?.Id.Entry??action.Potion?.Id.Entry??"结束回合";
                         complete(Fallback(exhausted?"达到验证预算":
-                            $"原路线未通过复算：#{i+1} P{lane[i]+1} {move} · {reason}"));
+                            $"原路线未通过复核：#{i+1} P{lane[i]+1} {move} · {reason}"));
                         yield break;
                     }
                     RecordOriginalKills(original,next,i,counts,kills);
                     counts[lane[i]]++;original=next;yield return false;
-                }
-                if(verifyClosingAction!=null)
-                {
-                    if(verifyClosingAction(original) is {} error)
-                    {complete(Fallback(error));yield break;}
-                    yield return false;
                 }
                 verifiedOriginal=new(original,kills.ToArray());
             }
@@ -220,11 +226,20 @@ internal static class RouteDependencies
                 if(actions.Count>budget){complete(Fallback("达到验证预算"));yield break;}
                 visited=actions.Count;
             }
+            if(settleRound!=null && verifiedOriginal.Settled==null)
+            {
+                if(!Replay(verifiedOriginal.End,-1,out var settled,out var reason))
+                {complete(Fallback("原路线未通过复核："+reason));yield break;}
+                verifiedOriginal=verifiedOriginal with {Settled=settled};
+                yield return false;
+            }
             originalVerified=true;
             if(queues.Count(queue=>queue.Length>0)<2)
             {complete(new(true,Array.Empty<Edge>(),spent,checks,null,verifiedOriginal.Kills));yield break;}
             killTargets=verifiedOriginal.Kills.Select(kill=>kill.Enemy).Distinct().ToArray();
+            original=verifiedOriginal;
             expected=Evidence(verifiedOriginal.End);
+            if(verifiedOriginal.Settled is {} settledRound)expectedSettled=Evidence(settledRound);
             if(tooLarge || !expected.Reusable)
             {
                 if(tooLarge)complete(Fallback("动作进度组合超出验证范围"));
@@ -304,7 +319,8 @@ internal static class RouteDependencies
                 return saved.Result!=null;
             }
             spent++;
-            bool ok=ReplayAction(from,actions[i],recipes.ElementAtOrDefault(i),out to,out reason);
+            bool ok=i<0?settleRound!(from,out to,out reason):
+                ReplayAction(from,actions[i],recipes.ElementAtOrDefault(i),out to,out reason);
             if(replayOrder.Count==RetainedReplays)replayCache.Remove(replayOrder.Dequeue());
             replayOrder.Enqueue(key);
             replayCache.Add(key,(ok?to:null,reason));
@@ -321,15 +337,17 @@ internal static class RouteDependencies
             var transitions=new List<DamageTransition>();
             var knownDamage=new int[]?[actions.Count];
             bool variableDamage=false;
-            var active=new Dictionary<ulong,Point>{{0,new(root,null)}};
+            var active=new Dictionary<ulong,Point>{{0,new(root,null,new(0,0))}};
             var progress=new int[seats.Length];
+            int nextId=1;
             for(int depth=0;depth<actions.Count;depth++)
             {
                 var next=new Dictionary<ulong,Point>();
-                foreach(var (key,point) in active)
+                foreach(var (key,points) in active)
                 {
                     for(int actor=0;actor<seats.Length;actor++)
                         progress[actor]=(int)(key/radix[actor]%((ulong)queues[actor].Length+1));
+                    for(Point? point=points;point!=null;point=point.Alternate)
                     for(int actor=0;actor<seats.Length;actor++)
                     {
                         if(progress[actor]>=queues[actor].Length)continue;
@@ -342,25 +360,27 @@ internal static class RouteDependencies
                         if(knownDamage[action] is not {} known)knownDamage[action]=bySeat;
                         else if(!variableDamage)variableDamage=!known.SequenceEqual(bySeat);
                         ulong target=key+radix[actor];
-                        transitions.Add(new(key,target,bySeat));
                         if(!actions[action].EndTurn)
                             (readings[action]??=new()).Add(new(key,state.Energy(actions[action].Player),
                                 bySeat.Sum()));
                         RecordKills(point.State,state,action,progress,killTargets,kills);
-                        // All arrivals at this progress have the same remaining inputs.
-                        // Retain one state only when the full continuation evidence agrees.
-                        if(next.TryGetValue(target,out var prior))
+                        next.TryGetValue(target,out var prior);
+                        var equivalent=prior;
+                        KernelPlanningState? evidence=null;
+                        if(prior!=null)
                         {
-                            var a=prior.Evidence??=Evidence(prior.State);
-                            var b=Evidence(state);
-                            if(!Same(a,b))
+                            evidence=Evidence(state);
+                            while(equivalent!=null && !Same(equivalent.Evidence??=Evidence(equivalent.State),evidence))
+                                equivalent=equivalent.Alternate;
+                            if(equivalent==null && (!evidence.Reusable || !prior.Evidence!.Reusable))
                             {
-                                complete(new(trace,prior.Path,!a.Reusable || !b.Reusable?
-                                    "换序后缺少可比较的盘面":"同一进度的盘面不同"));
+                                complete(new(trace,prior.Path,"换序后缺少可比较的盘面"));
                                 yield break;
                             }
                         }
-                        else next.Add(target,new Point(state,trace));
+                        if(equivalent==null)
+                            next[target]=equivalent=new(state,trace,new(target,nextId++),prior){Evidence=evidence};
+                        transitions.Add(new(point.Position,equivalent.Position,bySeat));
                         yield return false;
                     }
                 }
@@ -368,16 +388,46 @@ internal static class RouteDependencies
             }
             if(active.Count==0)
                 throw new InvalidOperationException("No complete action order reaches the end of the round.");
-            foreach(var point in active.Values)
+            foreach(var points in active.Values)
+            for(Point? point=points;point!=null;point=point.Alternate)
             {
                 var actual=point.Evidence??=Evidence(point.State);
-                if(!Same(expected!,actual) && point.Path!=null)
-                {complete(new(point.Path,null,actual.Reusable?"重排后的段末与原路线不同":"换序后缺少可比较的盘面"));yield break;}
+                if(Same(expected!,actual) || point.Path==null)continue;
+                // Distinct ordered effects sometimes expire on turn end. Play
+                // the real closing action on this branch before ruling it out.
+                if(expectedSettled is {Reusable:true} settledEvidence &&
+                    actual.Reusable && SameClosingInputs(original!.End,point.State))
+                {
+                    if(!Replay(point.State,-1,out var settled,out var reason))
+                    {complete(new(point.Path,null,reason));yield break;}
+                    yield return false;
+                    expectedClosingDamage??=DamageAfter(original.End,original.Settled!);
+                    if(Same(settledEvidence,Evidence(settled)) &&
+                        expectedClosingDamage.SequenceEqual(DamageAfter(point.State,settled)))continue;
+                }
+                complete(new(point.Path,null,actual.Reusable?"重排后的段末与原路线不同":"换序后缺少可比较的盘面"));
+                yield break;
             }
             provedKills=kills.ToArray();
             provedReadings=new(radix,queues.Select(queue=>queue.Length).ToArray(),new int[seats.Length],
                 readings.Select(CompactReadings).ToArray(),variableDamage?transitions.ToArray():null);
             complete(null);
+        }
+
+        // The closing row still uses the original health changes and kill
+        // markers. Its starting health and cumulative counters must agree.
+        private static bool SameClosingInputs(KernelSession a,KernelSession b)
+        {
+            var before=(SimulatedCombatState)a.Simulator.State.CombatState;
+            var after=(SimulatedCombatState)b.Simulator.State.CombatState;
+            foreach(var player in a.Party)
+            {
+                var c=player.Creature;
+                if(a.Hp(c)!=b.Hp(c) || before.GetCumulativeHpLost(c)!=after.GetCumulativeHpLost(c) ||
+                    before.GetRecoveredHp(c)!=after.GetRecoveredHp(c))return false;
+            }
+            return a.Enemies.Select(enemy=>(enemy.CombatId,a.Hp(enemy)))
+                .SequenceEqual(b.Enemies.Select(enemy=>(enemy.CombatId,b.Hp(enemy))));
         }
 
         private static ActionReading[] CompactReadings(List<ActionReading>? readings)

@@ -34,8 +34,8 @@ internal sealed class RouteGraphBook
     private ConditionalWeakTable<HudPlan,Source> sources=new();
     private ConditionalWeakTable<HudPlan,HudGraph[]> restoredGraphs=new();
 
-    // Rebuild cached action readings that omitted teammates' triggered damage.
-    private const int VerificationVersion=12;
+    // Discard certificates made before the shared power-order comparison.
+    private const int VerificationVersion=14;
     private static bool CanRestore(HudGraph graph)=>graph.VerificationVersion==VerificationVersion && !graph.Conservative;
     internal static int VerifiedGraphCount(HudGraph[]? graphs)=>graphs?.Count(CanRestore)??0;
 
@@ -49,6 +49,38 @@ internal sealed class RouteGraphBook
                 graph.Dependencies.All(edge=>edge.Before>=0 && edge.Before<edge.After && edge.After<graph.Actions.Length))
             .GroupBy(graph=>graph.Round).Where(group=>group.Count()==1).Select(group=>group.Single()).ToArray();
         if(verified.Length>0)restoredGraphs.GetValue(plan,_=>verified);
+    }
+
+    internal HudBattleCue? NextBattleCue(HudFrame frame,ulong viewer)
+    {
+        if(frame.Hidden || !frame.Live || frame.RouteDiverged ||
+            !frame.TurnOpeningRoute && (frame.LiveHold!=LiveRouteHold.None || frame.LiveSettling) || frame.Plan is not {} plan ||
+            frame.ReadyRound==frame.Round && frame.ReadyEnds?.Contains(viewer)==true ||
+            frame.PotionMenu?.Prompts.Any(prompt=>prompt.Chooser==viewer)==true ||
+            !sources.TryGetValue(plan,out var source))return null;
+        var round=source.Session.Rounds.FirstOrDefault(entry=>entry.Number==frame.Round);
+        if(round==null)return null;
+        int seat=Array.FindIndex(plan.Party,player=>player.Id==viewer);
+        if(seat<0)return null;
+        int last=round.Transition??round.End-1;
+        if(plan.Party.Length>1)
+        {
+            if(!source.Results.TryGetValue(frame.Round,out var verified) || verified?.View is not {Conservative:false} graph)
+                return null;
+            var next=HudBattleCue.NextGraphAction(frame,graph,viewer);
+            if(next==null)return null;
+            int index=round.Start+next.Step;
+            return index>=round.Start && index<=last?HudBattleCue.From(source.Line.Steps[index],source.Root):null;
+        }
+
+        for(int i=round.Start;i<=last;i++)
+        {
+            var action=source.Line.Steps[i];
+            if(action.Player.NetId!=viewer || frame.Executed?.Includes(frame.Round,i-round.Start)==true)continue;
+            if(frame.Executed?.Round==frame.Round && frame.Executed.PendingChoiceSteps?.Contains(i-round.Start)==true)return null;
+            return HudBattleCue.From(action,source.Root);
+        }
+        return null;
     }
 
     internal HudGraph[] Snapshot(HudPlan plan)
@@ -209,7 +241,7 @@ internal sealed class RouteGraphBook
                     if(work.Cancelled)return;
                     if(!entry.Graph.Verified)
                     {
-                        string reason=entry.Graph.Reason??"无法复算原行动顺序";
+                        string reason=entry.Graph.Reason??"无法复核原行动顺序";
                         source.Failures[round]=new(reason,entry.Graph.OriginalOrderVerified);
                         Godot.GD.Print($"[CoopSolver] Round {round} route display unavailable: {reason}");
                     }
@@ -301,7 +333,8 @@ internal sealed class RouteGraphBook
             return new(i>=0?i-start:i,seat,action[0],action.ElementAtOrDefault(1),choices,damage,energy,lost,
                 targetKilled,others.Length>0?others:null,enemyId,energies==null?null:string.Join("|",energies),
                 damages==null?null:string.Join("|",damages),move,
-                otherKills.All(k=>k.Target!=null)?otherKills.Select(k=>k.Target!).ToArray():null,energies,damages,digest);
+                otherKills.All(k=>k.Target!=null)?otherKills.Select(k=>k.Target!).ToArray():null,energies,damages,digest,
+                digest!=null?steps[i].CardStateOccurrence:null);
         }
         var actions=moves.Select(m=>Describe(m.Step,m.Seat,m.Caption,m.EnemyId)).ToArray();
         var closing=transition is int ending?snapshot?.StepDamage?.GetValueOrDefault(ending):null;

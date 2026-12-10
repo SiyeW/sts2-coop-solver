@@ -1,0 +1,110 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs
+@@ -301,19 +301,21 @@
+             HotExecScratch scratch, byte enemySlot, byte dealerSlot, int baseDamage,
+             ref bool fullyBlocked, scoped Span<int> playerUnblocked, ref int suckHits)
+         {
++            if (enemySlot >= state.enemies.Length || (state.enemies[enemySlot].Vital.Flags & HotCreatureFlags.Alive) == 0)
++                return false;
++
+             if (state.seats[DriverSeat].Alive)
+                 HotMonsters.HitPlayer(ref active, ref cold, rules, scratch, enemySlot, dealerSlot, baseDamage,
+                     ref fullyBlocked, ref playerUnblocked[DriverSeat], ref suckHits);
+             if (scratch.NeedsChoice || !Update(DriverSeat, rules, ref active, cold))
+                 return Reject();
+ 
++            // Damage validates the attacker at the start of each hit. A
++            // reflection can cancel later hits, but the current hit still
++            // applies to all living targets in its original target list.
+             CombatHotState guest = default;
+             for (int seat = 1; seat < state.PlayerCount; seat++)
+             {
+-                if (state.outcome != HotCombatOutcome.Ongoing ||
+-                    enemySlot >= state.enemies.Length ||
+-                    (state.enemies[enemySlot].Vital.Flags & HotCreatureFlags.Alive) == 0)
+-                    break;
+                 if (!state.seats[seat].Alive)
+                     continue;
+                 var guestRules = state.Read(seat, ref guest, out var guestCold);
+@@ -321,7 +323,8 @@
+                 try
+                 {
+                     HotMonsters.HitPlayer(ref guest, ref guestCold, guestRules, scratch, enemySlot, dealerSlot,
+-                        baseDamage, ref fullyBlocked, ref playerUnblocked[seat], ref suckHits);
++                        baseDamage, ref fullyBlocked, ref playerUnblocked[seat], ref suckHits,
++                        continuingPartyHit: true);
+                     if (scratch.NeedsChoice)
+                     {
+                         scratch.SaveTeamChoice(in guest,guestCold,guestRules,PlanChoiceTiming.EnemyTurn);
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs
+@@ -806,10 +806,11 @@
+         int baseDamage,
+         ref bool fullyBlockedAnyHit,
+         ref int playerUnblockedHits,
+-        ref int suckTriggeredHits)
++        ref int suckTriggeredHits,
++        bool continuingPartyHit = false)
+     {
+         if ((s.Player.Flags & HotCreatureFlags.Alive) == 0
+-            || (s.Enemies[slot].Vital.Flags & HotCreatureFlags.Alive) == 0)
++            || (!continuingPartyHit && (s.Enemies[slot].Vital.Flags & HotCreatureFlags.Alive) == 0))
+         {
+             return false;
+         }
+@@ -821,7 +822,7 @@
+         // Capture exact pre-kill unblocked damage directly from DealDamage (HotCombatEngine.Damage.cs:411,555)
+         // so death-preventing revives (e.g. FairyInABottle / LizardTail) healing above pre-hit HP
+         // do not zero out playerUnblocked and miss PainfulStabsPower / SuckPower or trigger ImbalancedPower.
+-        int playerUnblocked = HotCombatEngine.DealDamage(
++        int playerUnblocked = HotCombatEngine.DealDamageInternal(
+             ref s,
+             ref cold,
+             rules,
+@@ -829,7 +830,11 @@
+             dealerSlot: dealerSlot,
+             targetSlot: 0,
+             baseDamage: baseDamage,
+-            isPoweredAttack: true);
++            isPoweredAttack: true,
++            isUnblockable: false,
++            cardIdx: -1,
++            cardDefId: 0,
++            dealerCheckedAtHitStart: continuingPartyHit);
+ 
+         if (scratch.NeedsChoice)
+             return false;
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
+@@ -327,9 +327,10 @@
+         ushort cardDefId,
+         bool deferKill = false,
+         bool capOnlyModifiers = false,
+-        List<DamageSettlement>? batch = null)
++        List<DamageSettlement>? batch = null,
++        bool dealerCheckedAtHitStart = false)
+         => SettleDamage(ref s, ref cold, rules, scratch, dealerSlot, targetSlot, baseDamage, isPoweredAttack,
+-            isUnblockable, cardIdx, cardDefId, out _, deferKill, capOnlyModifiers, batch);
++            isUnblockable, cardIdx, cardDefId, out _, deferKill, capOnlyModifiers, batch, dealerCheckedAtHitStart);
+ 
+     private static int SettleDamage(
+         ref CombatHotState s,
+@@ -346,7 +347,8 @@
+         out int settledDamage,
+         bool deferKill = false,
+         bool capOnlyModifiers = false,
+-        List<DamageSettlement>? batch = null)
++        List<DamageSettlement>? batch = null,
++        bool dealerCheckedAtHitStart = false)
+     {
+         settledDamage = 0;
+         t_lastHitTotalPlusOverkill = 0;
+@@ -356,7 +358,7 @@
+             if (!IsCreatureSlotValid(in s, dealerSlot))
+                 return 0;
+             ref readonly HotCreature dealerRef = ref GetCreatureRef(ref s, dealerSlot);
+-            if ((dealerRef.Flags & HotCreatureFlags.Alive) == 0 || dealerRef.CurrentHp <= 0)
++            if (!dealerCheckedAtHitStart && ((dealerRef.Flags & HotCreatureFlags.Alive) == 0 || dealerRef.CurrentHp <= 0))
+                 return 0;
+         }
+ 
