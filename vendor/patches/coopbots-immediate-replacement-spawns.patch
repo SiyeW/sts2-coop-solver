@@ -34,14 +34,13 @@
                      break;
 --- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Death/AfterDeathMirrors.cs
 +++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Death/AfterDeathMirrors.cs
-@@ -76,6 +76,7 @@
+@@ -76,5 +76,6 @@
          registry.Register<GremlinHorn>(HandleGremlinHorn);
          registry.Register<Melancholy>(HandleMelancholy);
          registry.Register<StockPower>(HandleStock);
 +        registry.Register<SurprisePower>(HandleSurprise);
          registry.Register<CrabRagePower>(HandleCrabRage);
          registry.Register<DampenPower>(HandleDampen);
-         // Adapted from CombatSolver v0.51.9 (Torch1230 and contributors, MIT).
 @@ -123,6 +124,30 @@
          }
      }

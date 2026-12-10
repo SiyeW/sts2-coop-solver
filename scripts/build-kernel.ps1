@@ -84,7 +84,8 @@ $patches += Join-Path $patchDirectory 'coopbots-bone-shards-live-block.patch'
 $patches += Join-Path $patchDirectory 'coopbots-late-card-listener-order.patch'
 $patches += Join-Path $patchDirectory 'coopbots-finish-acting-enemy-death.patch'
 $patches += Join-Path $patchDirectory 'coopbots-dampen-all-upgrade-levels.patch'
-$patches += Join-Path $patchDirectory 'coopbots-captured-party-evidence.patch'
+if ($Profile -eq 'beta') { $patches += Join-Path $patchDirectory 'coopbots-captured-party-evidence.patch' }
+else { $patches += Join-Path $patchDirectory 'coopbots-captured-party-evidence-stable.patch' }
 if ($extraPatch) { $patches += $extraPatch }
 
 $kernelProject = 'src/CoopBots.Kernel/CoopBots.Kernel.csproj'
