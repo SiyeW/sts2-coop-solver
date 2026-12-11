@@ -449,13 +449,14 @@ internal sealed class PackedGameplaySearch
             Wire.Message? Handle(Wire.Message message)
             {
                 Report(message);
+                long measured=message.Work is {} metrics?Math.Max(0,metrics.Transitions-metrics.Reused):0;
                 switch(message.Kind)
                 {
                     case "wave":
-                        lease?.EnterWave(clock,token);
+                        lease?.EnterWave(clock,token,newTransitions:measured);
                         return new("reply",Workers:lease?.Workers??1);
                     case string kind when kind.StartsWith("yield/",StringComparison.Ordinal):
-                        lease?.EnterWave(clock,token,kind[6..]);
+                        lease?.EnterWave(clock,token,kind[6..],measured);
                         return new("reply",Workers:lease?.Workers??1);
                     case "validate" when message.Result is {} terminal:
                         return new("reply",Accepted:ValidateTerminal(origin,meter,terminal,acceptOpening));

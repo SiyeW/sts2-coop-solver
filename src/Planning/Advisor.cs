@@ -13,6 +13,8 @@ using MegaCrit.Sts2.Core.Multiplayer.Game;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Runs;
 
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("CoopSolver")]
+
 namespace CoopSolver;
 
 internal sealed partial class Advisor(SceneTree tree)
@@ -20,6 +22,16 @@ internal sealed partial class Advisor(SceneTree tree)
     public static void Attach()
     {
         RouteTrace.Install(ProjectSettings.GlobalizePath("user://logs/coop-solver-route.jsonl"));
+        CoopBots.Kernel.ReferenceHot.HotPackedStateRelocation.ThresholdBytes=128L*1024;
+        if(RouteTrace.Detailed)
+        {
+            if(int.TryParse(Environment.GetEnvironmentVariable("COOP_BATCH_PACKED_COMPACTION_KIB"),out int kib) && kib is >=128 and <=262144)
+                CoopBots.Kernel.ReferenceHot.HotPackedStateRelocation.ThresholdBytes=kib*1024L;
+            CoopBots.Kernel.ReferenceHot.HotPackedStateRelocation.Compacted=(before,after,slab)=>
+                RouteTrace.Write("search_packed_compaction",new {before,after,reclaimed=before-after,slab,moved=slab-(before-after)});
+            CoopBots.Kernel.ReferenceHot.HotPackedStateRelocation.PassPeak=peak=>
+                RouteTrace.Write("search_packed_pass_peak",new {peak});
+        }
         SearchCapacity.Load();
         RouteTurnClock.Install();
         SimulationMeter.Install();
