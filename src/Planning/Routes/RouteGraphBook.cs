@@ -303,9 +303,40 @@ internal sealed class RouteGraphBook
         return BuildView(plan,round.Number,round.Start,moves,visible,kills.ToArray(),entry.Graph.Readings,round.Transition,steps);
     }
 
+    // The plan has absolute move indices. The HUD and input receipts use
+    // indices local to this round, including the closing end-turn action.
+    private static readonly ConditionalWeakTable<HudPlan,Dictionary<int,HudGraph>> orderedViews=new();
+    internal static HudGraph? OrderedView(HudPlan plan,int round)
+    {
+        if(plan.Moves is not {Length:>0} moves || round<plan.Start || round>plan.End)return null;
+        var views=orderedViews.GetValue(plan,static _=>new());
+        if(views.TryGetValue(round,out var cached))return cached;
+        int at=plan.Start,start=0;
+        for(int i=0;at!=round && i<moves.Length;i++)
+            if(moves[i].NextRound is int next){at=next;start=i+1;}
+        if(at!=round || start>=moves.Length)return null;
+        var rows=new List<(int Step,int Seat,string Caption,bool End,uint? EnemyId)>();
+        var edges=new List<RouteDependencies.Edge>();
+        int? transition=null;
+        for(int i=start;i<moves.Length;i++)
+        {
+            var move=moves[i];
+            if((uint)move.Seat>=(uint)plan.Party.Length)return null;
+            // Within each column order is implicit. Across columns retain
+            // every change of actor until reordering has been verified.
+            if(i>start && moves[i-1].Seat!=move.Seat)
+                edges.Add(new(i-start-1,i-start));
+            uint? target=plan.EnemyTargets?.TryGetValue(i,out var id)==true?id:null;
+            rows.Add((i,move.Seat,move.Card?.Id??move.Potion?.Key??"",move.EndTurn,target));
+            if(move.NextRound!=null){transition=i;break;}
+        }
+        var kills=plan.Kills?.Where(k=>k.Step>=start && k.Step<start+rows.Count).ToArray()??Array.Empty<HudKill>();
+        return views[round]=BuildView(plan,round,start,rows,edges.ToArray(),kills,null,transition,null);
+    }
+
     private static HudGraph BuildView(HudPlan plan,int round,int start,
         List<(int Step,int Seat,string Caption,bool End,uint? EnemyId)> moves,RouteDependencies.Edge[] edges,HudKill[] kills,
-        RouteDependencies.ActionReadings? readings,int? transition,KernelTeamSearch.Action[] steps)
+        RouteDependencies.ActionReadings? readings,int? transition,KernelTeamSearch.Action[]? steps)
     {
         var snapshot=plan.Rounds?.FirstOrDefault(row=>row.Round==round);
         var positions=moves.Select(m=>(m.Step,m.Seat,m.End)).ToArray();
@@ -328,17 +359,17 @@ internal sealed class RouteGraphBook
             string others=string.Join("、",otherKills.Select(k=>k.Name));
             var energies=amounts?.EnergyValues;
             var damages=amounts?.DamageValues;
-            string? digest=steps[i].Card!=null && !string.IsNullOrEmpty(steps[i].CardStateKey)
+            string? digest=steps!=null && steps[i].Card!=null && !string.IsNullOrEmpty(steps[i].CardStateKey)
                 ?HudGraphAction.DigestCardState(steps[i].CardStateKey):null;
             return new(i>=0?i-start:i,seat,action[0],action.ElementAtOrDefault(1),choices,damage,energy,lost,
                 targetKilled,others.Length>0?others:null,enemyId,energies==null?null:string.Join("|",energies),
                 damages==null?null:string.Join("|",damages),move,
                 otherKills.All(k=>k.Target!=null)?otherKills.Select(k=>k.Target!).ToArray():null,energies,damages,digest,
-                digest!=null?steps[i].CardStateOccurrence:null);
+                digest!=null?steps![i].CardStateOccurrence:null);
         }
         var actions=moves.Select(m=>Describe(m.Step,m.Seat,m.Caption,m.EnemyId)).ToArray();
         var closing=transition is int ending?snapshot?.StepDamage?.GetValueOrDefault(ending):null;
-        return new(round,plan.Party,actions,edges,VerificationVersion:VerificationVersion,
+        return new(round,plan.Party,actions,edges,Conservative:steps==null,VerificationVersion:VerificationVersion,
             RoundDamageValues:readings?.RoundDamageValues(closing));
     }
 }

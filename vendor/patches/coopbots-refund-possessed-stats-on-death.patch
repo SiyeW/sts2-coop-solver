@@ -1,0 +1,55 @@
+--- a/src/CoopBots.Kernel/Vendor/Prediction/DeathPowerSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/DeathPowerSupport.cs
+@@ -88,9 +88,6 @@
+                 case ReattachPower:
+                     combat.BeginReattach(simulator, dead);
+                     break;
+-                case PossessSpeedPower or PossessStrengthPower:
+-                    combat.RefundPossessedStats(dead);
+-                    break;
+             }
+             if (simulator.HasPendingChoice)
+                 return false;
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.Possess.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.Possess.cs
+@@ -61,10 +61,12 @@
+         ledger[key] = ledger.GetValueOrDefault(key) + applied;
+     }
+ 
+-    public void RefundPossessedStats(Creature possessor)
++    internal void RefundPossessedStats(PowerModel possession)
+     {
+-        Refund<StrengthPower>(_stolenStrength, possessor);
+-        Refund<DexterityPower>(_stolenDexterity, possessor);
++        if (possession is PossessStrengthPower)
++            Refund<StrengthPower>(_stolenStrength, possession.Owner);
++        else if (possession is PossessSpeedPower)
++            Refund<DexterityPower>(_stolenDexterity, possession.Owner);
+     }
+ 
+     private void Refund<T>(
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Death/AfterDeathMirrors.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Death/AfterDeathMirrors.cs
+@@ -75,6 +75,8 @@
+ 
+         registry.Register<GremlinHorn>(HandleGremlinHorn);
+         registry.Register<Melancholy>(HandleMelancholy);
++        registry.Register<PossessStrengthPower>(RefundPossessedStats);
++        registry.Register<PossessSpeedPower>(RefundPossessedStats);
+         registry.Register<StockPower>(HandleStock);
+         registry.Register<SurprisePower>(HandleSurprise);
+         registry.Register<CrabRagePower>(HandleCrabRage);
+@@ -101,6 +103,13 @@
+             effects.SetPowerAmount(power, 0);
+     }
+ 
++    private static void RefundPossessedStats(PowerModel power, AfterDeathMirrorContext context)
++    {
++        if (!context.WasRemovalPrevented && context.Creature == power.Owner &&
++            context.CombatState is SimulatedCombatState combat)
++            combat.RefundPossessedStats(power);
++    }
++
+     private static void HandleDampen(DampenPower power, AfterDeathMirrorContext context)
+     {
+         if (!context.WasRemovalPrevented)

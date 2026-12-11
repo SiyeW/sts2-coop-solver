@@ -1,0 +1,13 @@
+--- a/src/CoopBots.Kernel/KernelSession.Potions.cs
++++ b/src/CoopBots.Kernel/KernelSession.Potions.cs
+@@ -136,7 +136,9 @@
+     }
+ 
+     private static TargetType PotionTargetType(PotionModel potion)
+-        => GeneratedPotionSlot(potion) >= 0 && potion is FoulPotion ? TargetType.AllEnemies : potion.TargetType;
++        // Every KernelSession models combat. A worker has no live CombatManager
++        // and would otherwise see the merchant action for existing bottles.
++        => potion is FoulPotion ? TargetType.AllEnemies : potion.TargetType;
+ 
+     private bool IsPotionTarget(PotionModel potion, Creature target)
+     {

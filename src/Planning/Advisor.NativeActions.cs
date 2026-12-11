@@ -211,6 +211,11 @@ internal sealed partial class Advisor
             if(Probe==null && Root!=null && Move!=null)
             {
                 var known=observedMenus.ToArray();
+                if(System.Environment.GetEnvironmentVariable("COOP_BATCH_EVENTS")!=null)
+                    RouteTrace.Write("menu_search_root",new {
+                        move=Move.Key,Move.Seat,Move.Slot,Move.Target,compact=Compact!=null,CompactError,
+                        menus=known.Select(x=>new {x.Key.Owner,x.Value.Offer.Min,x.Value.Offer.Max,x.Value.Offer.Options}).ToArray()
+                    });
                 Probe=new(Root,Move,MenuMeter,memory,Compact,CompactError,
                     known.Length==0?null:choices=>MatchesObservedMenus(known,choices),Battle,Before);
             }
@@ -657,7 +662,7 @@ internal sealed partial class Advisor
                 liveAdvisor!.completedInputs.Add(observed);
                 if(input!=null)input.CompletedInput=observed;
             }
-            if(exchange!=null)
+            if(exchange!=null || openingMenuRoot!=null && ReferenceEquals(openingMenuRoom,hudRoom))
             {
                 int round=observed.Kind=="end"?endActionRounds.GetValueOrDefault(observed.Seat):
                     observed.Kind=="undo" && hudRoom!=null?RouteTurnClock.Current(hudRoom):0;

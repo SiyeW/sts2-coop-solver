@@ -1,0 +1,46 @@
+--- a/src/CoopBots.Kernel/Vendor/Prediction/PowerPredictionStateSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/PowerPredictionStateSupport.cs
+@@ -74,6 +74,13 @@
+                     && data.amountsForPlayedCards.Count == 0)
+                     _ = store.GetReadOnly(value, static () => new CardPlayPairPredictionState());
+                 break;
++            // Storm records the amount at the start of a power card. Its
++            // before/after mirror owns the pair only at settled boundaries.
++            case (StormPower value, StormPower original):
++                if (original.GetInternalData<StormPower.Data>() is { } storm
++                    && storm.amountsForPlayedCards.Count == 0)
++                    _ = store.GetReadOnly(value, static () => new CardPlayPairPredictionState());
++                break;
+             case (DarkEmbracePower value, DarkEmbracePower original):
+                 _ = store.GetReadOnly(value, () => new DarkEmbracePredictionState(original));
+                 break;
+--- a/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
++++ b/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
+@@ -77,6 +77,7 @@
+         internal static readonly Dictionary<Type, Type> RequiredPowerStates = new()
+         {
+             [typeof(AfterimagePower)] = typeof(CardPlayPairPredictionState),
++            [typeof(StormPower)] = typeof(CardPlayPairPredictionState),
+             [typeof(DarkEmbracePower)] = typeof(DarkEmbracePredictionState),
+             [typeof(SkittishPower)] = typeof(SkittishPredictionState),
+             [typeof(PanachePower)] = typeof(PanachePredictionState),
+@@ -366,7 +367,7 @@
+                     if (!curlUp.IsQuiescent) Unavailable("pending-curl-up-card");
+                     continue;
+                 }
+-                if (entry.Model is CalamityPower or SubroutinePower or StranglePower or OblivionPower
++                if (entry.Model is StormPower or CalamityPower or SubroutinePower or StranglePower or OblivionPower
+                     && entry.Value is CardPlayPairPredictionState pair)
+                 {
+                     if (pair.Amounts.Count != 0) Unavailable("pending-card-play-pair:" + entry.Model.GetType().Name);
+--- a/src/CoopBots.Kernel/DirectCandidatePayload.cs
++++ b/src/CoopBots.Kernel/DirectCandidatePayload.cs
+@@ -435,7 +435,7 @@
+             return shot.IsQuiescent ? StoreEntryRole.Redundant : StoreEntryRole.Unavailable;
+         if (model is GigantificationPower && GigantificationPowerMirrors.IsSettledState(value))
+             return StoreEntryRole.Redundant;
+-        if (model is CalamityPower or SubroutinePower or StranglePower or OblivionPower && value is CardPlayPairPredictionState pair)
++        if (model is StormPower or CalamityPower or SubroutinePower or StranglePower or OblivionPower && value is CardPlayPairPredictionState pair)
+             return pair.Amounts.Count == 0 ? StoreEntryRole.Redundant : StoreEntryRole.Unavailable;
+         if (model is WitheringPresencePower withering && value is CounterPredictionState witheringCount
+             && stateType == typeof(CounterPredictionState) && ContainsPower(powers,withering)

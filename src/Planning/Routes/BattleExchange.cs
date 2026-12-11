@@ -450,11 +450,18 @@ internal sealed partial class BattleExchange
         {
             if(state.HasTerminal){Failure($"Turn {state.TurnNumber}, step {i+1}: combat ended before the recorded route.");yield break;}
             if(i==prefix.Length && SlCache.Witness(state)!=position.Witness)
-            {Failure($"Turn {state.TurnNumber}, step {i+1}: actual board {SlCache.Witness(state)}, expected {position.Witness}.");yield break;}
+            {
+                var difference=position.Incoming is {} group
+                    ?SlCache.Difference(group,state,SlCache.Witness(state))
+                    :$"replayed board {SlCache.Witness(state)}, expected {position.Witness}";
+                Failure($"Turn {state.TurnNumber}, step {i+1}: {difference}.");
+                yield break;
+            }
             var saved=i>=prefix.Length?seed.Steps[i-prefix.Length]:null;
             var recipe=i<prefix.Length?prefix[i]:saved!.Recipe;
             KernelTeamSearch.Action? actual=null;
-            var child=recipe==null?state.ForkForReplay():state;
+            // MatchPositions verified each receipt from a fresh replay fork.
+            var child=state.ForkForReplay();
             if(recipe!=null && saved!=null)recipe=ActionFrontier.RebindEquivalent(child,recipe,saved.Occurrence);
             var input=recipe==null?saved!.Bind(child):null;
             bool ok=ActionFrontier.ReplayRecorded(state,ref child,input,ref recipe,out actual,out var reason);

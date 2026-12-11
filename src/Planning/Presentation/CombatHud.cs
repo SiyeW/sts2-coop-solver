@@ -669,7 +669,10 @@ internal sealed class CombatHud
         SetSeatValues(row[1],party,false);
         row[2].Text=party.Length==0?Ui.Text("ui.051"):Ui.Text("ui.052");
         SetSeatValues(row[2],party,true);
-        string turn=Ui.Text("route.turn_ratio",currentCombatRound,best?.End?.ToString(Ui.Culture)??Ui.Missing);
+        // The opening route can finish earlier than the actual fight.
+        string turn=best?.End is int end && end<currentCombatRound
+            ?Ui.Turn(end)
+            :Ui.Text("route.turn_ratio",currentCombatRound,best?.End?.ToString(Ui.Culture)??Ui.Missing);
         string result=Ui.TrainingResult(best?.Goal)??Ui.Outcome(best?.Outcome);
         row[3].Text=turn+Ui.CaptionSuffix(turn,result);
     }
@@ -999,13 +1002,15 @@ internal sealed class CombatHud
             lastDetailInput=inputRevision;lastDetailBoard=f.LiveBoard;
             lastDetailCombatRound=combatRound;lastDetailChoosing=choosing;
         }
-        bool orderedOnly=certified==null && report?.OriginalOrderVerified==true;
+        var displayGraph=certified??(report?.OriginalOrderVerified==true && p!=null
+            ?RouteGraphBook.OrderedView(p,graphRound):null);
+        bool orderedOnly=displayGraph==null && report?.OriginalOrderVerified==true;
         var shownMenu=menu?.Round==graphRound?menu:null;
         lastDetailGraph=certified;
         var routeFrame=displayedCarry??f;
         ulong[] ended=f.Live?routeFrame.ReadyEnds??Array.Empty<ulong>():Array.Empty<ulong>();
         route.SetFrame(p,f.Round,me,history,orderedOnly,liveNames,combatRound,shownMenu,
-            f.Live?routeFrame.ReadyRound:0,ended,executed,certified,f.Live);
+            f.Live?routeFrame.ReadyRound:0,ended,executed,displayGraph,f.Live);
         bool overview=route.Overview.Panel.Visible;
         bool details=!showCharts && !f.Hidden && (route.ReviewingHistory?route.HistorySelected:!departed);
         bool navigation=!showCharts && !f.Hidden && (details || history!=null) && route.RoundCount>0;
@@ -1023,8 +1028,8 @@ internal sealed class CombatHud
         hideResults.Icon=f.Hidden?HudIcons.EyeOpen:HudIcons.EyeClosed;
         roster.Visible=details && !overview && roster.GetChildCount()>0;
         route.Scroll.Visible=details && !overview && route.Count>0 &&
-            (route.ReviewingHistory || !multiplayer || orderedOnly || route.OwnOnly && (certified!=null || shownMenu!=null));
-        var visibleGraph=certified??(multiplayer && !orderedOnly && shownMenu!=null?
+            (route.ReviewingHistory || !multiplayer || orderedOnly || route.OwnOnly && (displayGraph!=null || shownMenu!=null));
+        var visibleGraph=displayGraph??(multiplayer && !orderedOnly && shownMenu!=null?
             new HudGraph(graphRound,shownMenu.Party,Array.Empty<HudGraphAction>(),Array.Empty<RouteDependencies.Edge>()):null);
         bool showGraph=details && !route.ReviewingHistory && !route.OwnOnly && !overview && visibleGraph!=null;
         graph.Update(visibleGraph,p,graphRound,me,readyRound:f.Live?f.ReadyRound:0,ready:ended,

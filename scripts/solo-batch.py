@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import ctypes
 from ctypes import wintypes
 import datetime as dt
@@ -23,8 +24,10 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 ROLES = ("IRONCLAD", "SILENT", "DEFECT", "REGENT", "NECROBINDER", "FOOL")
 ERRORS = {
-    "packed_replay_error", "search_error", "auto_play_position_mismatch", "auto_play_choice_departure",
-    "opening_promotion_failed", "playback-stopped", "playback-stalled", "playback-unavailable", "ai-stalled", "harness-error",
+    "snapshot-target-changed",
+    "hud-search-error", "capture_rejected", "choice_departure", "packed_replay_error", "search_error", "auto_play_position_mismatch", "auto_play_choice_departure",
+    "opening_promotion_failed", "playback-route-departure", "playback-stopped", "playback-stalled",
+    "playback-unavailable", "search-stalled", "ai-stalled", "harness-error",
 }
 NATIVE_ERRORS = re.compile(
     r"Unhandled exception|\[ERROR\].*(?:exception|failed to (?:load|initialize|execute)|exception starting)",
@@ -80,6 +83,9 @@ class RunProcesses:
         self.api.CreateJobObjectW.restype = wintypes.HANDLE
         self.api.SetInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
         self.api.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+        self.api.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
+        self.api.QueryInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p,
+                                                       wintypes.DWORD, ctypes.c_void_p)
         self.api.CloseHandle.argtypes = (wintypes.HANDLE,)
         self.handle = self.api.CreateJobObjectW(None, None)
         if not self.handle:
@@ -106,8 +112,26 @@ class RunProcesses:
     def close(self):
         if not self.handle:
             return
-        self.api.CloseHandle(self.handle)
-        self.handle = None
+        # The game also creates a separate search process. Its mapped DLLs
+        # must be released before TemporaryDirectory removes the isolated game.
+        handle, self.handle = self.handle, None
+        try:
+            if not self.api.TerminateJobObject(handle, 1):
+                raise ctypes.WinError(ctypes.get_last_error())
+            deadline = time.monotonic() + 10
+            # JOBOBJECT_BASIC_ACCOUNTING_INFORMATION: four LARGE_INTEGER
+            # counters, page faults, total processes, active processes, exited.
+            info = (wintypes.DWORD * 12)()
+            while True:
+                if not self.api.QueryInformationJobObject(handle, 1, ctypes.byref(info), ctypes.sizeof(info), None):
+                    raise ctypes.WinError(ctypes.get_last_error())
+                if info[10] == 0:
+                    break
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("Isolated game job did not release all child processes")
+                time.sleep(0.04)
+        finally:
+            self.api.CloseHandle(handle)
         for process in self.processes:
             process.wait(timeout=10)
 
@@ -118,7 +142,52 @@ def free_port():
         return listener.getsockname()[1]
 
 
-def stage_game(args, scratch, port, probe):
+def install_advisor_sampler(server, multiplayer=False):
+    path = server / "infer.py"
+    original = path.read_text(encoding="utf-8")
+    needle = "                    state.pending_recommended = ux_res.chosen\n"
+    if original.count(needle) != 1:
+        raise RuntimeError("Cannot attach sampling to this SpireAdvisor build")
+    decision = "prioritize(actions, frame, frame_char)" if multiplayer else "prioritize(actions)"
+    code = ("                    selected = ux_res.chosen\n"
+            "                    if not in_combat:\n"
+            "                        from coop_batch_sampling import prioritize\n"
+            f"                        selected = {decision}\n"
+            "                    state.pending_recommended = selected\n")
+    path.write_text(original.replace(needle, code), encoding="utf-8")
+    shutil.copyfile(ROOT / "tests/SoloBatch/coop_batch_sampling.py", server / "coop_batch_sampling.py")
+
+
+def check_package(game: Path, package: Path):
+    release = json.loads((game / "release_info.json").read_bytes())
+    series = ".".join(release["version"].lstrip("vV").split(".")[:2])
+    with zipfile.ZipFile(package) as archive:
+        payload = f"CoopSolver/compat/{series}/"
+        required = ["CoopSolver/CoopSolver.dll", "CoopSolver/CoopSolver.json"]
+        required.extend(payload + name for name in (
+            "CoopBots.Kernel.dll", "CoopSolver.Planning.dll", "CoopSolver.Worker.dll",
+            "CoopSolver.SearchHost.exe", "embedded/STS2-RitsuLib.Runtime.dll",
+        ))
+        missing = [name for name in required if name not in archive.namelist() or not archive.getinfo(name).file_size]
+        if missing:
+            raise ValueError(f"Package does not support this game ({release['version']}): missing {missing[0]}")
+    return release
+
+
+def installed_framework(game: Path):
+    candidates = [game / "mods/STS2-RitsuLib",
+                  game.parent.parent / "workshop/content/2868840/3747602295"]
+    versions = {}
+    for folder in candidates:
+        manifest = folder / "mod_manifest.json"
+        if manifest.is_file():
+            data = json.loads(manifest.read_bytes())
+            if data.get("id") == "STS2-RitsuLib":
+                versions[folder] = tuple(int(n) for n in data["version"].split("."))
+    return max(versions, key=versions.get) if versions else None
+
+
+def stage_game(args, scratch, port, probe, account_id=1):
     game = scratch / "game"
     user = scratch / "roaming" / "CoopSolverSoloBatch"
     local = scratch / "local"
@@ -141,9 +210,15 @@ def stage_game(args, scratch, port, probe):
         for item in package.infolist():
             within(mods, mods / item.filename)
         package.extractall(mods)
+    framework = getattr(args, "ritsu", None)
+    if not framework and not args.combat_only:
+        framework = installed_framework(args.game)
+    if framework or not args.combat_only:
+        shutil.copytree(framework or args.game / "mods/STS2-RitsuLib", mods / "STS2-RitsuLib")
     if not args.combat_only:
-        for name in ("SpireAdvisor", "STS2-RitsuLib"):
-            shutil.copytree(args.game / "mods" / name, mods / name)
+        shutil.copytree(args.game / "mods/SpireAdvisor", mods / "SpireAdvisor")
+        if args.sample_advisor:
+            install_advisor_sampler(mods / "SpireAdvisor" / "server", getattr(args, "multiplayer", False))
     artifact = mods / "ResearchProbe"
     artifact.mkdir()
     shutil.copy2(probe, artifact / "ResearchProbe.dll")
@@ -155,6 +230,11 @@ def stage_game(args, scratch, port, probe):
     })
     config_path = mods / "SpireAdvisor" / "SpireAdvisor.config.json"
     if not args.combat_only:
+        bind = subprocess.run([shutil.which("pwsh") or "powershell", "-NoProfile", "-File",
+                        str(ROOT / "scripts/prepare-batch-advisor.ps1"), "-Sandbox", str(scratch.resolve())],
+                       capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)
+        if bind.returncode:
+            raise RuntimeError(bind.stderr.decode("utf8", errors="replace")[-1600:])
         cfg = json.loads(config_path.read_text(encoding="utf-8-sig"))
         cfg.update(server_host="127.0.0.1", server_port=port, auto_manage_server=False,
                    models_dir=str(args.models), selected_model="auto", autoplay_enabled=True,
@@ -165,7 +245,7 @@ def stage_game(args, scratch, port, probe):
                    autoplay_delay_auto_proceed_ms=100, autoplay_delay_shop_open_ms=125,
                    autoplay_double_click_guard_ms=700, background_keep_alive=True)
         write_json(config_path, cfg)
-    account = user / "default" / "1"
+    account = user / "default" / str(account_id)
     account.mkdir(parents=True)
     write_json(account / "settings.save", {
         "language": "zhs", "fullscreen": False, "seen_ea_disclaimer": True, "skip_intro_logo": True,
@@ -193,11 +273,21 @@ def summarize(case, scratch, events):
                 if NATIVE_ERRORS.search(line) and not ADVISOR_VOCAB_MANIFEST_NOISE.search(line):
                     errors.append({"kind": "native-error", "battle": 0, "detail": {"error": line.strip()}})
     terminal = next((e["detail"] for e in reversed(events) if e["kind"] == "run-end"), {})
-    checkpoints = [e for e in events if e["kind"] in ("battle-start", "opening-pick", "playback-start", "battle-end")]
+    checkpoints = [e for e in events if e["kind"] in ("battle-start", "opening-pick", "playback-start", "battle-end",
+                                                      "snapshot-check", "snapshot-target-changed")]
     if not terminal:
         terminal = {"outcome": "process-exit"}
         errors.append({"kind": "missing-terminal", "battle": 0, "detail": {}})
-    write_json(case / "result.json", {"terminal": terminal, "errors": len(errors), "battles": checkpoints})
+    plays = {}
+    for event in events:
+        if event["kind"] == "native-card-play":
+            card = event["detail"]["card"] + ("+" if event["detail"]["upgrade"] else "")
+            plays[card] = plays.get(card, 0) + 1
+    write_json(case / "result.json", {"terminal": terminal, "errors": len(errors),
+                                     "battles": checkpoints, "playedCards": plays})
+    effects = [dict(battle=e["battle"], **e["detail"]) for e in events if e["kind"] == "effect"]
+    if effects:
+        write_json(case / "effects.json", effects)
     if not errors:
         return terminal, errors
     failed_battles = {e.get("battle") for e in errors}
@@ -218,13 +308,33 @@ def summarize(case, scratch, events):
     return terminal, errors
 
 
+@contextmanager
+def isolated_game_directory(parent, prefix="coop-solo-run-"):
+    # A mapped DLL can remain busy briefly even after the job reports zero
+    # running processes. Retry only this invocation's own temporary directory.
+    scratch = tempfile.TemporaryDirectory(prefix=prefix, dir=parent)
+    try:
+        yield scratch.name
+    finally:
+        for delay in (0.05, 0.15, 0.4, 0.8, 1.6, 3.2, None):
+            try:
+                scratch.cleanup()
+                break
+            except PermissionError as exc:
+                if delay is None or getattr(exc, "winerror", None) not in (5, 32, 33):
+                    raise
+                time.sleep(delay)
+
+
 def run_one(args, batch, role, index, probe):
-    seed = args.seed if args.resume else f"{args.seed}{index:02d}"
+    seed = args.seed if args.resume or args.exact_seed else f"{args.seed}{index:02d}"
+    advisor_seed = f"{seed}:{role}:A{args.ascension}"
     case = batch / f"{index:02d}-{role.lower()}"
     case.mkdir()
     write_json(case / "inputs.json", {
         "role": role, "seed": seed, "ascension": args.ascension,
         "weights": None if args.combat_only else args.weights[role].name,
+        "advisorSamplingSeed": advisor_seed if args.sample_advisor and not args.combat_only else None,
         "transitionRange": [args.min_search, args.max_search], "cpu": args.cores, "memoryMb": args.memory,
     })
     # The game uses CreateProcess for the search worker. Leave room for the
@@ -232,7 +342,7 @@ def run_one(args, batch, role, index, probe):
     scratch_parent = batch
     while len(str(scratch_parent)) > 140:
         scratch_parent = scratch_parent.parent
-    with tempfile.TemporaryDirectory(prefix="coop-solo-run-", dir=scratch_parent) as directory:
+    with isolated_game_directory(scratch_parent) as directory:
         scratch = Path(directory)
         within(scratch_parent, scratch)
         port = free_port()
@@ -248,6 +358,8 @@ def run_one(args, batch, role, index, probe):
                    COOP_BATCH_SAVE=str(user / "default/1/modded/profile1/saves/current_run.save"),
                    COOP_BATCH_ASCENSION=str(args.ascension), COOP_BATCH_MIN=str(args.min_search),
                    COOP_BATCH_MAX=str(args.max_search), COOP_BATCH_MAX_BATTLES=str(args.max_battles),
+                   COOP_BATCH_ADVISOR_SEED=advisor_seed,
+                   COOP_BATCH_ADVISOR_TRACE=str(case / "advisor-choices.jsonl"),
                    COOP_BATCH_INSTANT=str(int(args.instant)),
                    COOP_BATCH_INTENTS=str(int(args.trace_intents)),
                    OMP_NUM_THREADS="1", MKL_NUM_THREADS="1", PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1")
@@ -312,6 +424,26 @@ def run_one(args, batch, role, index, probe):
         return {"role": role, "seed": seed, "terminal": terminal, "errors": len(errors), "case": case.name}
 
 
+def compile_probe(args, batch, source):
+    data = args.game / "data_sts2_windows_x86_64"
+    probe = batch / "ResearchProbe.dll"
+    ps = shutil.which("pwsh") or shutil.which("powershell")
+    if not ps:
+        raise RuntimeError("PowerShell is required to compile the isolated game probe")
+    command = """
+      $ErrorActionPreference='Stop'
+      . $env:COOP_COMPILER
+      Compile-GameLibrary -Compiler (Get-GameCSharpCompiler) -GameData $env:COOP_GAME_DATA `
+        -Destination $env:COOP_PROBE -Sources @($env:COOP_PROBE_SOURCE,$env:COOP_BINDINGS)
+    """
+    subprocess.run([ps, "-NoProfile", "-Command", command], check=True, env=dict(
+        os.environ, COOP_COMPILER=str(ROOT / "scripts/game-compiler.ps1"), COOP_GAME_DATA=str(data),
+        COOP_PROBE=str(probe), COOP_PROBE_SOURCE=str(source),
+        COOP_BINDINGS=str(ROOT / "tests/SoloBatch/AdvisorBindings.cs"),
+    ))
+    return probe
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--game", type=Path, required=True)
@@ -322,7 +454,10 @@ def main():
     parser.add_argument("--characters", nargs="+", choices=ROLES, default=list(ROLES))
     parser.add_argument("--runs-per-character", type=int, default=1)
     parser.add_argument("--seed", default="COOPBATCH")
-    parser.add_argument("--ascension", type=int, default=0, choices=range(11))
+    parser.add_argument("--exact-seed", action="store_true", help="Reuse a recorded run seed without appending a batch index")
+    parser.add_argument("--ascension", type=int, default=10, choices=range(11))
+    parser.add_argument("--sample-advisor", action=argparse.BooleanOptionalAction, default=True,
+                        help="Sample legal noncombat decisions using SpireAdvisor's probabilities")
     parser.add_argument("--min-search", type=int, default=1_000_000)
     parser.add_argument("--max-search", type=int, default=3_000_000)
     parser.add_argument("--cores", type=int, default=4)
@@ -332,12 +467,18 @@ def main():
     parser.add_argument("--resume", type=Path, help="Read an opening save from an evidence archive into the isolated profile")
     parser.add_argument("--combat-only", action="store_true", help="Replay just the saved battle without starting inference")
     parser.add_argument("--instant", action=argparse.BooleanOptionalAction, default=True)
-    parser.add_argument("--trace-intents", action="store_true", help="Keep native intent and stun events for a failed battle")
+    parser.add_argument("--trace-intents", action="store_true", help="Keep native intent, stun, and damage events for a failed battle")
     args = parser.parse_args()
+    if args.exact_seed and (len(args.characters) != 1 or args.runs_per_character != 1):
+        parser.error("--exact-seed requires a single run of one character.")
     if os.name != "nt" or not 1 <= args.min_search <= args.max_search or args.runs_per_character < 1:
         parser.error("This runner requires Windows, a positive search range, and at least one run.")
     for key in ("game", "package"):
         setattr(args, key, getattr(args, key).resolve(strict=True))
+    try:
+        check_package(args.game, args.package)
+    except (ValueError, zipfile.BadZipFile) as exc:
+        parser.error(str(exc))
     if args.resume:
         if len(args.characters) != 1 or args.runs_per_character != 1:
             parser.error("--resume requires exactly one character and run")
@@ -359,21 +500,7 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     batch = args.output.resolve() / dt.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     batch.mkdir()
-    data = args.game / "data_sts2_windows_x86_64"
-    probe = batch / "ResearchProbe.dll"
-    ps = shutil.which("pwsh") or shutil.which("powershell")
-    if not ps:
-        raise RuntimeError("PowerShell is required to compile the isolated game probe")
-    command = """
-      $ErrorActionPreference='Stop'
-      . $env:COOP_COMPILER
-      Compile-GameLibrary -Compiler (Get-GameCSharpCompiler) -GameData $env:COOP_GAME_DATA `
-        -Destination $env:COOP_PROBE -Sources $env:COOP_PROBE_SOURCE
-    """
-    subprocess.run([ps, "-NoProfile", "-Command", command], check=True, env=dict(
-        os.environ, COOP_COMPILER=str(ROOT / "scripts/game-compiler.ps1"), COOP_GAME_DATA=str(data),
-        COOP_PROBE=str(probe), COOP_PROBE_SOURCE=str(ROOT / "tests/SoloBatch/ResearchProbe.cs"),
-    ))
+    probe = compile_probe(args, batch, ROOT / "tests/SoloBatch/ResearchProbe.cs")
     with args.package.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
     write_json(batch / "build.json", {"package": str(args.package), "sha256": digest, "game": str(args.game)})
@@ -386,11 +513,19 @@ def main():
             case = batch / f"{index:02d}-{role.lower()}"
             case.mkdir(exist_ok=True)
             failure = {"kind": "harness-error", "battle": 0, "detail": {"error": str(error)}}
-            write_json(case / "errors.json", [failure])
-            terminal = {"outcome": "harness-error"}
-            write_json(case / "result.json", {"terminal": terminal, "errors": 1, "battles": []})
-            result = {"role": role, "seed": args.seed if args.resume else f"{args.seed}{index:02d}",
-                      "terminal": terminal, "errors": 1, "case": case.name}
+            # A cleanup failure must not discard a completed fight or any
+            # gameplay errors already archived by summarize().
+            existing = case / "result.json"
+            previous = case / "errors.json"
+            report = json.loads(existing.read_bytes()) if existing.exists() else {
+                "terminal": {"outcome": "harness-error"}, "battles": []}
+            failures = json.loads(previous.read_bytes()) if previous.exists() else []
+            failures.append(failure)
+            write_json(previous, failures)
+            report["errors"] = len(failures)
+            write_json(existing, report)
+            result = {"role": role, "seed": args.seed if args.resume or args.exact_seed else f"{args.seed}{index:02d}",
+                      "terminal": report["terminal"], "errors": len(failures), "case": case.name}
         results.append(result)
         write_json(batch / "summary.json", results)
         if result["errors"]:

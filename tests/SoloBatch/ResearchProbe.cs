@@ -9,6 +9,9 @@ using System.Text.Json;
 using Godot;
 using HarmonyLib;
 using MegaCrit.Sts2.Core.Combat;
+using MegaCrit.Sts2.Core.Combat.History;
+using MegaCrit.Sts2.Core.Entities.Cards;
+using MegaCrit.Sts2.Core.Models.Powers;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Helpers;
@@ -33,6 +36,8 @@ public static class ResearchProbe
     private static object? advisor;
     private static object? aiLoop;
     private static CombatState? tracked;
+    private static object? frozenState;
+    private static readonly Dictionary<Creature,bool> frozenTargets=new();
     private static int battle;
     private static volatile int phase;
     private static int completed, failed, errors;
@@ -63,18 +68,25 @@ public static class ResearchProbe
     private static bool GateAi(object __0)
     {
         aiLoop=__0;
-        return !OwnsCombat();
+        return !OwnsCombat() && ShopAnimationGate.Ready();
     }
 
     private static void WatchTrace(string kind,object data)
     {
-        if(kind is "packed_replay_error" or "search_error" or "auto_play_position_mismatch" or
-            "auto_play_choice_departure" or "opening_promotion_failed")
+        if(kind=="live_display" && Read(Read(data,"detail"),"SearchError") is string {Length:>0} error)
+        {
+            System.Threading.Interlocked.Increment(ref errors);
+            Log("hud-search-error",new {error});
+        }
+        if(kind=="live_display" && phase==2 && Read(Read(data,"detail"),"diverged") is true)
+            kind="playback-route-departure";
+        if(kind is "capture_rejected" or "choice_departure" or "packed_replay_error" or "search_error" or "auto_play_position_mismatch" or
+            "auto_play_choice_departure" or "opening_promotion_failed" or "playback-route-departure")
         {
             System.Threading.Interlocked.Increment(ref errors);
             Log(kind,data);
         }
-        else if(kind is "action" or "auto_play_committed" or "live_reconcile" or "battle_start" or
+        else if(kind is "action" or "auto_play_committed" or "auto_play_stopped" or "live_reconcile" or "battle_start" or
             "opening_choice_search_started" or "opening_choice_search_finished" or "search_wave_wait" or "worker_diagnostic")
             Log(kind,data);
     }
@@ -98,6 +110,60 @@ public static class ResearchProbe
             Log("native-intent",new {round=tracked?.RoundNumber,enemy=__instance.Id.Entry,
                 move=move.Id,followUp=move.FollowUpState?.Id??move.FollowUpStateId,
                 offBalance=Read(__instance,"IsOffBalance")});
+    }
+
+    private static void CheckFrozenTarget(Creature receiver)
+    {
+        if(receiver.CurrentHp<=0 && frozenState!=null && frozenTargets.Remove(receiver,out var initial))
+        {
+            var simulatedHp=Read(Invoke(frozenState,"GetCreature",receiver),"CurrentHp");
+            var stillTargetable=Invoke(frozenState,"IsHittable",receiver) is true;
+            Log(initial==stillTargetable ? "snapshot-check" : "snapshot-target-changed",
+                new {enemy=receiver.Monster?.Id.Entry,initial,stillTargetable,simulatedHp,liveHp=receiver.CurrentHp});
+        }
+    }
+
+    private static void RecordDamage(ICombatState combatState,Creature receiver,Creature? dealer,
+        DamageResult result,CardModel? cardSource)
+    {
+        CheckFrozenTarget(receiver);
+        if (receiver.Player==null && cardSource==null) return;
+        Log("native-damage",new
+        {
+            round=combatState.RoundNumber,
+            dealer=dealer?.Monster?.Id.Entry,
+            move=dealer?.Monster?.NextMove?.Id,
+            card=cardSource?.Id.Entry,
+            target=receiver.Monster?.Id.Entry??receiver.Player?.Character.Id.Entry,
+            blocked=result.BlockedDamage,hpLoss=result.UnblockedDamage,
+            hpAfter=receiver.CurrentHp,blockAfter=receiver.Block,
+            dealerPowers=dealer?.Powers.Select(power=>new {id=power.Id.Entry,power.Amount}).ToArray(),
+            receiverPowers=receiver.Powers.Select(power=>new {id=power.Id.Entry,power.Amount}).ToArray()
+        });
+    }
+
+    private static void RecordCardPlay(ICombatState combatState,CardPlay cardPlay)
+    {
+        var player=cardPlay.Player;
+        var id=cardPlay.Card.Id.Entry;
+        Log("native-card-play",new {round=combatState.RoundNumber,card=id,
+            upgrade=cardPlay.Card.CurrentUpgradeLevel,cardPlay.IsAutoPlay});
+        if(Environment.GetEnvironmentVariable("COOP_BATCH_INTENTS")!="1" || player.PlayerCombatState==null)return;
+        Log("effect",new {round=combatState.RoundNumber,card=id,upgrade=cardPlay.Card.CurrentUpgradeLevel,
+            block=player.Creature.Block,hp=player.Creature.CurrentHp,energy=player.PlayerCombatState.Energy,
+            melodies=MegaCrit.Sts2.Core.Commands.MelodyCmd.MelodyCount(player),
+            powers=player.Creature.Powers.Select(p=>new {id=p.Id.Entry,p.Amount}).ToArray(),
+            hand=player.PlayerCombatState.Hand.Cards.Select(c=>c.Id.Entry+(c.IsUpgraded?"+":"")).ToArray(),
+            enemies=combatState.Enemies.Select(e=>new {e.CombatId,hp=e.CurrentHp,
+                powers=e.Powers.Select(p=>new {id=p.Id.Entry,p.Amount}).ToArray()}).ToArray()});
+    }
+
+    private static void RecordPower(ICombatState combatState,PowerModel power,decimal amount,Creature? applier)
+    {
+        if (power is VulnerablePower or WeakPower or FrailPower)
+            Log("native-duration-power",new {round=combatState.RoundNumber,side=combatState.CurrentSide.ToString(),
+                id=power.Id.Entry,delta=amount,total=power.Amount,power.SkipNextDurationTick,
+                owner=power.Owner.Monster?.Id.Entry??power.Owner.Player?.Character.Id.Entry});
     }
 
     public static void Initialize()
@@ -127,15 +193,25 @@ public static class ResearchProbe
             patch.Patch(AccessTools.Method(advisorType,"TickHud"),postfix:new HarmonyMethod(typeof(ResearchProbe),nameof(ObserveAdvisor)));
             patch.Patch(AccessTools.PropertyGetter(advisorType,"NativeUi"),postfix:new HarmonyMethod(typeof(ResearchProbe),nameof(AllowHud)));
             if(AccessTools.TypeByName("SpireAdvisor.Game.AutoPlay") is {} autoplayType)
+            {
+                ShopAnimationGate.Install(patch);
                 patch.Patch(AccessTools.Method(autoplayType,"Tick"),prefix:new HarmonyMethod(typeof(ResearchProbe),nameof(GateAi)));
+            }
             patch.Patch(AccessTools.Method("CoopSolver.RouteTrace:Write"),prefix:new HarmonyMethod(typeof(ResearchProbe),nameof(WatchTrace)));
             patch.Patch(AccessTools.Method(typeof(RunManager),"OnEnded"),postfix:new HarmonyMethod(typeof(ResearchProbe),nameof(EndRun)));
-            if(Environment.GetEnvironmentVariable("COOP_BATCH_INTENTS")=="1")
+            patch.Patch(AccessTools.Method(typeof(CombatHistory),nameof(CombatHistory.CardPlayFinished)),
+                postfix:new HarmonyMethod(typeof(ResearchProbe),nameof(RecordCardPlay)));
+            bool traceIntents=Environment.GetEnvironmentVariable("COOP_BATCH_INTENTS")=="1";
+            if(traceIntents)
             {
                 patch.Patch(AccessTools.Method(typeof(Creature),nameof(Creature.StunInternal)),
                     prefix:new HarmonyMethod(typeof(ResearchProbe),nameof(RecordStun)));
                 patch.Patch(AccessTools.Method(typeof(MonsterModel),nameof(MonsterModel.RollMove)),
                     postfix:new HarmonyMethod(typeof(ResearchProbe),nameof(RecordIntent)));
+                patch.Patch(AccessTools.Method(typeof(CombatHistory),nameof(CombatHistory.DamageReceived)),
+                    postfix:new HarmonyMethod(typeof(ResearchProbe),nameof(RecordDamage)));
+                patch.Patch(AccessTools.Method(typeof(CombatHistory),nameof(CombatHistory.PowerReceived)),
+                    postfix:new HarmonyMethod(typeof(ResearchProbe),nameof(RecordPower)));
             }
 
             if(instant)SaveManager.Instance.PrefsSave.FastMode=FastModeType.Instant;
@@ -157,17 +233,33 @@ public static class ResearchProbe
                 var character=ModelDb.AllCharacters.Single(c=>c.Id.Entry==role);
                 var player=Player.CreateForNewRun(character,UnlockState.all,1);
                 var acts=ActModel.GetRandomList(new Rng(StringHelper.GetDeterministicHashCode(seed),"act_selection"),UnlockState.all,false);
-                Log("run-start",new {role,seed,ascension});
                 var start=AccessTools.Method(typeof(NGame),"StartNewSingleplayerRun");
-                object?[] arguments=start.GetParameters()[0].ParameterType==typeof(Player)
-                    ?new object?[]{player,true,acts.ToArray(),Array.Empty<ModifierModel>(),seed,GameMode.Standard,false,ascension}
-                    :new object?[]{character,true,acts.ToArray(),Array.Empty<ModifierModel>(),seed,GameMode.Standard,ascension,null};
+                var actArray=acts.ToArray();
+                object?[] arguments=start.GetParameters().Select<ParameterInfo,object?>(parameter=>parameter.Name switch
+                {
+                    "player"=>player,
+                    "character"=>character,
+                    "shouldSave"=>true,
+                    "acts"=>actArray,
+                    "modifiers"=>Array.Empty<ModifierModel>(),
+                    "seed"=>seed,
+                    "gameMode"=>GameMode.Standard,
+                    "isCustomGame"=>false,
+                    "ascensionLevel"=>ascension,
+                    _ when parameter.HasDefaultValue=>parameter.DefaultValue,
+                    _=>throw new NotSupportedException("Unknown run-start parameter "+parameter.Name)
+                }).ToArray();
                 await (System.Threading.Tasks.Task)start.Invoke(NGame.Instance,arguments)!;
+                int? actualAscension=RunManager.Instance.DebugOnlyGetState()?.AscensionLevel;
+                Log("run-start",new {role,seed,ascension,actualAscension});
+                if(actualAscension!=ascension)
+                    throw new InvalidOperationException($"Expected ascension {ascension}, found {actualAscension}");
             }
 
             long lastChange=Environment.TickCount64,searchStart=0,lastProgress=0;
-            long work=0,target=0,lastPlaybackActivity=0;
+            long work=0,target=0,lastPlaybackActivity=0,seenCount=0,lastWait=0;
             uint lastAction=0;
+            int tracedRound=0;
             bool attempted=false,saved=false;
             object? openingMenu=null;
             string? lastRoom=null;
@@ -197,15 +289,18 @@ public static class ResearchProbe
                 bool active=combat!=null && OwnsCombat();
                 if(active && !ReferenceEquals(tracked,combat))
                 {
-                    tracked=combat;openingMenu=null;
-                    battle++;phase=1;attempted=saved=false;work=0;lastProgress=searchStart=now;
+                    tracked=combat;openingMenu=null;tracedRound=0;
+                    frozenState=null;frozenTargets.Clear();
+                    battle++;phase=1;attempted=saved=false;work=seenCount=lastWait=0;lastProgress=searchStart=now;
                     int choiceSeed=unchecked((int)StringHelper.GetDeterministicHashCode(seed)*31+battle);
                     target=budgetMin==budgetMax?budgetMin:new System.Random(choiceSeed).NextInt64(budgetMin,(long)budgetMax+1);
-                    Log("battle-start",new {floor=run?.TotalFloor,encounter=combat!.Encounter?.Id.Entry,target});
+                    Log("battle-start",new {floor=run?.TotalFloor,encounter=combat!.Encounter?.Id.Entry,ascension=run?.AscensionLevel,target});
                     if(aiLoop!=null)Invoke(Read(aiLoop,"_autoPlay")!,"ResetPending");
                 }
                 if(!active && phase!=0)
                 {
+                    foreach(var enemy in frozenTargets.Keys.ToArray())CheckFrozenTarget(enemy);
+                    frozenState=null;frozenTargets.Clear();
                     completed++;phase=0;lastChange=now;
                     Log("battle-end",new {attempted,work,target,hp=run?.Players.Single().Creature.CurrentHp});
                     if(maxBattles>0 && completed>=maxBattles)
@@ -219,12 +314,33 @@ public static class ResearchProbe
                 {
                     var frame=Read(advisor,"hudFrame");
                     var actor=combat!.Players.Single();
+                    if(traceIntents && combat.RoundNumber!=tracedRound && actor.PlayerCombatState?.Phase==PlayerTurnPhase.Play)
+                    {
+                        // Check the identical, untouched branch before and after a
+                        // real enemy death. A live hook must not change its targets.
+                        if(frozenState==null)
+                        {
+                            var kernel=AccessTools.TypeByName("CoopBots.Kernel.KernelSession");
+                            var snapshot=AccessTools.Method(kernel,"Capture",new[]{typeof(CombatState)}).Invoke(null,new object[]{combat});
+                            frozenState=Read(Read(snapshot,"Simulator"),"State")!;
+                            foreach(var enemy in combat.Enemies)
+                                if(enemy.IsAlive)frozenTargets[enemy]=Invoke(frozenState,"IsHittable",enemy) is true;
+                        }
+                        tracedRound=combat.RoundNumber;
+                        var creature=actor.Creature;
+                        Log("native-player-turn",new {round=tracedRound,hp=creature.CurrentHp,block=creature.Block,
+                            powers=creature.Powers.Select(power=>new {id=power.Id.Entry,power.Amount}).ToArray()});
+                    }
                     var opening=Read(frame,"Opening");
                     var choiceProbe=Read(advisor,"openingMenuProbe");
                     long count=Read(opening,"Visits") is long visits?visits:0;
                     if(Read(Read(choiceProbe,"Meter"),"Actions") is long choosingVisits)
                         count=Math.Max(count,choosingVisits);
-                    if(count>work){work=count;lastProgress=now;}
+                    // After a choice, normal search may start with a smaller counter.
+                    // Keep the high-water mark for budgeting, but measure activity on the current counter.
+                    if(count>seenCount)lastProgress=now;
+                    seenCount=count;
+                    work=Math.Max(work,count);
                     if(!saved && File.Exists(save) && combat!.RoundNumber==1)
                     {
                         string snapshot=Path.Combine(Path.GetDirectoryName(output)!,"snapshots",battle+".save");
@@ -236,9 +352,16 @@ public static class ResearchProbe
                         if(Read(advisor,"searchEnabled") is false)
                             AccessTools.Field(advisorType,"requested").SetValue(advisor,true);
                         bool exhausted=Read(opening,"Exhausted") is true;
-                        bool atMemory=Read(frame,"MemoryBlocked") is true;
+                        bool atMemory=Read(frame,"MemoryBlocked") is true || Read(opening,"MemoryWaiting") is true;
+                        if(now-lastProgress>=5000 && now-lastWait>=5000)
+                        {
+                            lastWait=now;
+                            Log("search-wait",new {count,work,exhausted,atMemory,
+                                opening=Read(opening,"Visits"),phase=actor.PlayerCombatState?.Phase.ToString(),
+                                engineDone=Read(Read(advisor,"engine"),"IsExhausted"),state=Read(frame,"State")});
+                        }
                         bool stalled=work>0 && now-lastProgress>20000;
-                        bool timedOut=now-searchStart>90000;
+                        bool timedOut=work==0 && now-searchStart>90000;
                         bool playable=actor.PlayerCombatState?.Phase==PlayerTurnPhase.Play;
                         var verified=Read(choiceProbe,"VerifiedRoute");
                         if(choiceProbe!=null && (work>=target || Read(choiceProbe,"Finished") is true || stalled || timedOut) &&
@@ -276,12 +399,20 @@ public static class ResearchProbe
                                     phase=2;lastPlaybackActivity=now;
                                     lastAction=RunManager.Instance.ActionQueueSet.NextActionId;
                                     Log("playback-start",new {work,target,exhausted,atMemory,stalled,timedOut});
+                                    if(work<target && !exhausted && !atMemory && (stalled || timedOut))
+                                    {
+                                        System.Threading.Interlocked.Increment(ref errors);
+                                        Log("search-stalled",new {work,target,secondsWithoutProgress=(now-lastProgress)/1000});
+                                    }
                                 }
                             }
                         }
-                        bool emptyOpening=Read(choiceProbe,"Finished") is true && Read(choiceProbe,"Recommendation")==null;
+                        // The published choice is consumed as soon as the menu is bound.
+                        // Allow the real hand selector to complete before judging an empty result.
+                        bool emptyOpening=openingMenu==null && verified==null && now-lastProgress>2000 &&
+                            Read(choiceProbe,"Finished") is true && Read(choiceProbe,"Recommendation")==null;
                         if(!attempted && (playable && (timedOut || stalled) ||
-                            !playable && (emptyOpening || now-searchStart>105000)))
+                            !playable && (emptyOpening || now-lastProgress>105000)))
                         {
                             failed++;
                             Log("playback-unavailable",new {work,target,exhausted,atMemory,

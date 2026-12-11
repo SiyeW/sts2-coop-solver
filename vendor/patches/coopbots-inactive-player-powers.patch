@@ -1,0 +1,23 @@
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
+@@ -392,6 +392,10 @@
+         }
+         _rootHookListeners = liveCombatHookListeners
+             .Take(standardCombatListenerCount)
++            // A downed player is absent from the live hook list, but can still
++            // receive party-wide powers. Preserve those in the simulated state.
++            .Concat(rootPowers.Where(power => power.Owner.Player != null &&
++                _rootDeadCreatures.Contains(power.Owner) && !liveCombatHookListeners.Contains(power)))
+             .Select(listener => rootModelClones.GetValueOrDefault(listener, listener))
+             .Where(listener => listener is not null)
+             .Where(listener => listener is not CardModel
+@@ -1897,7 +1901,8 @@
+         for (int index = 0; index < listeners.Count; index++)
+         {
+             AbstractModel listener = listeners[index];
+-            if (listener is PowerModel power && !ContainsCreature(power.Owner))
++            if (listener is PowerModel power && (!ContainsCreature(power.Owner) ||
++                (power.Owner.Player != null && _predictionState?.GetCreature(power.Owner).IsDead == true)))
+             {
+                 // Death compensation still needs the removed owner's powers; native hooks do not.
+                 if (active == null)

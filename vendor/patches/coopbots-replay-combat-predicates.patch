@@ -1,0 +1,141 @@
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/HookMirrors.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/HookMirrors.cs
+@@ -28,6 +28,23 @@
+ // hook-level ordering while method-specific registries and contexts remain implementation details.
+ internal static partial class HookMirrors
+ {
++    // Vanilla's facade skips listeners once the live combat ends. A replay can
++    // still be verifying an earlier position at that point.
++    public static bool ShouldAllowHitting(ICombatState combat, Creature creature)
++        => combat.IterateHookListeners().All(listener => listener.ShouldAllowHitting(creature));
++
++    public static bool ShouldEtherealTrigger(ICombatState combat, CardModel card)
++        => combat.IterateHookListeners().All(listener => listener.ShouldEtherealTrigger(card));
++
++    public static bool ShouldAfflict(ICombatState combat, CardModel card, AfflictionModel affliction)
++        => combat.IterateHookListeners().All(listener => listener.ShouldAfflict(card, affliction));
++
++    public static bool ShouldGainStars(ICombatState combat, decimal amount, Player player)
++        => combat.IterateHookListeners().All(listener => listener.ShouldGainStars(amount, player));
++
++    public static bool ShouldPayExcessEnergyCostWithStars(ICombatState combat, Player player)
++        => combat.IterateHookListeners().Any(listener => listener.ShouldPayExcessEnergyCostWithStars(player));
++
+     /// <summary>
+     /// Mirrors <see cref="Hook.ModifyBlock"/>.
+     /// </summary>
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
+@@ -1405,7 +1405,18 @@
+         => ShouldClearBlock(owner, out _);
+ 
+     public bool ShouldClearBlock(Creature owner, out AbstractModel? preventer)
+-        => Hook.ShouldClearBlock(this, owner, out preventer);
++    {
++        // The live combat can finish while a prior turn is still being verified.
++        foreach (var listener in GetActiveHookListeners())
++        {
++            if (listener.ShouldClearBlock(owner))
++                continue;
++            preventer = listener;
++            return false;
++        }
++        preventer = null;
++        return true;
++    }
+ 
+     public bool TriggerSideTurnStart(
+         CombatPredictionSimulator simulator,
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionState.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionState.cs
+@@ -5,6 +5,7 @@
+ using MegaCrit.Sts2.Core.Models;
+ using CoopBots.Kernel;
+ using CoopBots.Kernel.Vendor.Engine.Common;
++using CoopBots.Kernel.Vendor.Engine.InCombat.Mirrors;
+ using CoopBots.Kernel.ReferenceHot;
+ 
+ namespace CoopBots.Kernel.Vendor.Engine.InCombat.Simulation;
+@@ -217,7 +218,7 @@
+             return false;
+         return CombatState is ICombatPredictionCreatureSemantics semantics
+             ? semantics.IsHittable(creature)
+-            : Hook.ShouldAllowHitting(CombatState, creature);
++            : HookMirrors.ShouldAllowHitting(CombatState, creature);
+     }
+ 
+     public IReadOnlyList<Creature> GetOpponentsOf(Creature creature)
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.Card.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.Card.cs
+@@ -174,7 +174,7 @@
+         int payableStars = starCost;
+ 
+         if (payableEnergy > ownerState.Energy &&
+-            Hook.ShouldPayExcessEnergyCostWithStars(State.CombatState, card.Preview.Owner))
++            HookMirrors.ShouldPayExcessEnergyCostWithStars(State.CombatState, card.Preview.Owner))
+         {
+             payableStars += 2 * (payableEnergy - ownerState.Energy);
+             payableEnergy = ownerState.Energy;
+@@ -208,7 +208,7 @@
+         var starValue = card.GetStarCostWithModifiers(this, playerCombatState);
+ 
+         if (!isAutoPlay && energyValue > playerCombatState.Energy &&
+-            Hook.ShouldPayExcessEnergyCostWithStars(State.CombatState, card.Preview.Owner))
++            HookMirrors.ShouldPayExcessEnergyCostWithStars(State.CombatState, card.Preview.Owner))
+         {
+             starValue += 2 * (energyValue - playerCombatState.Energy);
+             energyValue = playerCombatState.Energy;
+@@ -351,7 +351,7 @@
+ 
+         affliction.AssertMutable();
+ 
+-        if (!Hook.ShouldAfflict(State.CombatState, card.Preview, affliction) ||
++        if (!HookMirrors.ShouldAfflict(State.CombatState, card.Preview, affliction) ||
+             !affliction.CanAfflict(card.Preview))
+         {
+             return null;
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.EndTurn.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.EndTurn.cs
+@@ -83,7 +83,7 @@
+                 (turnEndCards ??= []).Add(card);
+             }
+             else if (card.HasKeyword(State, CardKeyword.Ethereal) &&
+-                     Hook.ShouldEtherealTrigger(State.CombatState, card.Preview))
++                     HookMirrors.ShouldEtherealTrigger(State.CombatState, card.Preview))
+             {
+                 (etherealCards ??= []).Add(card);
+             }
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.Energy.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.Energy.cs
+@@ -39,7 +39,7 @@
+     // Mirrors PlayerCmd.GainStars, including AfterStarsGained after the state mutation.
+     public bool GainStars(Player player, decimal amount)
+     {
+-        if (IsEnding || !Hook.ShouldGainStars(State.CombatState, amount, player))
++        if (IsEnding || !HookMirrors.ShouldGainStars(State.CombatState, amount, player))
+         {
+             return true;
+         }
+--- a/src/CoopBots.Kernel/Vendor/Search/CombatBeamSolver.StateEvaluation.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/CombatBeamSolver.StateEvaluation.cs
+@@ -1118,7 +1118,7 @@
+         if (card.Preview.HasTurnEndInHandEffect)
+             return false;
+         return card.HasKeyword(simulator.State, CardKeyword.Ethereal)
+-            && Hook.ShouldEtherealTrigger(simulator.State.CombatState, card.Preview);
++            && HookMirrors.ShouldEtherealTrigger(simulator.State.CombatState, card.Preview);
+     }
+ 
+     private int CaptureFirstAttackDamage(CombatPredictionSimulator simulator,
+--- a/src/CoopBots.Kernel/Vendor/Prediction/PersistentPowerSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/PersistentPowerSupport.cs
+@@ -244,7 +244,8 @@
+         CombatPredictionSimulator simulator,
+         SimulatedCombatState combat)
+     {
+-        foreach (RampartPower rampart in combat.EffectivePowers().OfType<RampartPower>().ToArray())
++        // Earlier turn-start relics can remove the shield before its power gets a turn.
++        foreach (RampartPower rampart in combat.IterateHookListeners().OfType<RampartPower>().ToArray())
+         {
+             if (rampart.Amount <= 0)
+                 continue;

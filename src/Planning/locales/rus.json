@@ -4,6 +4,7 @@
   "route.battle_record": "Журнал боя",
   "route.best_recommendation": "Лучшая рекомендация",
   "route.original_recommendation": "Изначально рекомендованное действие",
+  "route.actual_action": "Фактическое действие",
   "compact.error.title": "Ошибка расчёта: {0}",
   "compact.error.position": "Не удалось прочитать состояние боя",
   "compact.error.capacity": "Превышена ёмкость симуляции",

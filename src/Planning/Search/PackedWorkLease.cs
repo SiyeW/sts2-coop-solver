@@ -7,10 +7,11 @@ namespace CoopSolver;
 
 // The dispatcher grants a CPU reservation without waiting for the worker.
 // With one CPU its weighted queue alternates waves between the two searches.
-internal sealed class PackedWorkLease(bool follow, Func<bool> canRun, SearchTreeMemory memory)
+internal sealed class PackedWorkLease(bool follow, Func<bool,bool> canRun, SearchTreeMemory memory)
 {
-    private sealed class Slice
+    private sealed class Slice(string? checkpoint)
     {
+        internal readonly string? Checkpoint=checkpoint;
         internal readonly TaskCompletionSource Granted=new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly long RequestedAt=Stopwatch.GetTimestamp();
         internal long StartedAt;
@@ -23,18 +24,26 @@ internal sealed class PackedWorkLease(bool follow, Func<bool> canRun, SearchTree
     private Slice? current;
     private long queuedTicks;
     private int grants;
+    internal (string State,long ElapsedMs,int WaveCount) Snapshot()
+    {
+        var slice=Volatile.Read(ref current);
+        if(slice==null)return ("idle",0,Grants);
+        long start=Volatile.Read(ref slice.StartedAt);
+        return (start==0?"waiting":"granted",
+            (long)Stopwatch.GetElapsedTime(start==0?slice.RequestedAt:start).TotalMilliseconds,Grants);
+    }
     internal long QueuedTicks=>Interlocked.Read(ref queuedTicks);
     internal int Grants=>Volatile.Read(ref grants);
     private int workers=1;
     internal int Workers=>Volatile.Read(ref workers);
 
-    internal void EnterWave(Stopwatch activeTime,CancellationToken token)
+    internal void EnterWave(Stopwatch activeTime,CancellationToken token,string? checkpoint=null)
     {
         activeTime.Stop();
-        Release();
+        Release(checkpoint);
         token.ThrowIfCancellationRequested();
 
-        var slice=new Slice();
+        var slice=new Slice(checkpoint);
         lock(gate)
         {
             current=waiting=slice;
@@ -64,8 +73,8 @@ internal sealed class PackedWorkLease(bool follow, Func<bool> canRun, SearchTree
             lock(gate)
             {
                 slice.Queued=false;
-                if(!ReferenceEquals(waiting,slice) || !canRun())return;
-                int capacity=SearchCapacity.ReservePackedWave(follow,InteractiveSearch.Dispatcher.IsSplit);
+                if(!ReferenceEquals(waiting,slice) || !canRun(slice.Checkpoint!=null))return;
+                int capacity=SearchCapacity.ReservePackedWave(follow,InteractiveSearch.Dispatcher.IsSplit,this);
                 if(capacity==0)return;
                 slice.Workers=capacity;
                 slice.StartedAt=Stopwatch.GetTimestamp();
@@ -79,10 +88,11 @@ internal sealed class PackedWorkLease(bool follow, Func<bool> canRun, SearchTree
     internal void Finish()
     {
         Release();
+        SearchCapacity.CancelWait(this);
         memory.WorkerReleased();
     }
 
-    private void Release()
+    private void Release(string? checkpoint=null)
     {
         Slice? ended;
         lock(gate)
@@ -97,7 +107,8 @@ internal sealed class PackedWorkLease(bool follow, Func<bool> canRun, SearchTree
             InteractiveSearch.Dispatcher.Charge(follow,elapsed);
             SearchCapacity.ReleasePackedWave(follow,ended.Workers);
             if(elapsed>=Stopwatch.Frequency)
-                RouteTrace.Write("search_long_wave",new {live=follow,elapsedMs=elapsed*1000d/Stopwatch.Frequency,workers=ended.Workers});
+                RouteTrace.Write("search_long_wave",new {live=follow,elapsedMs=elapsed*1000d/Stopwatch.Frequency,
+                    workers=ended.Workers,from=ended.Checkpoint??"wave",to=checkpoint??"boundary"});
         }
     }
 }

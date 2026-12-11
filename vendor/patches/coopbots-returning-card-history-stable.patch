@@ -1,0 +1,14 @@
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.CardTailContinuation.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.CardTailContinuation.cs
+@@ -49,8 +49,9 @@
+         if (stage == CardPlayTailStage.Finish)
+         {
+             completionHistoryStart = History.Entries.Count;
+-            ((SimulatedCombatState)State.CombatState).RecordCardPlayFinished(play);
+-            History.CardPlayFinished(card, play, card.HasKeyword(State, CardKeyword.Ethereal));
++            var combat = (SimulatedCombatState)State.CombatState;
++            combat.RecordCardPlayFinished(play);
++            History.CardPlayFinished(card, play, card.HasKeyword(State, CardKeyword.Ethereal), combat.GetPlayerTurnNumber(play.Player));
+             HookMirrors.AfterCardPlayed(this, card, play);
+             if (HasPendingChoice) return Suspend(CardPlayTailStage.AfterPlayed);
+             stage = CardPlayTailStage.AfterPlayed;

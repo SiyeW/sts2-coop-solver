@@ -4,6 +4,7 @@
   "route.battle_record": "전투 기록",
   "route.best_recommendation": "최적 추천",
   "route.original_recommendation": "기존 추천 행동",
+  "route.actual_action": "실제 행동",
   "compact.error.title": "계산 오류: {0}",
   "compact.error.position": "전투 상태를 읽지 못했습니다",
   "compact.error.capacity": "시뮬레이션 용량 초과",

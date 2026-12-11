@@ -102,19 +102,31 @@ internal static class SearchWorkerEntry
                 current=graphs.Values.Where(entry=>entry.Battle==memory.Battle).Select(entry=>entry.Layout).ToArray();
                 foreach(var layout in current)layout.SetLimit(memory.Limit);
             }
-            if(memory.Reclaim && memory.Limit<long.MaxValue)
+            if(!memory.Reclaim || memory.Limit==long.MaxValue)
             {
-                long bytes=current.Sum(layout=>layout.Graph.PackedBytes);
-                // Bring the tree below the high-water mark in one worker-side
-                // pass, leaving room for the next search expansions.
-                long target=bytes>=memory.Limit-memory.OtherBytes?
-                    bytes-Math.Max(0,memory.Limit*85/100-memory.OtherBytes):0;
-                foreach(var layout in current)
-                    if(target>0)target-=layout.Graph.Reclaim(target);
-                foreach(var layout in current)
-                    if(target>0)target-=layout.Graph.ReclaimFrontiers(target);
+                Send(new("footprints",request,Footprints:Footprints()));
+                return;
             }
-            Send(new("footprints",request,Footprints:Footprints()));
+            // Keep the reader free for grants, cancellation and new roots.
+            // Membership and limits above are still applied in pipe order.
+            _=Task.Run(()=>
+            {
+                try
+                {
+                    long bytes=current.Sum(layout=>layout.Graph.PackedBytes);
+                    // Bring the tree below the high-water mark in one worker-side
+                    // pass, leaving room for the next search expansions.
+                    long target=bytes>=memory.Limit-memory.OtherBytes?
+                        bytes-Math.Max(0,memory.Limit*85/100-memory.OtherBytes):0;
+                    foreach(var layout in current)
+                        if(target>0)target-=layout.Graph.Reclaim(target);
+                    foreach(var layout in current)
+                        if(target>0)target-=layout.Graph.ReclaimFrontiers(target);
+                    Send(new("footprints",request,Footprints:Footprints()));
+                }
+                catch(Exception error) when(error is not OutOfMemoryException)
+                {Send(new("memory_error",request,Error:error.GetBaseException().Message));}
+            });
         }
 
         private Wire.Footprint[] Footprints()
@@ -179,12 +191,34 @@ internal static class SearchWorkerEntry
                 var root=Hot.CombatRootSnapshot.FromWire(command.Root,bundle);
                 var names=Hot.SolverDisplayNames.FromWire(command.Names);
                 var reader=layout?.Graph.Open();
-                if(command.Policy.First==null)
-                    reader?.CountRetained(bundle,token);
                 long lastFrame=0,expanded=0,lookahead=0,transitions=0;
                 int workers=1;
                 Wire.Work CurrentWork()=>new(Interlocked.Read(ref transitions),reader?.ReusedCalls??0,
                     reader?.InheritedTransitions??0,Interlocked.Read(ref expanded),Interlocked.Read(ref lookahead));
+                int coordinator=Environment.CurrentManagedThreadId;
+                long grantedAt=0;
+                TimeSpan gcAtGrant=default;
+                Stopwatch? activeClock=null;
+                bool countRetained=command.Policy.First==null && reader!=null;
+                void Reserve(string kind)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if(grantedAt!=0 && Stopwatch.GetElapsedTime(grantedAt).TotalSeconds>=1)
+                        Console.Error.WriteLine($"Search job {id} before {kind}: held {Stopwatch.GetElapsedTime(grantedAt).TotalMilliseconds:F0}ms, GC {(GC.GetTotalPauseDuration()-gcAtGrant).TotalMilliseconds:F0}ms");
+                    int available=Ask(id,job,new(kind,Work:countRetained?null:CurrentWork(),Footprints:Footprints())).Workers;
+                    Volatile.Write(ref workers,available);
+                    gcAtGrant=GC.GetTotalPauseDuration();
+                    grantedAt=Stopwatch.GetTimestamp();
+                }
+                void YieldIfDue(string stage)
+                {
+                    if(Environment.CurrentManagedThreadId!=coordinator || grantedAt==0 ||
+                        Stopwatch.GetElapsedTime(grantedAt).TotalMilliseconds<75)return;
+                    bool running=activeClock?.IsRunning==true;
+                    if(running)activeClock!.Stop();
+                    Reserve("yield/"+stage);
+                    if(running)activeClock!.Start();
+                }
                 void Observe(long count)
                 {
                     Interlocked.Exchange(ref transitions,count);
@@ -207,9 +241,17 @@ internal static class SearchWorkerEntry
                 Hot.HpLossProofBounds publishedBounds=default;
                 var policy=command.Policy.Restore(bundle.RootCold?.Team) with {
                     RetainedExecution=reader,RootChoiceFilter=filter,
+                    YieldIfDue=YieldIfDue,
                     RequestWave=(clock,_)=>{
+                        activeClock=clock;
                         clock.Stop();
-                        Volatile.Write(ref workers,Ask(id,job,new("wave",Work:CurrentWork(),Footprints:Footprints())).Workers);
+                        Reserve("wave");
+                        if(countRetained)
+                        {
+                            reader!.CountRetained(bundle,token,YieldIfDue);
+                            countRetained=false;
+                            Observe(0);
+                        }
                         clock.Start();
                     },
                     AvailableWorkers=()=>Volatile.Read(ref workers),
@@ -223,9 +265,14 @@ internal static class SearchWorkerEntry
                     ObserveCapacityFailure=error=>Send(new("capacity",id,Error:error)),
                     ObserveBranchFailure=error=>Send(new("branch",id,Error:error)),
                     ObservePhaseRoute=command.Alternatives?materialize=>Report("alternative",materialize()):null,
-                    AcceptTerminal=result=>Ask(id,job,new("validate",Result:result,Work:CurrentWork())).Accepted
+                    AcceptTerminal=result=>{
+                        YieldIfDue("before-replay");
+                        bool accepted=Ask(id,job,new("validate",Result:result,Work:CurrentWork())).Accepted;
+                        YieldIfDue("after-replay");
+                        return accepted;
+                    }
                 };
-                Send(new("progress",id,Work:CurrentWork(),Footprints:Footprints()));
+                if(!countRetained)Send(new("progress",id,Work:CurrentWork(),Footprints:Footprints()));
                 var result=Hot.HotSearchCoordinator.Solve(root,names,command.Damage,policy,token,
                     progressCallback:progress=>{
                         Interlocked.Exchange(ref expanded,progress.ReviewedWorldlines);

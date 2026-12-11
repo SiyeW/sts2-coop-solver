@@ -4,6 +4,7 @@
   "route.battle_record": "Kampfverlauf",
   "route.best_recommendation": "Beste Empfehlung",
   "route.original_recommendation": "Ursprünglich empfohlener Zug",
+  "route.actual_action": "Ausgeführter Zug",
   "compact.error.title": "Berechnungsfehler: {0}",
   "compact.error.position": "Spielstand konnte nicht gelesen werden",
   "compact.error.capacity": "Simulationskapazität überschritten",

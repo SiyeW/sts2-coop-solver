@@ -4,6 +4,7 @@
   "route.battle_record": "戰鬥記錄",
   "route.best_recommendation": "最優推薦",
   "route.original_recommendation": "原推薦招法",
+  "route.actual_action": "實際招法",
   "compact.error.title": "計算錯誤：{0}",
   "compact.error.position": "盤面讀取失敗",
   "compact.error.capacity": "超出模擬容量",

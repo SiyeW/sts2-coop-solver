@@ -652,6 +652,9 @@ internal sealed partial class Advisor
     }
 
     private int restarting;
+    private KernelSession? openingDeferredForLive;
+    private KernelSession? triedPressureRelief;
+    private long livePressureSince;
     private (KernelSession Root,PackedGameplaySearch.Input Input)? frozenOpeningInput;
     private bool rebuildOpeningGraph;
     private void ClearSavedRoutes()
@@ -674,6 +677,7 @@ internal sealed partial class Advisor
             return;
         }
         if(System.Threading.Interlocked.Exchange(ref restarting,1)!=0)return;
+        openingDeferredForLive=triedPressureRelief=null;
         var practical=liveAdvisor!;
         var openingIncumbent=ReferenceEquals(board,hudRoom) && root!=null?VerifiedRestartResult():null;
         var liveIncumbent=IsCurrentLivePosition(practical,hudRoom) && !practical.pendingCheckVisible && !practical.routeDiverged
@@ -751,6 +755,38 @@ internal sealed partial class Advisor
     private OpeningResult? VerifiedRestartResult()
         => savedResult is {Ending:{Verified:true},Seed:{Terminal:true},Risks.Length:0}?savedResult:null;
 
+    private bool RestartAtMemoryLimit()
+    {
+        if (owner is not {} controller || root is not {} liveRoot ||
+            pausedRoute is not {Done:true,Result:null} || meter.NewActions!=0 ||
+            ReferenceEquals(controller.triedPressureRelief,liveRoot))
+            return false;
+        long now=System.Environment.TickCount64;
+        if(livePressureSince==0)livePressureSince=now;
+        if(now-livePressureSince<5000 && !controller.Memory.ReclamationBlocked)return false;
+        if(System.Threading.Interlocked.Exchange(ref controller.restarting,1)!=0)return false;
+
+        // Neither worker can acquire a wave when a retained frontier pins
+        // the whole budget. Preserve route receipts and discard search storage.
+        controller.triedPressureRelief=controller.openingDeferredForLive=liveRoot;
+        controller.TraceRoute(board,"live_memory_recovery",new {liveRoot=RouteTrace.RootId(liveRoot),
+            openingVisits=controller.meter.Actions});
+        controller.engine?.RetireForRestart();
+        controller.engine=null;controller.boundRoot=null;controller.running=false;
+        controller.activeTime.Stop();
+        long priorVisits=controller.meter.Actions;
+        controller.meter=new SimulationMeter();controller.meter.Retain(priorVisits);
+        controller.packedBattle=null;controller.rebuildOpeningGraph=true;
+        engine?.RetireForRestart();engine=null;boundRoot=null;
+        CancelPausedRoute();
+        controller.nextHud=0;
+        InteractiveSearch.Dispatcher.Post(()=>{
+            try{controller.Memory.Trees.Reset();}
+            finally{System.Threading.Volatile.Write(ref controller.restarting,0);}
+        });
+        return true;
+    }
+
     private void UpdateInteractive(bool start)
     {
         if(root==null)return;
@@ -779,7 +815,12 @@ internal sealed partial class Advisor
         if(Follow && earlyOpeningSeed!=null && retainedLiveRoute is {Done:false} &&
             savedResult?.Ending?.Verified!=true)return;
         bool memoryWaiting=Follow && owner?.Memory.Waiting(active:true)==true;
-        if(memoryWaiting)UpdatePausedRoute();
+        if(memoryWaiting)
+        {
+            UpdatePausedRoute();
+            if(RestartAtMemoryLimit())return;
+        }
+        else livePressureSince=0;
         var resumedInput=pausedRoute is {} paused && ReferenceEquals(paused.Root,root)?paused.Packed:null;
         if(!memoryWaiting)CancelPausedRoute();
         if(!ReferenceEquals(boundRoot,root))
@@ -800,6 +841,16 @@ internal sealed partial class Advisor
                 packed=PackedGameplaySearch.Capture(board,root,pendingSuffix,
                     memory:first.Memory,battle:first.packedBattle,onUnavailable:error=>captureError=error);
                 if(!Follow)rebuildOpeningGraph=false;
+            }
+            if(Follow && packed==null && captureError==null && board is {} unsettled &&
+                (!NativeInputSettled(unsettled) || unsettled.Players.Any(player=>player.Creature.IsAlive &&
+                    player.PlayerCombatState?.Phase is PlayerTurnPhase.Start or PlayerTurnPhase.AutoPrePlay)))
+            {
+                // A teammate's setup callback can arrive after another seat is
+                // already playable. Retry capture once the setup publishes its state.
+                waitingForStable=true;
+                engine?.Pump(false);
+                return;
             }
             BindInteractive(root,packed,captureError);
         }
@@ -877,10 +928,10 @@ internal sealed partial class Advisor
         RejectLiveRoute(deviated:!pendingInputMatched);
     }
 
-    private void RenderLine(InteractiveSearch.Line value)
+    private void RenderLine(InteractiveSearch.Line value,OpeningResult? preparedResult=null)
     {
         if(value.Ending is not {Verified:true})return;
-        var record=RouteRecord(value);
+        var record=preparedResult??RouteRecord(value);
         var model=record.Hud!;var seed=record.Seed;
         if(!record.Improves(savedResult,recommending:true))
         {

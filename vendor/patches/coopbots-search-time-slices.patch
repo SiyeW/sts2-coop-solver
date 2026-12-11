@@ -1,0 +1,178 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/SearchProcessWire.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/SearchProcessWire.cs
+@@ -10,7 +10,7 @@
+ // boundary. Models, simulator sessions and callbacks remain in their owner.
+ internal static class SearchProcessWire
+ {
+-    internal const int Version=1;
++    internal const int Version=2;
+ 
+     internal sealed record Policy(SolverSearchProfile Profile,SolverPotionPolicy PotionPolicy,
+         PotionStrategySnapshot Strategy,bool Detailed,bool Verify,bool FixedBudget,bool Measure,int Workers,int? BudgetMs,
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/SearchPolicySnapshot.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/SearchPolicySnapshot.cs
+@@ -32,6 +32,9 @@
+     internal Action<Func<SolverResult>>? ObservePhaseRoute { get; init; }
+     internal HotExecutionGraph.Reader? RetainedExecution { get; init; }
+     internal Action<System.Diagnostics.Stopwatch,CancellationToken>? RequestWave { get; init; }
++    // Coordinator-only handoff. Unlike a wave boundary, this does not
++    // expose any in-progress frontier for trimming or publication.
++    internal Action<string>? YieldIfDue { get; init; }
+     internal Action<long>? ObserveTransitions { get; init; }
+     internal Action<HpLossProofBounds>? ObserveHpLossBounds { get; init; }
+     internal Action<int>? ObserveRolloutSteps { get; init; }
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs
+@@ -165,9 +165,9 @@
+         using HotNodeArena nodeArena = new();
+         using HotTranspositionTable tt = new(hotPolicy.TranspositionEntryLimit);
+         using HotBeamRetention retention = new();
+-        using HotParallelExpander expander = new(dop, policy.RetainedExecution, policy.AvailableWorkers);
++        using HotParallelExpander expander = new(dop, policy.RetainedExecution, policy.AvailableWorkers, policy.YieldIfDue);
+         using HotRolloutEvaluator? rolloutEvaluator = policy.EnableTurnBoundaryRollouts
+-            ? new HotRolloutEvaluator(dop, policy.AvailableWorkers,policy.ObserveRolloutSteps)
++            ? new HotRolloutEvaluator(dop, policy.AvailableWorkers,policy.ObserveRolloutSteps,policy.YieldIfDue)
+             : null;
+         PackedStateArena mainStateArena = new(MainStateArenaPayloadBytes);
+         PackedStateArena compactStateArena = new(MainStateArenaPayloadBytes);
+@@ -375,9 +375,9 @@
+         using HotNodeArena nodeArena = new();
+         using HotTranspositionTable tt = new(hotPolicy.TranspositionEntryLimit);
+         using HotBeamRetention retention = new();
+-        using HotParallelExpander expander = new(dop, policy.RetainedExecution, policy.AvailableWorkers);
++        using HotParallelExpander expander = new(dop, policy.RetainedExecution, policy.AvailableWorkers, policy.YieldIfDue);
+         using HotRolloutEvaluator? rolloutEvaluator = policy.EnableTurnBoundaryRollouts
+-            ? new HotRolloutEvaluator(dop, policy.AvailableWorkers,policy.ObserveRolloutSteps)
++            ? new HotRolloutEvaluator(dop, policy.AvailableWorkers,policy.ObserveRolloutSteps,policy.YieldIfDue)
+             : null;
+         PackedStateArena mainStateArena = new(MainStateArenaPayloadBytes);
+         PackedStateArena compactStateArena = new(MainStateArenaPayloadBytes);
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotParallelExpander.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotParallelExpander.cs
+@@ -260,6 +260,7 @@
+     private readonly int _maxWorkers;
+     private HotExpansionWorkspace[] _workspaces = [];
+     private readonly Func<int>? _availableWorkers;
++    private readonly Action<string>? _yieldIfDue;
+     private readonly HotExecutionGraph.Reader? _retainedExecution;
+     private int[] _parentOwner;
+     private int[] _parentSliceStart;
+@@ -274,10 +275,11 @@
+     private bool _disposed;
+ 
+     public HotParallelExpander(int maxDegreeOfParallelism, HotExecutionGraph.Reader? retainedExecution = null,
+-        Func<int>? availableWorkers = null)
++        Func<int>? availableWorkers = null, Action<string>? yieldIfDue = null)
+     {
+         _maxWorkers = Math.Clamp(maxDegreeOfParallelism, 1, HotSearchConstants.MaximumSearchMaxDegreeOfParallelism);
+         _availableWorkers=availableWorkers;
++        _yieldIfDue=yieldIfDue;
+         _retainedExecution=retainedExecution;
+ 
+         _parentMapCapacity = 512;
+@@ -348,6 +350,7 @@
+             for (int p = 0; p < parentCount; p++)
+             {
+                 cancellationToken.ThrowIfCancellationRequested();
++                _yieldIfDue?.Invoke("expand");
+                 _parentOwner[p] = 0;
+                 _parentSliceStart[p] = ws.StagedChildCount;
+                 ExpandSingleParent(
+@@ -463,6 +466,8 @@
+         // Strict deterministic ordered commit: iterate p = 0 .. parentCount - 1!
+         for (int p = 0; p < parentCount; p++)
+         {
++            // Parallel lanes have joined. No lease change inside Parallel.For.
++            _yieldIfDue?.Invoke("commit");
+             int parentNodeId = parentIds[p];
+             ref readonly HotSearchNode parentNode = ref nodeArena.GetRef(parentNodeId);
+ 
+@@ -482,6 +487,7 @@
+ 
+             for (int c = sliceStart; c < sliceEnd; c++)
+             {
++                if ((c & 31) == 0) _yieldIfDue?.Invoke("commit");
+                 ref readonly HotStagedChild staged = ref ws.StagedChildren[c];
+                 ReadOnlySpan<byte> stagedBytes = ws.StagingArena.GetSpan(staged.StagedHandle);
+ 
+@@ -769,6 +775,7 @@
+                 for (int m = 0; m < missCount; m++)
+                 {
+                     cancellationToken.ThrowIfCancellationRequested();
++                    _yieldIfDue?.Invoke("end-turn");
+                     _standPatOwnerWs[m] = wsBase;
+                     _standPatExecuted[m] = RunSingleStandPat(
+                         ws, _standPatMissNodeIds[m], nodeArena, mainStateArena, rules, in policyCopy, in lookupCopy, evalMode, out _standPatResults[m]);
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotRolloutEvaluator.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotRolloutEvaluator.cs
+@@ -244,6 +244,7 @@
+     private HotRolloutWorkspace[] _workspaces = [];
+     private readonly Func<int>? _availableWorkers;
+     private readonly Action<int>? _observeSteps;
++    private readonly Action<string>? _yieldIfDue;
+     private HotRolloutCandidateResult[] _results;
+     private CombatHotState _commitState;
+     private CombatHotState _commitBeforeStepState;
+@@ -253,11 +254,12 @@
+     private readonly byte[] _stagedPromoteChoiceCounts = new byte[MaxTotalRolloutSteps];
+     private bool _disposed;
+ 
+-    public HotRolloutEvaluator(int maxDegreeOfParallelism,Func<int>? availableWorkers=null,Action<int>? observeSteps=null)
++    public HotRolloutEvaluator(int maxDegreeOfParallelism,Func<int>? availableWorkers=null,Action<int>? observeSteps=null,Action<string>? yieldIfDue=null)
+     {
+         _maxWorkers = Math.Clamp(maxDegreeOfParallelism, 1, HotSearchConstants.MaximumSearchMaxDegreeOfParallelism);
+         _availableWorkers=availableWorkers;
+         _observeSteps=observeSteps;
++        _yieldIfDue=yieldIfDue;
+         _results = new HotRolloutCandidateResult[256];
+     }
+ 
+@@ -313,6 +315,7 @@
+             for (int i = 0; i < count; i++)
+             {
+                 cancellationToken.ThrowIfCancellationRequested();
++                _yieldIfDue?.Invoke("rollout");
+                 EvaluateCandidate(
+                     ws,
+                     workerIdx: 0,
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotDeferredFrontier.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotDeferredFrontier.cs
+@@ -193,6 +193,8 @@
+                 int write=0;
+                 for(int i=0;i<parents.Count;i++)
+                 {
++                    if ((i & 7) == 0 && i != 0) policy.ObserveTransitions?.Invoke(baseTransitions+transitions);
++                    policy.YieldIfDue?.Invoke("restore");
+                     int id=parents[i];
+                     if(id<cacheStart)
+                     {
+@@ -246,6 +248,7 @@
+                 var winnerKey=hasFallback?fallbackKey:default;
+                 foreach(int id in wins)
+                 {
++                    policy.YieldIfDue?.Invoke("terminal");
+                     var key=HotRouteQuality.Capture(in arena.GetRef(id),in hotPolicy);
+                     if(HotPotionPolicy.SatisfiesHardConstraints(in key,in hotPolicy) &&
+                         (winner<0 || HotRouteQuality.IsBetter(in key,in winnerKey,in hotPolicy)) &&
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotExecutionGraph.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotExecutionGraph.cs
+@@ -231,7 +231,7 @@
+ 
+         // A new root inherits only the cached subgraph reachable from it.
+         // Count it off the game thread and release the cache lock between parents.
+-        internal void CountRetained(HotRootBundle root,CancellationToken token)
++        internal void CountRetained(HotRootBundle root,CancellationToken token,Action<string>? yieldIfDue=null)
+         {
+             var state=root.RootState;
+             var cold=root.RootCold;
+@@ -253,8 +253,10 @@
+                 }
+                 pending.Clear();visited.Clear();
+                 pending.Push(start);visited.Add(start);
++                int scanned=0;
+                 while(pending.TryPop(out var parent))
+                 {
++                    if ((++scanned & 31) == 0) yieldIfDue?.Invoke("inherit");
+                     token.ThrowIfCancellationRequested();
+                     lock(graph.gate)
+                     {

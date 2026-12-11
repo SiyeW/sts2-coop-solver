@@ -23,7 +23,12 @@ internal static class SearchCapacity
                     try{Job!(id);}
                     catch(Exception error) when(error is not OutOfMemoryException)
                     {Godot.GD.PrintErr("[CoopSolver] Parallel rollout worker: "+error);}
-                    finally{lock(lanes)Job=null;}
+                    finally
+                    {
+                        PackedWorkLease[] wake;
+                        lock(lanes){Job=null;wake=TakeWaiters();}
+                        foreach(var lease in wake)lease.Wake();
+                    }
                 }
             }){Name="CoopSolver rollout "+(id+2),IsBackground=true,Priority=ThreadPriority.BelowNormal};
             if(ExecutionContext.IsFlowSuppressed())thread.Start();
@@ -99,7 +104,21 @@ internal static class SearchCapacity
     }
     // Opening and live workers can each own a part of the core budget.
     private static int openingPacked,livePacked;
-    internal static int ReservePackedWave(bool follow,bool split)
+    // Failed reservations remain pending until capacity changes. Register in
+    // the same critical section as the capacity test to avoid a lost wakeup.
+    private static readonly HashSet<PackedWorkLease> waiting=new();
+    private static PackedWorkLease[] TakeWaiters()
+    {
+        if(waiting.Count==0)return [];
+        var leases=waiting.ToArray();
+        waiting.Clear();
+        return leases;
+    }
+    internal static void CancelWait(PackedWorkLease lease)
+    {
+        lock(lanes)waiting.Remove(lease);
+    }
+    internal static int ReservePackedWave(bool follow,bool split,PackedWorkLease lease)
     {
         lock(lanes)
         {
@@ -112,15 +131,23 @@ internal static class SearchCapacity
                 int sideRoom=follow?limit-opening-livePacked:opening-openingPacked;
                 room=Math.Min(room,sideRoom);
             }
-            else if(openingPacked+livePacked>0)return 0;
-            if(room<=0)return 0;
+            else if(openingPacked+livePacked>0)room=0;
+            if(room<=0){waiting.Add(lease);return 0;}
+            waiting.Remove(lease);
             if(follow)livePacked+=room;else openingPacked+=room;
             return room;
         }
     }
     internal static void ReleasePackedWave(bool follow,int workers)
     {
-        lock(lanes){if(follow)livePacked-=workers;else openingPacked-=workers;}
+        PackedWorkLease[] wake;
+        lock(lanes)
+        {
+            if(follow)livePacked-=workers;else openingPacked-=workers;
+            wake=TakeWaiters();
+        }
+        // Wake takes the lease gate, so never call it under the capacity lock.
+        foreach(var lease in wake)lease.Wake();
     }
 
     internal static bool TryRun(Action<int> job)

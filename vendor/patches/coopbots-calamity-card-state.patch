@@ -1,0 +1,42 @@
+--- a/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
++++ b/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
+@@ -278,7 +278,7 @@
+                     if (stored is null || !stored.Keys.Any(key => ReferenceEquals(key.Model, power) && key.StateType == required))
+                         Unavailable("missing-captured-power-state:" + power.GetType().Name);
+                 }
+-                else if (power is GigantificationPower or SubroutinePower or StranglePower or OblivionPower or AimPower or ImpaledPower
++                else if (power is GigantificationPower or CalamityPower or SubroutinePower or StranglePower or OblivionPower or AimPower or ImpaledPower
+                     or QuietusPower or StretchPower or EncorePower or LullabyPower or YahPower or ShowOffPower or VigorPower)
+                 {
+                     // These mirrors keep only an in-flight attack/card-play receipt.
+@@ -361,7 +361,7 @@
+                     if (!curlUp.IsQuiescent) Unavailable("pending-curl-up-card");
+                     continue;
+                 }
+-                if (entry.Model is SubroutinePower or StranglePower or OblivionPower
++                if (entry.Model is CalamityPower or SubroutinePower or StranglePower or OblivionPower
+                     && entry.Value is CardPlayPairPredictionState pair)
+                 {
+                     if (pair.Amounts.Count != 0) Unavailable("pending-card-play-pair:" + entry.Model.GetType().Name);
+--- a/src/CoopBots.Kernel/DirectCandidateModels.cs
++++ b/src/CoopBots.Kernel/DirectCandidateModels.cs
+@@ -98,7 +98,7 @@
+             case OrbitPower orbit:
+                 return MatchPowerValue(Combat.GetOrbitEnergyRemainder(orbit)
+                     == other.Combat.GetOrbitEnergyRemainder((OrbitPower)expected));
+-            case GigantificationPower or SubroutinePower or StranglePower or OblivionPower or AimPower
++            case GigantificationPower or CalamityPower or SubroutinePower or StranglePower or OblivionPower or AimPower
+                 or ImpaledPower or QuietusPower or StretchPower or EncorePower or LullabyPower or YahPower or VigorPower:
+                 return FieldMatch.Same;
+         }
+--- a/src/CoopBots.Kernel/DirectCandidatePayload.cs
++++ b/src/CoopBots.Kernel/DirectCandidatePayload.cs
+@@ -433,7 +433,7 @@
+             return imitation.CardAndClones.Count == 0 ? StoreEntryRole.Redundant : StoreEntryRole.Unavailable;
+         if (model is GigantificationPower && GigantificationPowerMirrors.IsSettledState(value))
+             return StoreEntryRole.Redundant;
+-        if (model is SubroutinePower or StranglePower or OblivionPower && value is CardPlayPairPredictionState pair)
++        if (model is CalamityPower or SubroutinePower or StranglePower or OblivionPower && value is CardPlayPairPredictionState pair)
+             return pair.Amounts.Count == 0 ? StoreEntryRole.Redundant : StoreEntryRole.Unavailable;
+         if (model is WitheringPresencePower withering && value is CounterPredictionState witheringCount
+             && stateType == typeof(CounterPredictionState) && ContainsPower(powers,withering)

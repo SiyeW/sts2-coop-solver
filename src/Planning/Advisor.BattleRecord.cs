@@ -9,7 +9,8 @@ using MegaCrit.Sts2.Core.Entities.Players;
 
 namespace CoopSolver;
 
-internal sealed record HudRecordedAction(HudMove Move,int Damage,int? Energy,int? Loss,HudGraphAction? Expected);
+internal sealed record HudRecordedAction(HudMove Move,int Damage,int? Energy,int? Loss,HudGraphAction? Expected,uint? ActionId=null);
+internal sealed record HudRecordedDeviation(uint ActionId,HudGraphAction Expected);
 internal sealed record HudBattleRound(int Number,HudRoundHp Report,HudRecordedAction[] Actions);
 internal sealed record HudBattleRecord(HudSeat[] Party,HudBattleRound[] Rounds);
 
@@ -41,6 +42,9 @@ internal sealed partial class Advisor
     private readonly List<RecordedRound> recordedRounds=new();
     private readonly Dictionary<GameAction,RecordedInput> recordedInputs=new();
     private HudBattleRecord? battleRecord;
+    private HudRecordedDeviation[]? battleRecordAuthority;
+    private readonly HashSet<ulong> earlyEndSeats=new();
+    private int earlyEndRound;
 
     private void EnsureBattleRecord(CombatState room)
     {
@@ -49,6 +53,8 @@ internal sealed partial class Advisor
         recordHistory=0;
         roundClosed=null;
         recordedRounds.Clear();recordedInputs.Clear();battleRecord=null;
+        earlyEndSeats.Clear();
+        earlyEndRound=0;
     }
 
     private (HudGraphAction? Expected,bool Followed,RecordedGuide? BeforeReady) RecordedRecommendation(CombatState room,int number,Played actual,int seat)
@@ -63,9 +69,22 @@ internal sealed partial class Advisor
             return (expected,MatchesRecordedMove(room,actual,expected),null);
         }
         if(hudFrame is not {Live:true,Hidden:false,RouteDiverged:false,Plan:{} plan} visible)return (null,true,null);
-        if((VerifiedSharedGraph(visible,number)??(visible.OpeningChoiceRoute?OpeningGraph(plan):null)) is not {} graph)
+        // The host may have already published and acted on the next board
+        // while this client still carries the previous graph for display.
+        // Keep the remote action, but do not grade it against a stale guide.
+        if(FollowingHost && actual.Seat!=hudNet?.NetId && startingSharedProgress==null &&
+            (visible.LiveHold!=LiveRouteHold.None || visible.LiveSettling))
+            return (null,true,null);
+        var graph=VerifiedSharedGraph(visible,number)??(visible.OpeningChoiceRoute?OpeningGraph(plan):null);
+        // The dependency graph may still be computing or the viewer may
+        // be inspecting a different round. The displayed route itself
+        // already identifies the next card and target for each player.
+        if((uint)seat>=(uint)plan.Party.Length || plan.Party[seat].Id!=actual.Seat)return (null,true,null);
+        if(graph==null && plan.Party.Length>1)
+            graph=RouteGraphBook.OrderedView(plan,number);
+        if(graph==null)
         {
-            if(room.Players.Count!=1 || plan.Start!=number || plan.Moves is not {} moves)return (null,true,null);
+            if(plan.Party.Length!=1 || plan.Start!=number || plan.Moves is not {} moves)return (null,true,null);
             var prior=presentedRoute;
             var progress=ReferenceEquals(prior?.Plan,plan)?prior.Progress:visible.Executed;
             int step=progress?.Round==number?progress.Steps.Length:0;
@@ -83,8 +102,13 @@ internal sealed partial class Advisor
         int[] steps=graph.Actions.Where(a=>used?.Includes(number,a.Step)==true || a.EndTurn &&
             visible.ReadyRound==number && visible.ReadyEnds?.Contains(graph.Party[a.Seat].Id)==true)
             .Select(a=>a.Step).ToArray();
-        var (action,followed)=MatchRecordedGuide(room,graph.Actions,graph.Dependencies,steps.ToHashSet(),actual,seat);
-        return (action,followed,actual.Kind=="end" && !followed?new(graph.Actions,graph.Dependencies,steps):null);
+        // Display waits protect the original order. They do not establish
+        // that playing in another seat's lane is itself a deviation.
+        var dependencies=graph.Conservative?Array.Empty<RouteDependencies.Edge>():graph.Dependencies;
+        var (action,followed)=MatchRecordedGuide(room,graph.Actions,dependencies,steps.ToHashSet(),actual,seat);
+        if(graph.Conservative && (action?.Seat!=seat ||
+            action.Move?.Target is {Seat:0} && action.EnemyTargetId==null))return (null,true,null);
+        return (action,followed,actual.Kind=="end" && !followed?new(graph.Actions,dependencies,steps):null);
     }
 
     private static (HudGraphAction? Expected,bool Followed) MatchRecordedGuide(CombatState room,HudGraphAction[] actions,
@@ -164,6 +188,7 @@ internal sealed partial class Advisor
         {
             int number=RouteTurnClock.Current(room);
             int seat=room.Players.ToList().FindIndex(p=>p.NetId==actual.Seat);
+            if(number==earlyEndRound)earlyEndSeats.Remove(actual.Seat);
             TraceRoute(room,"action",new {actionId=action.Id,actionRound=number,actual=TraceInput(room,actual),rejected});
             if(recordedRounds.LastOrDefault() is {} old && old.Number==number && UndoRecordedEnd(room,old,seat))battleRecord=null;
             return;
@@ -186,7 +211,16 @@ internal sealed partial class Advisor
             board=!input.Followed || rejected?TraceBoardState(room):null
         });
         round.Actions.Add(new(new(move,damage,energy,round.Loss[move.Seat]-beforeLoss,
-            !input.Followed || rejected?input.Expected:null),actual with {ConfirmedMenu=null},input.BeforeReady));
+            !input.Followed || rejected?input.Expected:null,action.Id),actual with {ConfirmedMenu=null},input.BeforeReady));
+        if(!FollowingHost && move.EndTurn && !input.Followed && input.Expected is {EndTurn:false} skipped)
+        {
+            if(earlyEndRound!=input.Round)earlyEndSeats.Clear();
+            earlyEndRound=input.Round;
+            earlyEndSeats.Add(actual.Seat);
+            StopPlaybackForDeparture();
+            TraceRoute(room,"early_end_departure",new {actionId=action.Id,round=input.Round,seat=actual.Seat,
+                skipped=TraceGuide(skipped)});
+        }
         ReadRecordedHp(room,round);
         battleRecord=null;
     }
@@ -274,11 +308,21 @@ internal sealed partial class Advisor
     }
     private RecordedRound? roundClosed;
 
-    private HudBattleRecord? BattleRecord(CombatState room,int round,bool settled)
+    private HudRecordedDeviation[] BattleDeviations(CombatState room)=>
+        !ReferenceEquals(recordRoom,room)?Array.Empty<HudRecordedDeviation>():recordedRounds
+            .SelectMany(round=>round.Actions)
+            .Where(entry=>entry.View is {ActionId:not null,Expected:not null})
+            .Select(entry=>new HudRecordedDeviation(entry.View.ActionId!.Value,entry.View.Expected!)).ToArray();
+
+    private HudBattleRecord? BattleRecord(CombatState room,int round,bool settled,HudRecordedDeviation[]? authority=null)
     {
         EnsureBattleRecord(room);
         if(settled)CloseRecordedRound(room,round);
-        if(battleRecord!=null)return battleRecord;
+        if(battleRecord!=null && ReferenceEquals(battleRecordAuthority,authority))return battleRecord;
+        battleRecordAuthority=authority;
+        var deviations=authority?.ToDictionary(entry=>entry.ActionId,entry=>entry.Expected);
+        HudRecordedAction FromHost(HudRecordedAction action)=>deviations!=null && action.ActionId is uint id
+            ?action with {Expected=deviations.GetValueOrDefault(id)}:action;
         var awaitingChoice=recordedInputs.Where(item=>openChoices.TryGetValue(item.Key,out var choice) && choice.Waiting)
             .Select(item=>item.Value).ToLookup(input=>input.Round);
         var rounds=recordedRounds.Where(r=>r.Actions.Count>0).ToList();
@@ -295,7 +339,7 @@ internal sealed partial class Advisor
             Color:CharacterInk(player.Character))).ToArray();
         return battleRecord=new(party,rounds.OrderBy(r=>r.Number).Select(r=>new HudBattleRound(r.Number,
             new(r.Number,r.Loss.ToArray(),r.Hp??Array.Empty<int>(),r.Damage.ToArray(),EnemyHp:r.EnemyHp,IncludesBlockDamage:true),
-            r.Actions.Select(action=>action.View).Concat(awaitingChoice[r.Number].Select(input=>new HudRecordedAction(
+            r.Actions.Select(action=>FromHost(action.View)).Concat(awaitingChoice[r.Number].Select(input=>new HudRecordedAction(
                 input.Picks.Count==0?input.Move:input.Move with {Picks=input.Picks.ToArray()},
                 0,null,null,input.Followed?null:input.Expected))).ToArray())).ToArray());
     }

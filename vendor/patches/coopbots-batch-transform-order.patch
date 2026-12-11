@@ -1,0 +1,52 @@
+--- a/src/CoopBots.Kernel/Vendor/Search/CardChoiceResolution.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/CardChoiceResolution.cs
+@@ -155,20 +155,24 @@
+         CardModel replacementCanonical,
+         bool upgradeReplacement)
+     {
++        // CardCmd.Transform first removes the whole batch, recording the index
++        // at each removal. Only then are replacements inserted in pile order.
++        var batch = new List<(SimCardPile Pile, int Index, PredictedCard Original, PredictedCard Replacement)>();
+         foreach (PredictedCard original in cards.ToList())
+         {
+-            PredictedCard replacement = PredictedCard.Create(replacementCanonical, original.Preview.Owner);
+-            if (upgradeReplacement)
+-                replacement.Upgrade();
+-            if (!ReplaceTransformedCard(
+-                simulator,
+-                original,
+-                replacement,
+-                CardGenerationResultKind.Fixed))
+-            {
++            var pile = original.GetPile(simulator.State) ?? throw new InvalidOperationException("Missing source pile");
++            int index = 0;
++            while (index < pile.Cards.Count && !ReferenceEquals(pile.Cards[index], original)) index++;
++            if (index == pile.Cards.Count) throw new InvalidOperationException("Missing transform source");
++            var replacement = PredictedCard.Create(replacementCanonical, original.Preview.Owner);
++            if (upgradeReplacement) replacement.Upgrade();
++            simulator.RemoveFromCombat(original);
++            batch.Add((pile, index, original, replacement));
++        }
++        foreach (var entry in batch.OrderBy(e => e.Pile.Type).ThenBy(e => e.Index))
++            if (!InsertTransformedCard(simulator, entry.Original, entry.Replacement,
++                CardGenerationResultKind.Fixed, entry.Pile, entry.Index))
+                 return false;
+-            }
+-        }
+         return true;
+     }
+ 
+@@ -220,6 +224,13 @@
+             throw new InvalidOperationException($"变换时找不到 {original.Preview.Id.Entry} 的牌堆位置。");
+ 
+         simulator.RemoveFromCombat(original);
++        return InsertTransformedCard(simulator, original, replacement, resultKind, pile, index);
++    }
++
++    private static bool InsertTransformedCard(CombatPredictionSimulator simulator,
++        PredictedCard original, PredictedCard replacement, CardGenerationResultKind resultKind,
++        SimCardPile pile, int index)
++    {
+         replacement.MutablePreview.HasBeenRemovedFromState = false;
+         replacement.NotifyHookListenerStructureChanged();
+         pile.Insert(Math.Min(index, pile.Cards.Count), replacement);

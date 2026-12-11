@@ -1,0 +1,15 @@
+--- a/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
++++ b/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
+@@ -391,6 +391,12 @@
+                 // R2 r2-slow-v1: withdrawing only this block produced actual exit1:
+                 // System.InvalidOperationException: Slow facts: paid native Slow must match complete PlanningFacts and RNG
+                 // Exact source/artifact restore and forced native GREEN: proof.json, 0/0/1/0/0/0.
++                // A killed enemy can leave its lazy Slow counter behind in the fork.
++                // Only discard it once death effects and all owned powers have settled.
++                if (entry.Address is null && entry.Model is SlowPower departed
++                    && entry.StateType == typeof(CounterPredictionState)
++                    && entry.Value is CounterPredictionState && IsCompletedDeparted(departed.Owner))
++                    continue;
+                 if (entry.Model is SlowPower slow
+                     && entry.StateType == typeof(CounterPredictionState)
+                     && entry.Value is CounterPredictionState slowCounter

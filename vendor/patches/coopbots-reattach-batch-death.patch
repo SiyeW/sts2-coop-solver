@@ -1,0 +1,16 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs
+@@ -3838,7 +3838,12 @@
+         for (int r = 0; r < s.RosterCount; r++)
+         {
+             byte eSlot = s.ActiveEnemyRoster[r];
+-            if (HotCombatEngine.GetPowerAmount(in s, (byte)(3 + eSlot), reattachDefId) > 0)
++            // Area damage removes HP from all targets before dispatching their
++            // individual deaths. A zero-HP segment still marked Alive has not
++            // entered KillCreature yet. Setting its phase here skips its death
++            // hooks and leaves its Alive flag set for the next enemy turn.
++            if ((s.Enemies[eSlot].Vital.Flags & HotCreatureFlags.Alive) == 0 &&
++                HotCombatEngine.GetPowerAmount(in s, (byte)(3 + eSlot), reattachDefId) > 0)
+                 s.Enemies[eSlot].DeathPhase = HotDeathPhase.PermanentlyDead;
+         }
+     }

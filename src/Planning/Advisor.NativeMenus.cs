@@ -59,6 +59,9 @@ internal sealed partial class Advisor
         var harmony=new Harmony("coopsolver.native-choice-observation");
         harmony.Patch(AccessTools.DeclaredMethod(typeof(CombatManager),"SetupPlayerTurn"),
             prefix:new HarmonyMethod(typeof(Advisor),nameof(OnBeforePlayerSetup)));
+        harmony.Patch(AccessTools.Method(typeof(CardSelectCmd),nameof(CardSelectCmd.FromCombatPile),
+            new[]{typeof(PlayerChoiceContext),typeof(CardPile),typeof(Player),typeof(CardSelectorPrefs),typeof(Func<CardModel,bool>)}),
+            prefix:new HarmonyMethod(typeof(Advisor),nameof(ObserveFilteredPile)));
         harmony.Patch(AccessTools.Method(typeof(CardSelectCmd),nameof(CardSelectCmd.FromChooseACardScreen)),
             prefix:new HarmonyMethod(typeof(Advisor),nameof(OnChooseOneStarted)),
             postfix:new HarmonyMethod(typeof(Advisor),nameof(OnChooseOneReserved)));
@@ -76,6 +79,30 @@ internal sealed partial class Advisor
         harmony.Patch(AccessTools.Method(typeof(PlayerChoiceSynchronizer),nameof(PlayerChoiceSynchronizer.WaitForRemoteChoice)),
             postfix:new HarmonyMethod(typeof(Advisor),nameof(OnRemoteChoiceWaiting)));
     }
+    // Both peers enumerate the native filter after reserving the choice. Observe
+    // that pass without calling the filter a second time or consuming extra RNG.
+    private static void ObserveFilteredPile(CardPile __1,Player __2,CardSelectorPrefs __3,ref Func<CardModel,bool>? __4)
+    {
+        if(__4 is not {} filter || menuObserver is not {observedChoiceSync:not null} advisor)return;
+        var owner=__2.NetId;
+        int remaining=__1.Cards.Count;
+        var offered=new List<CardModel>();
+        __4=card=>
+        {
+            bool include=filter(card);
+            if(remaining<=0)return include;
+            if(include)offered.Add(card);
+            if(--remaining==0 && offered.Count>0)
+            {
+                var active=advisor.nativeChoices.Where(pair=>pair.Key.Owner==owner).Take(2).ToArray();
+                if(active.Length==1)
+                    active[0].Value.ObserveOffer(active[0].Key,
+                        NativeAutoMenu.CaptureOffer(offered,__3.MinSelect,__3.MaxSelect));
+            }
+            return include;
+        };
+    }
+
     private static void OnChooseOneStarted(PlayerChoiceContext __0,IReadOnlyList<CardModel> __1,Player __2,bool __3,out bool __state)
     {
         var advisor=menuObserver;
@@ -117,7 +144,7 @@ internal sealed partial class Advisor
     {
         var advisor=menuObserver;
         __state=false;
-        if(advisor?.openingMenuRoot==null || OpeningChoiceProbe.Source(__4) is not {} source ||
+        if(advisor?.openingMenuRoot==null || OpeningChoiceProbe.Source(__4,__1) is not {} source ||
             __1.PlayerCombatState?.Hand.Cards is not {} hand)return;
         var cards=__3==null?hand.ToArray():hand.Where(__3).ToArray();
         __state=advisor.ObserveOpeningOffer(__1,source,cards,__2.MinSelect,Math.Min(__2.MaxSelect,cards.Length));
@@ -137,7 +164,8 @@ internal sealed partial class Advisor
         var advisor=menuObserver;
         if(advisor==null || CombatManager.Instance.DebugOnlyGetState() is not {} room ||
             RouteTurnClock.Current(room)!=1 || ReferenceEquals(advisor.openingMenuRoom,room) ||
-            !KernelSession.HasOpeningChoice(room) &&
+            !KernelSession.HasOpeningChoice(room) && !room.Players.Any(player=>player.Deck.Cards.Any(
+                card=>card.Enchantment is MegaCrit.Sts2.Core.Models.Enchantments.Imbued)) &&
                 !room.Players.Any(player=>player.Relics.Any(relic=>!relic.IsMelted && OpeningChoiceProbe.Source(relic)!=null)))return;
         advisor.ClearOpeningMenu();
         advisor.openingMenuRoom=room;
@@ -392,9 +420,11 @@ internal sealed partial class Advisor
             ReferenceEquals(expected,bound.BoundChoice)
             ? bound.MatchesReceipt(result,answer) : MatchChoiceReceipt(player,expected,result,answer);
         if(receipt!=false)return;
-        if(hudRoom is {} room && playback!=null)
-            TraceRoute(room,"auto_play_choice_departure",new {
+        if(hudRoom is {} room)
+            TraceRoute(room,playback!=null?"auto_play_choice_departure":"choice_departure",new {
                 actionId=pending.Action.Id,choiceId=id,receipt=result.type.ToString(),
+                pile=expected.Pile.ToString(),plannedCount=expected.Options?.Count,offeredCount=answer?.Offered.Options.Length,
+                source=ChoiceLayout.For(expected)?.Source,slots=answer?.Slots,
                 expected=expected.Cards.Select(card=>card.Id).ToArray(),
                 actual=answer?.Slots.Select(slot=>answer.Offered.Options[slot].Id).ToArray()
             });
@@ -409,7 +439,13 @@ internal sealed partial class Advisor
         if(choice.Owner!=player.NetId)return false;
         if(result.type==PlayerChoiceType.CombatCard && result.combatCards is {} cards &&
             choice.Pile is PileType.Hand or PileType.Draw or PileType.Discard or PileType.Exhaust)
+        {
+            // The menu can be a filtered subset of its pile. Use the captured
+            // offer when the choice is unambiguous, even if the pile has changed.
+            if(answer!=null && !ChoiceLayout.Ambiguous(choice))
+                return answer.Matches(choice);
             return MatchesCombatCardReceipt(player,choice,cards);
+        }
         return answer?.Matches(choice);
     }
 
@@ -647,7 +683,7 @@ internal sealed partial class Advisor
         if(openingMenuDisplay?.Menus is {} opening)
             foreach(var choice in opening)
             {
-                if(!openingMenuIds.Any(menu=>menu.Key.Owner==choice.Owner && menu.Value==choice.Source) ||
+                if(!openingMenuIds.Any(menu=>menu.Key.Owner==choice.Owner && menu.Value==OpeningChoiceProbe.ChoiceSource(choice)) ||
                     !NativeAutoMenu.MatchesVisibleOffer(choice))continue;
                 prompts.Add(new(choice.Owner,choice.Owner,null,-1,ChoiceCards(choice,live:true),
                     HudPick.IsDiscard(choice),Contract:choice,BeforeCombatActions:true));

@@ -8,7 +8,7 @@
 python -B scripts/solo-batch.py --game "D:/SteamLibrary/steamapps/common/Slay the Spire 2" --package "<CoopSolver 测试包>"
 ```
 
-默认依次测试六个有权重的角色。一台内存有限的机器适合串行执行。可用 `--characters DEFECT SILENT` 缩小角色范围，用 `--runs-per-character 3` 增加样本。默认使用 SpireAdvisor 已安装的 Python 环境，模型默认从其本地模型目录读取。若要快速检查交接，可用 `--max-battles 2`；正式批次保持默认值 0。用 `--no-instant` 还可以覆盖正常动画时序。
+默认依次用进阶 10 测试六个有权重的角色。少量补充测试可用 `--ascension 5` 等其他进阶。局外有多个合法选项时，按 SpireAdvisor 给出的概率抽样，每局的 `advisor-choices.jsonl` 记录种子、首选和实际抽中的选项。`--no-sample-advisor` 用来复测过去始终用首选的局面。一台内存有限的机器适合串行执行。可用 `--characters DEFECT SILENT` 缩小角色范围，用 `--runs-per-character 3` 增加样本。默认使用 SpireAdvisor 已安装的 Python 环境，模型默认从其本地模型目录读取。若要快速检查交接，可用 `--max-battles 2`；正式批次保持默认值 0。用 `--no-instant` 还可以覆盖正常动画时序。
 
 先看批次目录的 `errors.jsonl`。每个角色的 `result.json` 记录终局、战斗数量和实际搜索量。有报错时，`evidence.zip` 保存相关动作、当场开局存档以及游戏和推理服务日志尾部。从证据包取出开局存档后，可用 `--resume <存档> --characters <角色> --combat-only` 单独重放该战斗，此时无需启动局外推理服务。复测时可用 `--min-search` 和 `--max-search` 将开打门槛固定在原报告中的数值。
 

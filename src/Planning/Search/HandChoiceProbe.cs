@@ -9,10 +9,16 @@ internal sealed class HandChoiceProbe
     internal sealed record Answer(KernelChoice[] Choices,InteractiveSearch.Line? Route=null);
     private readonly InteractiveSearch engine=new();
     private readonly KernelSession root;
+    private readonly Move move;
+    private readonly SimulationMeter meter;
+    private readonly SearchMemoryBudget memory;
+    private readonly Func<System.Collections.Generic.IReadOnlyList<KernelChoice>,bool>? accept;
     private readonly BattleExchange? battle;
     private readonly BattleExchange.Position? before;
     private InteractiveSearch.Line? offered;
     private PotionRoute<InteractiveSearch.Line>[]? offeredOptions;
+    private InteractiveSearch.Line? menuPreview;
+    private volatile bool previewScheduled,cancelled,paused;
 
     internal static KernelChoice[] FirstChoices(InteractiveSearch.Line? line)=>Choices(line?.Steps.FirstOrDefault());
     internal static KernelChoice[] Choices(KernelTeamSearch.Action? action)=>
@@ -22,15 +28,53 @@ internal sealed class HandChoiceProbe
         PackedGameplaySearch.Input? input,string? captureError,Func<System.Collections.Generic.IReadOnlyList<KernelChoice>,bool>? accept,
         BattleExchange? battle,BattleExchange.Position? before)
     {
-        this.root=root;this.battle=battle;this.before=before;
+        this.root=root;this.move=move;this.meter=meter;this.memory=memory;this.accept=accept;this.battle=battle;this.before=before;
         var constrained=input==null?null:PackedGameplaySearch.RequireAction(input,root,move,accept);
         engine.Bind(1,root,true,meter,null,memory,constrained,captureError??"compact:action:"+move.Key.Split('|')[0]);
         Pump();
     }
 
-    internal void SetPaused(bool paused)=>engine.Pump(!paused);
-    internal void Cancel()=>engine.Release();
-    internal void Pump()=>engine.Pump(true);
+    internal void SetPaused(bool paused)
+    {
+        this.paused=paused;
+        engine.Pump(!paused);
+        if(!paused && !cancelled && !previewScheduled && memory.Trees.AtLimit &&
+            FirstChoices(engine.Latest?.Result??engine.Latest?.Preview).Length==0)
+        {
+            previewScheduled=true;
+            InteractiveSearch.Dispatcher.Post(PreviewMenu,true);
+        }
+    }
+
+    internal void Cancel(){cancelled=true;engine.Release();}
+    internal void Pump()=>SetPaused(false);
+
+    private void PreviewMenu()
+    {
+        // The retained trees may be full while the game is waiting for a
+        // selection. Evaluate only this action and retain one checked result.
+        var branch=new MoveFamily(move);
+        using var count=meter.Enter();
+        var owner=root.Party[move.Seat];
+        double best=double.NegativeInfinity;
+        InteractiveSearch.Line? winner=null;
+        for(int i=0;i<24 && !cancelled && !paused && !branch.Finished;i++)
+        {
+            foreach(var tick in InteractiveSearch.ReplayRoute(root,1,
+                (KernelSession parent,ref KernelSession child,int index,out KernelTeamSearch.Action? action,out TreeStep? recipe)
+                    =>branch.Expand(child,out recipe,out action,out _),
+                (line,child)=>{
+                    var choices=FirstChoices(line);
+                    if(choices.Length==0 || accept?.Invoke(choices)==false || line.Risks.Length!=0)return;
+                    double score=KernelTacticalPolicy.ActionValue(root,child,child.ChoiceParty,[owner]);
+                    if(winner==null || score>best){best=score;winner=line;}
+                },allowUnfinished:true)) { }
+        }
+        if(paused){previewScheduled=false;return;}
+        if(cancelled || winner==null)return;
+        System.Threading.Volatile.Write(ref menuPreview,winner with {FoundAt=meter.Actions});
+        RouteTrace.Write("menu_preview_at_memory_limit",new {move=move.Key,move.Seat});
+    }
     internal bool Finished=>engine.IsExhausted;
     internal string? Error=>engine.Latest?.Error;
     internal PotionRoute<InteractiveSearch.Line>[] Options
@@ -74,6 +118,7 @@ internal sealed class HandChoiceProbe
         get
         {
             var line=engine.Latest?.Result??engine.Latest?.Preview;
+            if(FirstChoices(line).Length==0)line=System.Threading.Volatile.Read(ref menuPreview);
             if(line!=null && !ReferenceEquals(line,offered))
             {
                 offered=line;

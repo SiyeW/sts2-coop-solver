@@ -1,0 +1,30 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs
+@@ -548,16 +548,17 @@
+                 break;
+ 
+             case HotCustomCardId.Rally:
+-                HotTeamState.ApplyToLivingPlayers(ref s, ref cold, rules, scratch,
+-                    (Amount:baseBlk, Actor:(int)s.PlayerSeat, CardUid:playedCard.CardUid),
+-                    static (ref CombatHotState player, ref HotColdSidecar? playerCold, HotRules playerRules,
+-                        HotExecScratch work, (int Amount,int Actor,ushort CardUid) block) =>
+-                    {
+-                        int cardIdx=player.PlayerSeat==block.Actor
+-                            ?FindCardIndexByUid(in player,HotPileKind.Play,block.CardUid):-1;
+-                        GainBlockInternal(ref player, ref playerCold, playerRules, work, 0, block.Amount,
+-                            isCardBlock: true, cardIdx: cardIdx, cardDefId: playerRules.GetCardDefId(HotCustomCardId.Rally));
+-                    });
++                // Every ally receives block from the same played card. Keep the
++                // source's Dexterity and relics while applying recipient effects.
++                if (HotTeamState.ActionWorld(scratch) is { } rallyTeam)
++                {
++                    for (int recipient = 0; recipient < rallyTeam.PlayerCount; recipient++)
++                        GivePlayedCardBlock(ref s, ref cold, rules, scratch, recipient,
++                            baseBlk, playedCard.CardUid, playedCard.CardDefId);
++                }
++                else
++                    GivePlayedCardBlock(ref s, ref cold, rules, scratch, s.PlayerSeat,
++                        baseBlk, playedCard.CardUid, playedCard.CardDefId);
+                 break;
+ 
+             case HotCustomCardId.OneForAll:

@@ -1,5 +1,27 @@
 # 更新记录
 
+## 0.10.50
+
+<div lang="zh-CN">
+
+### 简体中文
+
+- 适配了最新 public beta 版 v0.115.0。
+- 修复了部分环境错误。
+- 为实战最优添加了记录回溯功能。
+
+</div>
+
+<div lang="en">
+
+### English
+
+- Added support for the latest public beta, v0.115.0.
+- Fixed some combat simulation issues.
+- Added combat history to the live route view.
+
+</div>
+
 ## 0.10.49
 
 <div lang="zh-CN">

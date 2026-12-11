@@ -1,0 +1,68 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs
+@@ -2888,6 +2888,16 @@
+         }
+     }
+ 
++    internal static void UpdateTaintedAmounts(ref CombatHotState state, HotRules rules, int amount)
++    {
++        byte id = rules.GetAfflictionDefId(HotAfflictionId.Tainted);
++        if (id == 0) return;
++        byte value = (byte)Math.Clamp(amount, 0, byte.MaxValue);
++        for (int i = 0; i < state.TotalCardCount; i++)
++            if (state.Cards[i].AfflId == id)
++                state.Cards[i].AfflAmt = value;
++    }
++
+     private static void HandleAfterPowerAmountChanged(
+         ref CombatHotState s,
+         ref HotColdSidecar? cold,
+@@ -2906,17 +2916,7 @@
+             && args.TargetSlot == ownerSlot
+             && rules.Powers[args.PowerDefId].PowerId == HotPowerId.VitalSparkPower)
+         {
+-            byte taintedId = rules.GetAfflictionDefId(HotAfflictionId.Tainted);
+-            if (taintedId != 0)
+-            {
+-                byte clamped = (byte)Math.Clamp(amount, 0, byte.MaxValue);
+-                int total = s.TotalCardCount;
+-                for (int c = 0; c < total; c++)
+-                {
+-                    if (s.Cards[c].AfflId == taintedId)
+-                        s.Cards[c].AfflAmt = clamped;
+-                }
+-            }
++            UpdateTaintedAmounts(ref s, rules, amount);
+             return;
+         }
+ 
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
+@@ -798,6 +798,27 @@
+         int total=own+mappedAfter.Length;
+         if (previous!=mappedBefore.Length || total>merged.Length)
+             return false;
++        // The actor ran the enemy's hooks locally. Mirror the card-side
++        // effects in each teammate's piles when projecting the shared power.
++        // A snapshot or unrelated power change must preserve stacked Tainted.
++        ushort spark = target.GetPowerDefId(HotPowerId.VitalSparkPower);
++        if (spark != 0)
++        {
++            foreach (ref readonly var prior in mappedBefore)
++            {
++                if (prior.PowerDefId != spark) continue;
++                int index = FindPower(in prior, mappedAfter);
++                if (index < 0)
++                    HotMonsters.ClearCardAffliction(ref projected, target, HotAfflictionId.Tainted);
++            }
++            foreach (ref readonly var current in mappedAfter)
++            {
++                if (current.PowerDefId != spark) continue;
++                int index = FindPower(in current, mappedBefore);
++                if (index < 0 || mappedBefore[index].Amount != current.Amount)
++                    HotCombatEngine.UpdateTaintedAmounts(ref projected, target, current.Amount);
++            }
++        }
+         mappedAfter.CopyTo(merged[own..total]);
+         merged[..total].CopyTo(projected.Powers[..total]);
+         projected.PowerCount=(byte)total;

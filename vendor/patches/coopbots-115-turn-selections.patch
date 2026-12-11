@@ -1,0 +1,286 @@
+--- a/src/CoopBots.Kernel/Vendor/Prediction/TurnStartChoiceSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/TurnStartChoiceSupport.cs
+@@ -318,14 +318,16 @@
+     {
+         CardChoiceSpec spec = request.Spec!;
+         if (request.PausedOptionKeys != null && request.SourcePile == PileType.Hand
+-            && request.Effect == PlanChoiceEffect.Transform)
+-        {
+-            // NPlayerHand also offers cards added after setup paused (Furnace).
++            && request.Effect is PlanChoiceEffect.Transform or PlanChoiceEffect.Exhaust or PlanChoiceEffect.Discard)
++        {
++            // NPlayerHand includes cards added at side start (e.g. Crossbow
++            // while Tyranny is suspended). Keep the original selector filter.
+             // Only extend a still-identical physical prefix. Never reassign slots.
+             var hand = simulator.State.GetPlayerCombatState(player).Hand.Cards;
+             if (hand.Count > spec.Options.Count)
+             {
+-                var current = hand.Where(c => c.Preview.IsTransformable).ToArray();
++                var current = request.Effect == PlanChoiceEffect.Transform
++                    ? hand.Where(c => c.Preview.IsTransformable).ToArray() : hand.ToArray();
+                 if (current.Length > spec.Options.Count && current.Take(spec.Options.Count)
+                     .SequenceEqual(spec.Options, ReferenceEqualityComparer.Instance))
+                 {
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/PlanReplayState.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/PlanReplayState.cs
+@@ -234,7 +234,9 @@
+     private static string? PileDifference(Card[] expected, SimCardPile native)
+     {
+         if (expected.Length != native.Cards.Count)
+-            return $"{native.Type} count ({expected.Length}/{native.Cards.Count})";
++            return $"{native.Type} count ({expected.Length}/{native.Cards.Count})" +
++                (Environment.GetEnvironmentVariable("COOP_BATCH_EVENTS") == null ? "" :
++                 $", expected [{string.Join(", ", expected.Select(c => c.Definition.Entry))}]");
+         for (int i = 0; i < expected.Length; i++)
+             if (CardDifference(in expected[i], native.Cards[i].Preview) is {} difference)
+                 return $"{native.Type} slot {i + 1} {difference}";
+--- a/src/CoopBots.Kernel/Vendor/Prediction/DeathPowerSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/DeathPowerSupport.cs
+@@ -14,8 +14,7 @@
+     /// </summary>
+     /// <remarks>
+     /// 补货、寄生和惊吓都会生成主要敌人，结算完成前应保留战斗。
+-    /// 补货和惊吓在 AfterDeath 镜像内、旧个体移出阵容前生成替补；寄生仍由
+-    /// <see cref="CorePowerSupport.ApplyEnemyDeathPowers" /> 的领域清理结算。
++    /// 三种效果均在 AfterDeath 中、旧个体离开阵容前生成替补。
+     ///
+     /// 幻象和重接不在这里：它们复活的是同一个个体，走的是
+     /// <c>SimulatedCombatState.RevivingEnemyHp</c> 那条既有的有效生命路径。
+@@ -73,18 +72,6 @@
+                 case IllusionPower:
+                     combat.BeginIllusionRevive(dead);
+                     break;
+-                case InfestedPower:
+-                    for (int index = 0; index < 4; index++)
+-                    {
+-                        int slotIndex = index + 1;
+-                        MonsterSpawnSupport.Spawn<Wriggler>(
+-                            simulator,
+-                            combat,
+-                            dead,
+-                            $"wriggler{slotIndex}",
+-                            configure: wriggler => wriggler.StartStunned = true);
+-                    }
+-                    break;
+                 case ReattachPower:
+                     combat.BeginReattach(simulator, dead);
+                     break;
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Death/AfterDeathMirrors.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Death/AfterDeathMirrors.cs
+@@ -36,6 +36,16 @@
+     private static Registry CreateRegistry()
+     {
+         var registry = new Registry(AfterDeath);
++        // Native Infested spawns before the killing card continues.
++        // Cold Snap can immediately evoke a charged Dark orb at a new enemy.
++        registry.Register<InfestedPower>((power, c) =>
++        {
++            if (c.WasRemovalPrevented || power.Owner != c.Creature) return;
++            var combat = (SimulatedCombatState)c.CombatState;
++            for (int i = 1; i <= 4; i++)
++                MonsterSpawnSupport.Spawn<Wriggler>(c.Simulator, combat, c.Creature,
++                    $"wriggler{i}", configure: wriggler => wriggler.StartStunned = true);
++        });
+         registry.Register<ShowOffPower>((power, c) =>
+         {
+             var combat = (SimulatedCombatState)c.CombatState;
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.CardEventHistory.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.CardEventHistory.cs
+@@ -166,9 +166,9 @@
+         {
+             case BansheesCry bansheesCry:
+             {
+-                int etherealPlays = simulator.History.Entries
+-                    .OfType<CombatPredictionCardPlayFinishedEntry>()
+-                    .Count(entry => entry.WasEthereal && ReferenceEquals(entry.CardPlay.Player, preview.Owner));
++                // A live root already contains earlier rounds. Include them once,
++                // then add finished plays from this simulated continuation.
++                int etherealPlays = CombatHistoryFor(simulator, preview.Owner).EtherealPlays;
+                 bansheesCry.EnergyCost.AddThisCombat(-etherealPlays * bansheesCry.DynamicVars.Energy.IntValue);
+                 break;
+             }
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRegentNecro.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRegentNecro.cs
+@@ -1951,49 +1951,10 @@
+                 return true;
+             }
+ 
++            // The core Tyranny handler also flushes the side-start hooks
++            // before the selected cards leave the hand (Crossbow overflow).
+             case HotPowerId.TyrannyPower:
+-            {
+-                if (ownerSlot != 0 || amount <= 0)
+-                    return true;
+-
+-                if (hook == HotHookMask.ModifyHandDraw)
+-                {
+-                    args.HandDrawCount += amount;
+-                    return true;
+-                }
+-                if (hook == HotHookMask.AfterSideTurnStart && args.Side == HotCombatSide.Player && s.HandCount > 0)
+-                {
+-                    Span<ushort> pickedUids = stackalloc ushort[HotLimits.MaxCards];
+-                    int pickedCount = 0;
+-                    if (s.HandCount <= amount)
+-                    {
+-                        // Vanilla TyrannyPower.cs:36 -> CardSelectCmd.FromHand (CardSelectCmd.cs:677-680):
+-                        // !RequireManualConfirmation && eligibleCount <= MinSelect bypasses selector in Hand order.
+-                        pickedCount = SnapshotPileCardUids(in s, HotPileKind.Hand, pickedUids);
+-                    }
+-                    else
+-                    {
+-                        int picks = Math.Min(amount, HotLimits.MaxChoicesPerAction);
+-                        scratch.BeginChoiceGroup(HotChoiceGroupFlags.Unordered | HotChoiceGroupFlags.MultiPick);
+-                        for (int i = 0; i < picks && pickedCount < s.HandCount; i++)
+-                        {
+-                            if (!HotCombatEngine.RequestChoiceExcluding(ref s, ref cold, scratch, HotChoiceKind.HandCard, 0, 1, 1, pickedUids[..pickedCount], out HotChoiceSelection sel))
+-                                return true;
+-                            if (sel.CardUidOrIndex != 0)
+-                                pickedUids[pickedCount++] = sel.CardUidOrIndex;
+-                        }
+-                        scratch.EndChoiceGroup(ref s, ref cold);
+-                    }
+-                    for (int i = 0; i < pickedCount && !HotCombatEngine.IsOverOrEnding(in s) && !scratch.NeedsChoice; i++)
+-                    {
+-                        int idx = HotCombatEngine.FindCardIndexByUid(in s, HotPileKind.Hand, pickedUids[i]);
+-                        if (idx >= 0)
+-                            HotCombatEngine.ExhaustCard(ref s, ref cold, rules, scratch, idx);
+-                    }
+-                    return true;
+-                }
+-                return true;
+-            }
++                return false;
+ 
+             case HotPowerId.ArsenalPower:
+             {
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCostModifiers.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCostModifiers.cs
+@@ -18,6 +18,10 @@
+     /// Computes CardEnergyCost.GetWithModifiers(CostModifiers.Local).
+     /// </summary>
+     public static int GetLocalEnergyCost(in HotCard card, HotColdSidecar? cold)
++        => card.BaseEnergyCost < 0 ? card.BaseEnergyCost : Math.Max(0, GetRawLocalEnergyCost(in card, cold));
++
++    // Native CardEnergyCost applies all global modifiers before clamping.
++    internal static int GetRawLocalEnergyCost(in HotCard card, HotColdSidecar? cold)
+     {
+         int cost = card.BaseEnergyCost;
+         if (cost < 0 || (card.Flags & HotCardFlags.CostsX) != 0)
+@@ -31,7 +35,7 @@
+                 HotEnergyCostMod[] mods = overflow.EnergyMods;
+                 for (int i = 0; i < mods.Length; i++)
+                     cost = ApplySingleEnergyMod(cost, in mods[i]);
+-                return Math.Max(0, cost);
++                return cost;
+             }
+         }
+ 
+@@ -45,7 +49,7 @@
+                 cost = ApplySingleEnergyMod(cost, in inlineMods[i]);
+         }
+ 
+-        return Math.Max(0, cost);
++        return cost;
+     }
+ 
+     /// <summary>
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.cs
+@@ -427,7 +427,7 @@
+         if (card.BaseEnergyCost < 0)
+             return card.BaseEnergyCost;
+ 
+-        int cost = Math.Max(0, HotCostModifiers.GetLocalEnergyCost(in card, cold));
++        int cost = HotCostModifiers.GetRawLocalEnergyCost(in card, cold);
+         HotCardDef def = rules.Cards[card.CardDefId];
+ 
+         // 1. Early card-self modifiers
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardOnPlayMirrors.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardOnPlayMirrors.cs
+@@ -70,9 +70,9 @@
+                 CardPlay = cardPlay
+             });
+         if (simulator.HasPendingChoice)
+-            simulator.AppendExecutionContinuation(new CardSpecExecutionFrame(card, cardPlay.Target, originalEnemies));
++            simulator.AppendExecutionContinuation(new CardSpecExecutionFrame(card, cardPlay, originalEnemies));
+         else
+-            ApplyRemainingCardSpec(simulator, card, cardPlay.Target, originalEnemies);
++            ApplyRemainingCardSpec(simulator, card, cardPlay, originalEnemies);
+         return result;
+     }
+ 
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardOnPlayMirrors.ExecutionContinuation.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardOnPlayMirrors.ExecutionContinuation.cs
+@@ -1,25 +1,26 @@
+ using CoopBots.Kernel.Vendor.Engine.Common;
+ using CoopBots.Kernel.Vendor.Engine.InCombat.Simulation;
+ using MegaCrit.Sts2.Core.Entities.Creatures;
++using MegaCrit.Sts2.Core.Entities.Cards;
+ 
+ namespace CoopBots.Kernel.Vendor.Engine.InCombat.Mirrors.Cards.OnPlay;
+ 
+ internal static partial class CardOnPlayMirrors
+ {
+-    private static bool ApplyRemainingCardSpec(CombatPredictionSimulator simulator, PredictedCard card, Creature? target,
++    private static bool ApplyRemainingCardSpec(CombatPredictionSimulator simulator, PredictedCard card, CardPlay play,
+         IReadOnlyList<Creature>? originalEnemies)
+     {
+         using (simulator.BeginExecutionDispatch())
+             if (simulator.State.CombatState is SimulatedCombatState combat)
+-                CardEffectSpecRegistry.Apply(simulator, combat, card, target, originalEnemies);
++                CardEffectSpecRegistry.Apply(simulator, combat, card, play.Target, originalEnemies, play);
+         return !simulator.HasPendingChoice;
+     }
+ 
+-    private sealed record CardSpecExecutionFrame(PredictedCard Card, Creature? Target,
++    private sealed record CardSpecExecutionFrame(PredictedCard Card, CardPlay Play,
+         IReadOnlyList<Creature>? OriginalEnemies) : ICombatPredictionExecutionFrame
+     {
+         public ICombatPredictionExecutionFrame Fork(PredictionForkContext context)
+-            => this with { Card = context.RequireRemap(Card) };
+-        public bool Resume(CombatPredictionSimulator simulator) => ApplyRemainingCardSpec(simulator, Card, Target, OriginalEnemies);
++            => this with { Card = context.RequireRemap(Card), Play = context.RemapOrSelf(Play) };
++        public bool Resume(CombatPredictionSimulator simulator) => ApplyRemainingCardSpec(simulator, Card, Play, OriginalEnemies);
+     }
+ }
+--- a/src/CoopBots.Kernel/Vendor/Prediction/CardEffectSpecRegistry.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/CardEffectSpecRegistry.cs
+@@ -177,7 +177,7 @@
+         SimulatedCombatState combat,
+         PredictedCard playedCard,
+         Creature? target,
+-        IReadOnlyList<Creature>? originalEnemies = null)
++        IReadOnlyList<Creature>? originalEnemies = null, CardPlay? originatingPlay = null)
+     {
+         CardModel card = playedCard.Preview;
+         Creature ownerCreature = playedCard.Preview.Owner.Creature;
+@@ -440,14 +440,14 @@
+             case DeathsDoor when combat.WasDoomAppliedThisTurn(ownerCreature):
+                 for (int index = 0; index < card.DynamicVars.Repeat.IntValue; index++)
+                 {
+-                    simulator.GainBlock(ownerCreature, card.DynamicVars.Block, playedCard, null);
++                    simulator.GainBlock(ownerCreature, card.DynamicVars.Block, playedCard, originatingPlay);
+                     if (simulator.HasPendingChoice)
+                         return true;
+                 }
+                 applied = true;
+                 break;
+             case EvilEye when combat.WasCardExhaustedThisTurn(ownerCreature):
+-                simulator.GainBlock(ownerCreature, card.DynamicVars.Block, playedCard, null);
++                simulator.GainBlock(ownerCreature, card.DynamicVars.Block, playedCard, originatingPlay);
+                 applied = true;
+                 break;
+             case GeneticAlgorithm geneticAlgorithm:
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
+@@ -1383,6 +1383,9 @@
+     {
+         Player player = owner.Player
+             ?? throw new InvalidOperationException("玩家回合开始钩子的持有者没有 Player。");
++        // Draw-triggered attacks can finish combat before personal turn-start
++        // powers resolve. Do not apply Inferno to the already finished fight.
++        if (simulator.IsOverOrEnding) return false;
+         if (TurnStartPowerSupport.TriggerAfterPlayerTurnStart(simulator, this, player, choices))
+         {
+             simulator.AppendExecutionContinuation(new AfterPlayerTurnStartFrame(player));

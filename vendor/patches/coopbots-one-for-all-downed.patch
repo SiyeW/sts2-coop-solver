@@ -1,0 +1,34 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
+@@ -646,8 +646,11 @@
+                     previous.Rules.GetCardDefId(HotCustomCardId.Midnight) != 0;
+                 bool deathChangesCards=deaths>0 && previous.Rules.GetCardDefId(HotCustomCardId.Melancholy)!=0;
+                 bool turnToEnemy = surroundedFacing.HasValue && previous.HasSurrounded;
+-                bool grant = grants && previous.Alive &&
+-                    scratch!.AlliedPowerGrants!.Any(change => change.Target < 0 || change.Target == seat);
++                // OneForAll enumerates CombatState.Players, including downed teammates.
++                // Plot, Yoga and normal team grants only affect living players.
++                bool grant = grants && scratch!.AlliedPowerGrants!.Any(change =>
++                    (change.Target < 0 || change.Target == seat) &&
++                    (previous.Alive || change.Power == HotPowerId.OneForAllPower && change.CardSource));
+                 bool cleanup = removeGuarded || (removeCovered && previous.CoveredBy != 0) ||
+                     (expireCover && (previous.HasIntercept || previous.CoveredBy != 0)) ||
+                     (lostCover & CoopBots.Kernel.TeamCoverState.SeatBit(seat)) != 0;
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
+@@ -1758,11 +1758,12 @@
+             return 0;
+         if (!IsCreatureSlotValid(in s, ownerSlot))
+             return 0;
+-        if ((GetCreatureRef(ref s, ownerSlot).Flags & HotCreatureFlags.Alive) == 0)
+-            return 0;
+-
+         HotPowerDef def = rules.Powers[powerDefId];
+         HotPowerId pid = def.PowerId;
++        if ((GetCreatureRef(ref s, ownerSlot).Flags & HotCreatureFlags.Alive) == 0 &&
++            !(ownerSlot == 0 && pid == HotPowerId.OneForAllPower && isCardSource &&
++              amount > 0 && HotPowerLink.IsRemote(applierSlot)))
++            return 0;
+ 
+         if (!skipPreHooksAndArtifact)
+         {

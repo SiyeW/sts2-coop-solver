@@ -4,6 +4,7 @@
   "route.battle_record": "Catatan pertarungan",
   "route.best_recommendation": "Rekomendasi terbaik",
   "route.original_recommendation": "Aksi yang semula disarankan",
+  "route.actual_action": "Aksi yang dilakukan",
   "compact.error.title": "Kesalahan perhitungan: {0}",
   "compact.error.position": "Posisi tidak dapat dibaca",
   "compact.error.capacity": "Kapasitas simulasi terlampaui",

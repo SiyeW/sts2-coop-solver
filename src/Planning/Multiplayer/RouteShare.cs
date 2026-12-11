@@ -86,6 +86,9 @@ internal sealed class RouteShare
             var packet=ctx.Message;
             if(f.History is {} history && !ValidHistory(history))
                 packet=packet with {Frame=f with {History=null}};
+            if(f.BattleDeviations is {} deviations && (deviations.Any(item=>item?.Expected?.Name==null) ||
+                deviations.Select(item=>item.ActionId).Distinct().Count()!=deviations.Length))
+                packet=packet with {Frame=packet.Frame with {BattleDeviations=null}};
             if(f.PotionMenu is {} menu && (menu.Party==null || menu.Prompts==null ||
                 menu.Party.Any(seat=>seat==null) || menu.Prompts.Any(prompt=>prompt==null ||
                     prompt.Cards?.Any(card=>card==null)==true)))
@@ -232,12 +235,17 @@ internal sealed class RouteShare
             frame=frame with {History=null};
             yield return frame;
         }
-        if(frame.Graphs is not {} graphs || !graphs.Any(round=>round.Graph!=null))yield break;
-        // When the detached window requested a second graph, keep the main
-        // graph first. Each view can still show the verified ordered route.
-        if(graphs.Length>1 && graphs[0].Graph!=null && graphs.Skip(1).Any(round=>round.Graph!=null))
-            yield return frame with {Graphs=graphs.Take(1).Concat(graphs.Skip(1).Select(WithoutGraph)).ToArray()};
-        yield return frame with {Graphs=graphs.Select(WithoutGraph).ToArray()};
+        if(frame.Graphs is {} graphs && graphs.Any(round=>round.Graph!=null))
+        {
+            // When the detached window requested a second graph, keep the main
+            // graph first. Each view can still show the verified ordered route.
+            if(graphs.Length>1 && graphs[0].Graph!=null && graphs.Skip(1).Any(round=>round.Graph!=null))
+                yield return frame with {Graphs=graphs.Take(1).Concat(graphs.Skip(1).Select(WithoutGraph)).ToArray()};
+            frame=frame with {Graphs=graphs.Select(WithoutGraph).ToArray()};
+            yield return frame;
+        }
+        if(frame.BattleDeviations!=null)
+            yield return frame with {BattleDeviations=null};
     }
 
     private static HudRoundGraph WithoutGraph(HudRoundGraph round)=>round.Graph is {} graph?
@@ -312,7 +320,7 @@ internal sealed class RouteShare
                 foreach(var graph in RemainingGraphs(payload,sent))Send(graph);
                 continue;
             }
-            var summary=shown with {Plan=null,Choice="",Pv=null,State="共享路线过大",Warnings=null,SearchError=null,Graphs=null,History=null,
+            var summary=shown with {Plan=null,Choice="",Pv=null,State="共享路线过大",Warnings=null,SearchError=null,Graphs=null,History=null,BattleDeviations=null,
                 Executed=null,PotionMenu=null,BattleCue=null,Opening=shown.Opening is {} o?o with {Options=null}:null,
                 Realtime=shown.Realtime is {} r?r with {Options=null}:null};
             RitsuLibSidecarTypedMessageRegistry.SendToPeer(net,id,data,new(battle,h.Token,++serial,0,HudWire.Send(summary,h.Structured)));

@@ -1,0 +1,1635 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotFoolTarot.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotFoolTarot.cs
+@@ -296,7 +296,8 @@
+                         // STS2 0.114.0 RainShot.cs:65-66: remove AimPower & QuietusPower right after primary arrow hit.
+                         if (primaryHitRan)
+                         {
+-                            ushort aimDefId = rules.GetPowerDefId(HotPowerId.AimPower);
++                            ClearArrowMark(ref s, rules, targetEnemySlot);
++                        ushort aimDefId = rules.GetPowerDefId(HotPowerId.AimPower);
+                             if (aimDefId != 0 && HotCombatEngine.GetPowerAmount(in s, 0, aimDefId) > 0)
+                                 HotCombatEngine.SetPowerAmount(ref s, rules, 0, aimDefId, 0);
+                             ushort quietusDefId = rules.GetPowerDefId(HotPowerId.QuietusPower);
+@@ -319,30 +320,11 @@
+                                 if (slot != targetEnemySlot && (s.Enemies[slot].Vital.Flags & HotCreatureFlags.Alive) != 0)
+                                     others[otherCount++] = slot;
+                             }
+-                            for (int i = 0; i < otherCount && !scratch.NeedsChoice && !HotCombatEngine.IsOverOrEnding(in s) && (s.Player.Flags & HotCreatureFlags.Alive) != 0; i++)
+-                            {
+-                                byte otherSlot = others[i];
+-                                if ((s.Enemies[otherSlot].Vital.Flags & HotCreatureFlags.Alive) == 0)
+-                                    continue;
+-                                playIdx = HotCombatEngine.FindCardIndexByUid(in s, HotPileKind.Play, cardUid);
+-                                if (playIdx < 0)
+-                                    playIdx = HotCombatEngine.FindCardIndexByUidAnyPile(in s, cardUid);
+-                                totalUnblocked += HotCombatEngine.DealDamageInternal(
+-                                    ref s,
+-                                    ref cold,
+-                                    rules,
+-                                    scratch,
+-                                    dealerSlot: 0,
+-                                    targetSlot: (byte)(3 + otherSlot),
+-                                    baseDamage: spreadDmg,
+-                                    isPoweredAttack: true,
+-                                    isUnblockable: false,
+-                                    cardIdx: playIdx,
+-                                    cardDefId: cardDefId,
+-                                    deferKill: true,
+-                                    capOnlyModifiers: true);
+-                                totalPlusOverkill += HotCombatEngine.LastHitTotalPlusOverkill;
+-                            }
++                            playIdx = HotCombatEngine.FindCardIndexByUid(in s, HotPileKind.Play, cardUid);
++                            if (playIdx < 0) playIdx = HotCombatEngine.FindCardIndexByUidAnyPile(in s, cardUid);
++                            totalUnblocked += HotCombatEngine.SettleEnemyGroup(ref s, ref cold, rules, scratch, others[..otherCount],
++                                0, spreadDmg, true, false, playIdx, cardDefId, out int groupTotal, out _, capOnly: true);
++                            totalPlusOverkill += groupTotal;
+                             for (int i = 0; i < otherCount && !scratch.NeedsChoice; i++)
+                             {
+                                 byte otherSlot = others[i];
+@@ -367,6 +349,7 @@
+                             if (playIdx < 0)
+                                 playIdx = HotCombatEngine.FindCardIndexByUidAnyPile(in s, cardUid);
+                             HotCombatEngine.EndAttackContext(ref s, ref cold, rules, scratch, dealerSlot: 0, playIdx, cardDefId, powered: true);
++                    FinishShowOff(ref s, rules, cardDefId);
+                             HotCombatEngine.t_lastAttackUnblockedDamage = totalUnblocked;
+                             HotCombatEngine.t_lastAttackTotalPlusOverkill = totalPlusOverkill;
+                         }
+@@ -708,10 +691,11 @@
+ 
+             case HotCustomCardId.HarmonicShield:
+             {
+-                int calcBase = HotRegentNecro.GetVarInt(in card, def, "CalculationBase", card.UpgradeLevel > 0 ? 6 : 4);
+-                int calcExtra = HotRegentNecro.GetVarInt(in card, def, "CalculationExtra", card.UpgradeLevel > 0 ? 6 : 4);
+-                int blk = calcBase + calcExtra * CountMelodies(in s);
+-                GainPlayedCardBlock(ref s, ref cold, rules, scratch, card.CardUid, cardDefId, blk);
++                int gains = HotRegentNecro.GetVarInt(in card, def, "CalculationBase", 1)
++                    + HotRegentNecro.GetVarInt(in card, def, "CalculationExtra", 1) * CountMelodies(in s);
++                int block = def.GetBlock(card.UpgradeLevel, card.Var1Delta);
++                for (int i = 0; i < gains && !scratch.NeedsChoice && !HotCombatEngine.IsOverOrEnding(in s); i++)
++                    GainPlayedCardBlock(ref s, ref cold, rules, scratch, card.CardUid, cardDefId, block);
+                 return Complete(in s, scratch, out result);
+             }
+ 
+@@ -893,7 +877,7 @@
+ 
+             case HotCustomCardId.Optimism:
+             {
+-                // STS2 0.114.0 Optimism.cs:28-37: exhaust all Sadness in hand (hand order, no RNG), then draw that many cards.
++                // Exhaust all Sadness in hand before drawing Cards per removed copy.
+                 Span<ushort> sadUids = stackalloc ushort[HotLimits.MaxCards];
+                 int sadCount = 0;
+                 for (int i = 0; i < s.HandCount; i++)
+@@ -909,7 +893,7 @@
+                         HotCombatEngine.ExhaustCard(ref s, ref cold, rules, scratch, idx);
+                 }
+                 if (!scratch.NeedsChoice && sadCount > 0)
+-                    HotCombatEngine.DrawCards(ref s, ref cold, rules, scratch, sadCount, fromHandDraw: false);
++                    HotCombatEngine.DrawCards(ref s, ref cold, rules, scratch, sadCount * HotRegentNecro.GetVarInt(in card, def, "Cards", card.UpgradeLevel > 0 ? 2 : 1), fromHandDraw: false);
+                 return Complete(in s, scratch, out result);
+             }
+ 
+@@ -1006,7 +990,7 @@
+                 if (!scratch.NeedsChoice && !HotCombatEngine.IsOverOrEnding(in s))
+                 {
+                     ushort showOffPowerId = rules.GetPowerDefId(HotPowerId.ShowOffPower);
+-                    int growthAmt = HotRegentNecro.GetVarInt(in card, def, "ShowOffPower", 2);
++                    int growthAmt = HotRegentNecro.GetVarInt(in card, def, "ShowOffPower", 3);
+                     if (showOffPowerId != 0)
+                         HotCombatEngine.AddPowerInstance(ref s, rules, ownerSlot: 0, applierSlot: 0, powerDefId: showOffPowerId, amount: growthAmt, auxCardUid: card.CardUid);
+                 }
+@@ -1029,17 +1013,22 @@
+ 
+             case HotCustomCardId.SteadyCadence:
+             {
+-                if (HotCombatEngine.IsValidEnemyTarget(in s, targetEnemySlot))
+-                {
+-                    int dmg = def.GetDamage(card.UpgradeLevel, card.Var0Delta);
+-                    ExecutePlayedCardSingleAttack(ref s, ref cold, rules, scratch, card.CardUid, cardDefId, targetEnemySlot, dmg, hits: 1);
+-                    if (scratch.NeedsChoice)
+-                        return PauseForChoice(in s, out result);
+-                }
+-                int drawCount = HotRegentNecro.GetVarInt(in card, def, "CalculationBase", 1)
++                int drawCount = HotRegentNecro.GetVarInt(in card, def, "CalculationBase", 0)
+                     + HotRegentNecro.GetVarInt(in card, def, "CalculationExtra", 1) * CountMelodies(in s);
+                 if (drawCount > 0)
+                     HotCombatEngine.DrawCards(ref s, ref cold, rules, scratch, drawCount, fromHandDraw: false);
++                if (!scratch.NeedsChoice)
++                {
++                    for (int m = 0; m < 3; m++)
++                    {
++                        s.Fool.MelodyStarted[m] = 0;
++                        s.Fool.FirstPlayCardUid[m] = 0;
++                    }
++                    int lullaby = HotCombatEngine.FindPowerIndex(in s, 0, rules.GetPowerDefId(HotPowerId.LullabyPower));
++                    if (lullaby >= 0) s.Powers[lullaby].Flags &= ~HotPowerFlags.BoolAux;
++                    byte slot = rules.GetRelicStateSlot(HotRelicId.ConductorsBaton);
++                    if (slot < s.RelicStateCount) s.RelicStates[slot].Current = 0;
++                }
+                 return Complete(in s, scratch, out result);
+             }
+ 
+@@ -1107,29 +1096,11 @@
+                             if ((s.Enemies[slot].Vital.Flags & HotCreatureFlags.Alive) != 0)
+                                 targets[targetCount++] = slot;
+                         }
+-                        for (int i = 0; i < targetCount && !scratch.NeedsChoice && !HotCombatEngine.IsOverOrEnding(in s) && (s.Player.Flags & HotCreatureFlags.Alive) != 0; i++)
+-                        {
+-                            byte enemySlot = targets[i];
+-                            if ((s.Enemies[enemySlot].Vital.Flags & HotCreatureFlags.Alive) == 0)
+-                                continue;
+-                            playIdx = HotCombatEngine.FindCardIndexByUid(in s, HotPileKind.Play, cardUid);
+-                            if (playIdx < 0)
+-                                playIdx = HotCombatEngine.FindCardIndexByUidAnyPile(in s, cardUid);
+-                            totalUnblocked += HotCombatEngine.DealDamageInternal(
+-                                ref s,
+-                                ref cold,
+-                                rules,
+-                                scratch,
+-                                dealerSlot: 0,
+-                                targetSlot: (byte)(3 + enemySlot),
+-                                baseDamage: onKill,
+-                                isPoweredAttack: true,
+-                                isUnblockable: false,
+-                                cardIdx: playIdx,
+-                                cardDefId: cardDefId,
+-                                deferKill: true);
+-                            totalPlusOverkill += HotCombatEngine.LastHitTotalPlusOverkill;
+-                        }
++                        playIdx = HotCombatEngine.FindCardIndexByUid(in s, HotPileKind.Play, cardUid);
++                        if (playIdx < 0) playIdx = HotCombatEngine.FindCardIndexByUidAnyPile(in s, cardUid);
++                        totalUnblocked += HotCombatEngine.SettleEnemyGroup(ref s, ref cold, rules, scratch, targets[..targetCount],
++                            0, onKill, true, false, playIdx, cardDefId, out int groupTotal, out _, capOnly: false);
++                        totalPlusOverkill += groupTotal;
+                         for (int i = 0; i < targetCount && !scratch.NeedsChoice; i++)
+                         {
+                             byte enemySlot = targets[i];
+@@ -1751,21 +1722,21 @@
+                 if (ownerSlot != 0 || amount <= 0)
+                     return true;
+ 
+-                if (hook == HotHookMask.AfterDeath && args.TargetSlot >= 3)
+-                {
+-                    if (HotCombatEngine.ShouldEnemyDeathTriggerFatal(in s, rules, args.TargetSlot - 3))
++                if (power.Aux0 != 0 && args.CardDefId == power.Aux0)
++                {
++                    if (hook == HotHookMask.AfterDeath && args.TargetSlot >= 3 &&
++                        HotCombatEngine.GetPowerAmountById(in s, rules, args.TargetSlot, HotPowerId.IllusionPower) <= 0 &&
++                        HotCombatEngine.ShouldEnemyDeathTriggerFatal(in s, rules, args.TargetSlot - 3, allowMinion: true))
+                     {
+                         GrowShowOffFromPower(ref s, rules, powerIdx);
+                         HotCombatEngine.RemovePowerAt(ref s, powerIdx);
+                         s.ActiveHookMask = HotCombatEngine.RecomputeActiveHookMask(in s, rules);
+                     }
+-                    return true;
+-                }
+-                if (hook == HotHookMask.AfterTurnEnd && args.Side == HotCombatSide.Player)
+-                {
+-                    HotCombatEngine.RemovePowerAt(ref s, powerIdx);
+-                    s.ActiveHookMask = HotCombatEngine.RecomputeActiveHookMask(in s, rules);
+-                    return true;
++                    else if (hook == HotHookMask.AfterCardPlayed && args.ActorSlot == 0)
++                    {
++                        HotCombatEngine.RemovePowerAt(ref s, powerIdx);
++                        s.ActiveHookMask = HotCombatEngine.RecomputeActiveHookMask(in s, rules);
++                    }
+                 }
+                 return true;
+             }
+@@ -2085,11 +2056,6 @@
+                     HotCombatEngine.SetPowerAmount(ref s, rules, 0, power.PowerDefId, amount - 1);
+                     return true;
+                 }
+-                if (hook == HotHookMask.AfterTurnEnd && args.Side == HotCombatSide.Player)
+-                {
+-                    HotCombatEngine.SetPowerAmount(ref s, rules, 0, power.PowerDefId, 0);
+-                    return true;
+-                }
+                 return true;
+             }
+ 
+@@ -2117,7 +2083,7 @@
+                                 int firstCount = 0;
+                                 for (int m = 0; m < 3; m++)
+                                 {
+-                                    if ((mask & (1 << m)) != 0 && s.Fool.MelodyStarted[m] == 1)
++                                    if ((mask & (1 << m)) != 0 && IsFirstMelodyPlayIdentity(in s, in args, m))
+                                         firstCount++;
+                                 }
+                                 if (firstCount > 0)
+@@ -2143,7 +2109,7 @@
+                             {
+                                 // 0.113.1 ViolentChordPower.cs:23-27: Wah only, MelodyCmd.IsFirstPlayThisTurn (identity check).
+                                 if ((mask & MelodyWahBit) != 0 && IsFirstMelodyPlayIdentity(in s, in args, melodyIdx: 0))
+-                                    HotCombatEngine.DamageAllEnemies(ref s, ref cold, rules, scratch, 0, amount, isPoweredAttack: false);
++                                    HotCombatEngine.DamageRandomEnemy(ref s, ref cold, rules, scratch, 0, amount, isPoweredAttack: false);
+                                 break;
+                             }
+                         }
+@@ -2173,9 +2139,6 @@
+ 
+             case HotPowerId.TunePower:
+             {
+-                // STS2 0.114.0 TunePower.cs:21-45: on first Ki melody play this turn (MelodyCmd.IsFirstPlayThisTurn),
+-                // upgrades Amount random upgradable cards in hand via TakeRandom(Amount, CombatCardSelection)
+-                // (UnstableShuffle without prior sort; unconditionally consumes 1 NextULong even when 0 upgradable).
+                 if (hook == HotHookMask.AfterCardPlayed
+                     && ownerSlot == 0
+                     && args.ActorSlot == 0
+@@ -2184,23 +2147,7 @@
+                     && (rules.Cards[args.CardDefId].MelodyTagMask & MelodyKiBit) != 0
+                     && IsFirstMelodyPlayIdentity(in s, in args, melodyIdx: 2))
+                 {
+-                    Span<int> upgradableIndices = stackalloc int[HotLimits.MaxCards];
+-                    int upgCount = 0;
+-                    for (int i = 0; i < s.HandCount; i++)
+-                    {
+-                        ref readonly HotCard hc = ref s.Cards[i];
+-                        ushort defId = hc.CardDefId;
+-                        if (defId > 0 && defId < rules.Cards.Length
+-                            && hc.UpgradeLevel < rules.Cards[defId].MaxUpgradeLevel
+-                            && hc.UpgradeLevel < byte.MaxValue)
+-                        {
+-                            upgradableIndices[upgCount++] = i;
+-                        }
+-                    }
+-                    HotRng.UnstableShuffle(upgradableIndices[..upgCount], ref s.Rng[(int)HotRngStream.CombatCardSelection]);
+-                    int toUpgrade = Math.Min(amount, upgCount);
+-                    for (int i = 0; i < toUpgrade; i++)
+-                        HotCombatEngine.UpgradeCard(ref s, rules, upgradableIndices[i], ref cold);
++                    HotCombatEngine.ApplyPowerById(ref s, ref cold, rules, scratch, 0, 0, HotPowerId.AimPower, amount);
+                 }
+                 return true;
+             }
+@@ -2214,11 +2161,6 @@
+                     && amount > 0)
+                 {
+                     args.DecimalMultiplier *= 1m + (decimal)amount / 100m;
+-                    return true;
+-                }
+-                if (hook == HotHookMask.AfterTurnEnd && args.Side == HotCombatSide.Player && amount > 0)
+-                {
+-                    HotCombatEngine.SetPowerAmount(ref s, rules, ownerSlot, power.PowerDefId, 0);
+                     return true;
+                 }
+                 return true;
+@@ -2567,38 +2509,36 @@
+     /// Invoked by <see cref="HotMonsters.HandleEnemyDeathEffect"/> on fatal enemy death:
+     /// triggers <c>ShowOffPower</c> permanent growth and dislodges all arrows impaled in the dead enemy.
+     /// </summary>
+-    internal static void OnEnemyFatalDeath(
+-        ref CombatHotState s,
+-        ref HotColdSidecar? cold,
+-        HotRules rules,
+-        HotExecScratch scratch,
+-        int enemySlot)
+-    {
+-        // 1. Trigger and remove ShowOffPower instances on player (ShowOffPower.cs:36-44).
+-        ushort showOffPowerId = rules.GetPowerDefId(HotPowerId.ShowOffPower);
+-        if (showOffPowerId != 0)
+-        {
+-            bool removedAny = false;
+-            for (int i = s.PowerCount - 1; i >= 0; i--)
+-            {
+-                if (s.Powers[i].OwnerSlot == 0 && s.Powers[i].PowerDefId == showOffPowerId && s.Powers[i].Amount > 0)
+-                {
+-                    GrowShowOffFromPower(ref s, rules, i);
+-                    HotCombatEngine.RemovePowerAt(ref s, i);
+-                    removedAny = true;
+-                }
+-            }
+-            if (removedAny)
+-                s.ActiveHookMask = HotCombatEngine.RecomputeActiveHookMask(in s, rules);
+-        }
+-
+-        // 2. Dislodge all arrows impaled on the dead enemy.
+-        DislodgeAllArrowsFromEnemy(ref s, ref cold, rules, scratch, enemySlot, sourceCardDefId: 0);
+-    }
+-
+-    /// <summary>
+-    /// Retrieves any non-impaled <see cref="PackedArrowStatus.Away"/> arrows back to <see cref="PackedArrowStatus.Retrieved"/>.
+-    /// </summary>
++    internal static void GrantCompostForAllyDeath(ref CombatHotState s, ref HotColdSidecar? cold, HotRules rules, HotExecScratch scratch)
++    {
++        int amount = HotCombatEngine.GetPowerAmountById(in s, rules, 0, HotPowerId.CompostPower);
++        if (amount <= 0 || (s.Player.Flags & HotCreatureFlags.Alive) == 0) return;
++        HotTeamState.ApplyToLivingPlayers(ref s, ref cold, rules, scratch, amount,
++            static (ref CombatHotState player, ref HotColdSidecar? _, HotRules playerRules,
++                HotExecScratch __, int energy) => HotCombatEngine.GainEnergy(ref player, playerRules, energy));
++    }
++
++    private static void ClearArrowMark(ref CombatHotState s, HotRules rules, int enemy)
++    {
++        ushort mark = rules.GetPowerDefId(HotPowerId.DislikeYouPower);
++        if (mark != 0 && (uint)enemy < s.EnemyCount)
++            HotCombatEngine.SetPowerAmount(ref s, rules, (byte)(3 + enemy), mark, 0);
++    }
++
++    private static void FinishShowOff(ref CombatHotState s, HotRules rules, ushort source)
++    {
++        ushort id = rules.GetPowerDefId(HotPowerId.ShowOffPower);
++        if (id == 0 || source == 0) return;
++        bool changed = false;
++        for (int i = s.PowerCount - 1; i >= 0; i--)
++        {
++            if (s.Powers[i].OwnerSlot != 0 || s.Powers[i].PowerDefId != id || s.Powers[i].Aux0 != source) continue;
++            HotCombatEngine.RemovePowerAt(ref s, i);
++            changed = true;
++        }
++        if (changed) s.ActiveHookMask = HotCombatEngine.RecomputeActiveHookMask(in s, rules);
++    }
++
+     internal static void RetrieveArrowsForNewTurn(ref CombatHotState s)
+     {
+         int n = s.ArrowCount;
+@@ -2666,7 +2606,14 @@
+         }
+ 
+         if (arrowIdx >= 0)
++        {
+             s.Fool.Arrows[arrowIdx] = PackArrow(PackedArrowStatus.Away, impaledEnemySlot: -1);
++            ushort show = rules.GetPowerDefId(HotPowerId.ShowOffPower);
++            if (show != 0 && sourceCardDefId != 0)
++                for (int i = 0; i < s.PowerCount; i++)
++                    if (s.Powers[i].OwnerSlot == 0 && s.Powers[i].PowerDefId == show && s.Powers[i].Aux0 == 0)
++                        s.Powers[i].Aux0 = sourceCardDefId;
++        }
+ 
+         // AfterArrowShot listeners:
+         // 1. WhistlingArrows in Discard moves to Hand (snapshot UIDs before mutating piles).
+@@ -2744,6 +2691,11 @@
+                 baseDamage: baseDamage,
+                 hits: hits,
+                 powered: true);
++            if (!scratch.NeedsChoice)
++            {
++                ClearArrowMark(ref s, rules, targetEnemySlot);
++                FinishShowOff(ref s, rules, sourceCardDefId);
++            }
+         }
+         finally
+         {
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/FoolCardMirrors.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/FoolCardMirrors.cs
+@@ -43,10 +43,11 @@
+             + card.DynamicVars.CalculationExtra.IntValue * ((SimulatedCombatState)c.CombatState).MelodyCount(card.Owner)));
+         registry.Register<HarmonicShield>((card, c) =>
+         {
+-            var variable = card.DynamicVars.CalculatedBlock;
+-            decimal block = card.DynamicVars.CalculationBase.BaseValue + card.DynamicVars.CalculationExtra.BaseValue
++            int gains = card.DynamicVars.CalculationBase.IntValue + card.DynamicVars.CalculationExtra.IntValue
+                 * ((SimulatedCombatState)c.CombatState).MelodyCount(card.Owner);
+-            c.Simulator.GainBlock(card.Owner.Creature, block, variable.Props, c.Card, c.CardPlay);
++            for (int i = 0; i < gains && !c.Simulator.HasPendingChoice && !c.Simulator.IsOverOrEnding; i++)
++                c.Simulator.GainBlock(card.Owner.Creature, card.DynamicVars.Block.BaseValue,
++                    card.DynamicVars.Block.Props, c.Card, c.CardPlay);
+         });
+         registry.Register<Enrapture>(Play);
+         registry.Register<SelfDeprecate>(Play);
+@@ -87,7 +88,7 @@
+         OwnerPower<SerratedArrows, SerratedArrowsPower>(registry, "SerratedArrowsPower");
+         OwnerPower<Simpleton, SimpletonPower>(registry, "SimpletonPower");
+         OwnerPower<SongPath, SongPathPower>(registry, "SongPathPower");
+-        OwnerPower<Tune, TunePower>(registry, "Cards");
++        OwnerPower<Tune, TunePower>(registry, "TunePower");
+         OwnerPower<ViolentChord, ViolentChordPower>(registry, "ViolentChordPower");
+         OwnerPower<Yah, YahPower>(registry, "Energy");
+         OwnerPower<ExplosiveArrows, ExplosiveArrowsPower>(registry, "ExplosiveArrowsPower");
+@@ -176,10 +177,10 @@
+             || ((SimulatedCombatState)c.CombatState).PlayedMelody(card.Owner, CardTag.Ki) ? 2 : 1));
+         registry.Register<SteadyCadence>((card, c) =>
+         {
+-            c.AttackSingle();
+-            if (!c.Simulator.HasPendingChoice)
+-                c.Simulator.Draw(card.Owner, card.DynamicVars.CalculationBase.IntValue
+-                    + card.DynamicVars.CalculationExtra.IntValue * ((SimulatedCombatState)c.CombatState).MelodyCount(card.Owner));
++            var combat = (SimulatedCombatState)c.CombatState;
++            c.Simulator.Draw(card.Owner, card.DynamicVars.CalculationBase.IntValue
++                + card.DynamicVars.CalculationExtra.IntValue * combat.MelodyCount(card.Owner));
++            if (!c.Simulator.HasPendingChoice) combat.LoseMelodies(card.Owner, c.Simulator);
+         });
+     }
+ 
+@@ -225,7 +226,7 @@
+             case Optimism:
+                 var removed = c.OwnerState.Hand.Cards.Where(candidate => candidate.Preview is Sadness).ToArray();
+                 foreach (var candidate in removed) { sim.Exhaust(candidate); if (sim.HasPendingChoice) return; }
+-                if (removed.Length > 0) sim.Draw(owner, removed.Length);
++                if (removed.Length > 0) sim.Draw(owner, removed.Length * card.DynamicVars.Cards.IntValue);
+                 break;
+             case BrightenUp:
+                 Generate<Sadness>(card.DynamicVars["Sadness"].IntValue);
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.Melodies.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.Melodies.cs
+@@ -1,5 +1,8 @@
+ // Adapted from CombatSolver v0.51.9 (Torch1230 and contributors, MIT).
+ using System.Text;
++using MegaCrit.Sts2.Core.Models.Powers;
++using MegaCrit.Sts2.Core.Models.Relics;
++using CoopBots.Kernel.Vendor.Engine.InCombat.Mirrors.Hooks.Card;
+ using CoopBots.Kernel.Vendor.Engine.Common;
+ using MegaCrit.Sts2.Core.Combat;
+ using MegaCrit.Sts2.Core.Combat.History.Entries;
+@@ -40,10 +43,30 @@
+         _rootSadnessCounts = CombatManager.Instance.History.Entries.OfType<CardGeneratedEntry>()
+             .Where(entry => entry.Creator != null && entry.Card is Sadness)
+             .GroupBy(entry => entry.Creator!).ToDictionary(group => group.Key, group => group.Count());
+-        foreach (var entry in _rootHistory.CardPlaysStarted)
+-            if (entry.HappenedThisTurn(combat)) RecordMelodyStarted(entry.CardPlay);
++        foreach (var entry in CombatManager.Instance.History.Entries)
++        {
++            if (!entry.HappenedThisTurn(combat)) continue;
++            if (entry is CardPlayStartedEntry started) RecordMelodyStarted(started.CardPlay);
++            else if (entry is MelodiesLostEntry && entry.Actor?.Player is { } player) ClearMelodyTags(player);
++        }
+         foreach (var entry in _rootHistory.CardPlaysFinished)
+             if (entry.HappenedThisTurn(combat)) RecordMelodyFinished(entry.CardPlay);
++    }
++
++    private void ClearMelodyTags(Player player)
++    {
++        if (_melodies?.GetValueOrDefault(player) is not { } state) return;
++        Array.Clear(state.Started);
++        Array.Clear(state.First);
++    }
++
++    internal void LoseMelodies(Player player, Engine.InCombat.Simulation.CombatPredictionSimulator simulator)
++    {
++        ClearMelodyTags(player);
++        if (GetPower<LullabyPower>(player.Creature) is { } lullaby)
++            simulator.StateStore.Get<FoolTurnTriggerState>(lullaby).Triggered = false;
++        foreach (var baton in RelicsOf(player).OfType<ConductorsBaton>().Where(r => !r.IsMelted))
++            simulator.StateStore.Get<FoolTurnTriggerState>(baton).Triggered = false;
+     }
+ 
+     private void RecordMelodyStarted(CardPlay play)
+@@ -106,7 +129,9 @@
+     internal static void AppendLiveMelodyState(StringBuilder text, Player player, CombatState combat)
+     {
+         var history = CombatManager.Instance.History;
+-        var started = history.CardPlaysStarted.Where(entry => entry.HappenedThisTurn(combat) && entry.CardPlay.Player == player).ToArray();
++        var started = history.Entries.Reverse()
++            .TakeWhile(entry => entry is not MelodiesLostEntry || entry.Actor != player.Creature || !entry.HappenedThisTurn(combat))
++            .OfType<CardPlayStartedEntry>().Where(entry => entry.HappenedThisTurn(combat) && entry.CardPlay.Player == player).ToArray();
+         var finished = history.CardPlaysFinished.Where(entry => entry.HappenedThisTurn(combat) && entry.CardPlay.Player == player).ToArray();
+         AppendMelodyState(text, MelodyTags.Select(tag => started.Count(entry => entry.CardPlay.Card.Tags.Contains(tag))).ToArray(),
+             MelodyTags.Select(tag => finished.Count(entry => entry.CardPlay.Card.Tags.Contains(tag))).ToArray(),
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotRootBuilder.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotRootBuilder.cs
+@@ -1899,6 +1899,9 @@
+                     }
+                     break;
+ 
++                case MelodiesLostEntry lost when thisTurn && lost.Actor == player.Creature:
++                    Array.Clear(melodyStarted);
++                    break;
+                 case CardPlayStartedEntry started:
+                     if (started.CardPlay.Card is BrightestFlame)
+                         brightestFlameMaxHp += started.CardPlay.Card.DynamicVars.MaxHp.IntValue;
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.CardPlay.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.CardPlay.cs
+@@ -1498,7 +1498,8 @@
+             case HotCustomCardId.KnowThyPlace:
+             case HotCustomCardId.Mimic:
+             case HotCustomCardId.Mirage:
+-            case HotCustomCardId.Optimism:
++            case HotCustomCardId.LockedIn:
++            case HotCustomCardId.SteadyCadence:
+             case HotCustomCardId.Prolong:
+             case HotCustomCardId.Rainbow:
+             case HotCustomCardId.Recall:
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Card/AfterCardPlayedMirrors.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Card/AfterCardPlayedMirrors.cs
+@@ -95,7 +95,17 @@
+         {
+             if (c.CardPlay.Player.Creature == power.Owner
+                 && ((SimulatedCombatState)c.CombatState).IsFirstMelodyPlay(c.CardPlay, CardTag.Wah))
+-                c.Simulator.Damage(c.State.HittableEnemies.ToArray(), power.Amount, ValueProp.Unpowered, power.Owner);
++            {
++                var target = c.Rng.CombatTargets.NextItem(c.State.HittableEnemies);
++                if (target != null) c.Simulator.Damage(target, power.Amount, ValueProp.Unpowered, power.Owner);
++            }
++        });
++        registry.Register<ShowOffPower>((power, c) =>
++        {
++            var state = c.StateStore.Get<ArrowPlayState>(power);
++            if (state.Source?.References(c.CardPlay.Card) != true) return;
++            state.Clear();
++            ((SimulatedCombatState)c.CombatState).SetPowerAmount(power, 0);
+         });
+         registry.Register<LullabyPower>(FoolPowerHooks.AfterLullaby);
+         registry.Register<ConductorsBaton>((relic, c) =>
+@@ -118,8 +128,7 @@
+         {
+             if (c.CardPlay.Player.Creature != power.Owner || !((SimulatedCombatState)c.CombatState).IsFirstMelodyPlay(c.CardPlay, CardTag.Ki))
+                 return;
+-            var cards = c.State.GetPlayerCombatState(c.CardPlay.Player).Hand.Cards.Where(card => card.Preview.IsUpgradable);
+-            foreach (var card in cards.TakeRandom(power.Amount, c.Rng.CombatCardSelection)) card.Upgrade();
++            ((SimulatedCombatState)c.CombatState).Apply<AimPower>(power.Owner, power.Amount, power.Owner);
+         });
+ 
+         registry.RegisterIgnored<Play20CardsSingleTurnAchievement>();
+@@ -377,8 +386,8 @@
+                 || card.Preview.BaseStarCost > 0)
+             .ToList();
+         bool CostsResources(PredictedCard card) =>
+-            card.GetEnergyCostWithModifiers(context.Simulator, playerState) > 0 ||
+-            card.GetStarCostWithModifiers(context.Simulator, playerState) > 0;
++            !card.Preview.EnergyCost.CostsX && card.GetEnergyCostWithModifiers(context.Simulator, playerState) > 0 ||
++            !card.Preview.HasStarCostX && card.GetStarCostWithModifiers(context.Simulator, playerState) > 0;
+ 
+         var rng = context.Rng.CombatCardSelection;
+         var selectedCard = rng.NextItem(naturallyCostly.Where(CostsResources))
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Card/FoolPowerHooks.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Card/FoolPowerHooks.cs
+@@ -34,7 +34,7 @@
+         var player = context.CardPlay.Player;
+         if (player.Creature != power.Owner) return;
+         var combat = (SimulatedCombatState)context.CombatState;
+-        int count = SimulatedCombatState.MelodyTags.Count(tag => context.CardPlay.Card.Tags.Contains(tag) && combat.MelodyStartedCount(player, tag) == 1) * power.Amount;
++        int count = SimulatedCombatState.MelodyTags.Count(tag => context.CardPlay.Card.Tags.Contains(tag) && combat.IsFirstMelodyPlay(context.CardPlay, tag)) * power.Amount;
+         if (count == 0) return;
+         if (autoPlay) context.Simulator.AutoPlayFromDrawPile(player, count, CardPilePosition.Top);
+         else context.Simulator.Draw(player, count);
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotCatalog.Powers.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotCatalog.Powers.cs
+@@ -122,7 +122,7 @@
+         arr[(int)HotPowerId.DexterityPower] = new(HotPowerId.DexterityPower, "DEXTERITY_POWER", HotPowerDomain.Core, PowerType.Buff, PowerStackType.Counter, HotHookMask.ModifyBlockAdditive, false, false, false, 18);
+         arr[(int)HotPowerId.DieForYouPower] = new(HotPowerId.DieForYouPower, "DIE_FOR_YOU_POWER", HotPowerDomain.Core, PowerType.Buff, PowerStackType.Single, HotHookMask.BeforeDamageReceived | HotHookMask.AfterDeath, false, false, false, 0);
+         arr[(int)HotPowerId.DisintegrationPower] = new(HotPowerId.DisintegrationPower, "DISINTEGRATION_POWER", HotPowerDomain.Core, PowerType.Debuff, PowerStackType.Counter, HotHookMask.AfterTurnEnd, false, false, false, 0);
+-        arr[(int)HotPowerId.DislikeYouPower] = new(HotPowerId.DislikeYouPower, "DISLIKE_YOU_POWER", HotPowerDomain.Fool, PowerType.Debuff, PowerStackType.Counter, HotHookMask.ModifyDamageMultiplicative | HotHookMask.AfterTurnEnd, false, false, false, 0);
++        arr[(int)HotPowerId.DislikeYouPower] = new(HotPowerId.DislikeYouPower, "DISLIKE_YOU_POWER", HotPowerDomain.Fool, PowerType.Debuff, PowerStackType.Counter, HotHookMask.ModifyDamageMultiplicative, false, false, false, 0);
+         arr[(int)HotPowerId.DoomPower] = new(HotPowerId.DoomPower, "DOOM_POWER", HotPowerDomain.Necrobinder, PowerType.Debuff, PowerStackType.Counter, HotHookMask.BeforeTurnEnd | HotHookMask.AfterTurnEnd, false, false, false, 12);
+         arr[(int)HotPowerId.DoubleDamagePower] = new(HotPowerId.DoubleDamagePower, "DOUBLE_DAMAGE_POWER", HotPowerDomain.Core, PowerType.Buff, PowerStackType.Counter, HotHookMask.ModifyDamageMultiplicative | HotHookMask.AfterTurnEnd, false, false, false, 22);
+ #if COOPSOLVER_GAME_STABLE
+@@ -209,7 +209,7 @@
+             | HotHookMask.AfterCardPlayed
+ #endif
+             , false, false, false, 18);
+-        arr[(int)HotPowerId.KiVersePower] = new(HotPowerId.KiVersePower, "KI_VERSE_POWER", HotPowerDomain.Fool, PowerType.Buff, PowerStackType.Counter, HotHookMask.ModifyCardPlayCount | HotHookMask.AfterTurnEnd, false, false, false, 12);
++        arr[(int)HotPowerId.KiVersePower] = new(HotPowerId.KiVersePower, "KI_VERSE_POWER", HotPowerDomain.Fool, PowerType.Buff, PowerStackType.Counter, HotHookMask.ModifyCardPlayCount, false, false, false, 12);
+         arr[(int)HotPowerId.KnockdownPower] = new(HotPowerId.KnockdownPower, "KNOCKDOWN_POWER", HotPowerDomain.Core, PowerType.Debuff, PowerStackType.Counter, HotHookMask.ModifyDamageMultiplicative | HotHookMask.AfterTurnEnd, false, false, false, 0);
+         arr[(int)HotPowerId.LagavulinMatriarchDominionPower] = new(HotPowerId.LagavulinMatriarchDominionPower, "LAGAVULIN_MATRIARCH_DOMINION_POWER", HotPowerDomain.Core, PowerType.Debuff, PowerStackType.Single, HotHookMask.AfterTurnEnd, false, false, false, 0);
+         arr[(int)HotPowerId.LeadershipPower] = new(HotPowerId.LeadershipPower, "LEADERSHIP_POWER", HotPowerDomain.Core, PowerType.Buff, PowerStackType.Counter, HotHookMask.ModifyDamageAdditive, false, false, false, 0);
+@@ -287,7 +287,7 @@
+         arr[(int)HotPowerId.ShacklingPotionPower] = new(HotPowerId.ShacklingPotionPower, "SHACKLING_POTION_POWER", HotPowerDomain.Core, PowerType.Debuff, PowerStackType.Counter, HotHookMask.AfterTurnEnd, false, false, false, 0);
+         arr[(int)HotPowerId.ShadowStepPower] = new(HotPowerId.ShadowStepPower, "SHADOW_STEP_POWER", HotPowerDomain.Core, PowerType.Buff, PowerStackType.Counter, HotHookMask.AfterSideTurnStart, false, false, false, 16);
+         arr[(int)HotPowerId.ShadowmeldPower] = new(HotPowerId.ShadowmeldPower, "SHADOWMELD_POWER", HotPowerDomain.Core, PowerType.Buff, PowerStackType.Counter, HotHookMask.ModifyBlockMultiplicative | HotHookMask.AfterTurnEnd, false, false, false, 12);
+-        arr[(int)HotPowerId.ShowOffPower] = new(HotPowerId.ShowOffPower, "SHOW_OFF_POWER", HotPowerDomain.Fool, PowerType.Buff, PowerStackType.Counter, HotHookMask.AfterDeath | HotHookMask.AfterTurnEnd, false, false, false, 18);
++        arr[(int)HotPowerId.ShowOffPower] = new(HotPowerId.ShowOffPower, "SHOW_OFF_POWER", HotPowerDomain.Fool, PowerType.Buff, PowerStackType.Counter, HotHookMask.AfterDeath | HotHookMask.AfterCardPlayed, false, false, false, 18);
+         arr[(int)HotPowerId.ShriekPower] = new(HotPowerId.ShriekPower, "SHRIEK_POWER", HotPowerDomain.Core, PowerType.Debuff, PowerStackType.Counter, HotHookMask.AfterDamageReceived, false, false, false, 0);
+         arr[(int)HotPowerId.ShrinkPower] = new(HotPowerId.ShrinkPower, "SHRINK_POWER", HotPowerDomain.Core, PowerType.Debuff, PowerStackType.Counter, HotHookMask.AfterTurnEnd | HotHookMask.AfterDeath | HotHookMask.ModifyDamageMultiplicative, false, false, false, 0);
+         arr[(int)HotPowerId.ShroudPower] = new(HotPowerId.ShroudPower, "SHROUD_POWER", HotPowerDomain.Necrobinder, PowerType.Buff, PowerStackType.Counter, HotHookMask.AfterPowerAmountChanged, false, false, false, 22);
+@@ -329,7 +329,7 @@
+         arr[(int)HotPowerId.SwordSagePower] = new(HotPowerId.SwordSagePower, "SWORD_SAGE_POWER", HotPowerDomain.Regent, PowerType.Buff, PowerStackType.Counter, HotHookMask.AfterPowerAmountChanged | HotHookMask.AfterCardEnteredCombat, false, false, false, 24);
+         arr[(int)HotPowerId.SynchronizePower] = new(HotPowerId.SynchronizePower, "SYNCHRONIZE_POWER", HotPowerDomain.Core, PowerType.Buff, PowerStackType.Counter, HotHookMask.AfterTurnEnd, false, false, false, 0);
+         arr[(int)HotPowerId.TagTeamPower] = new(HotPowerId.TagTeamPower, "TAG_TEAM_POWER", HotPowerDomain.Core, PowerType.Debuff, PowerStackType.Counter, HotHookMask.ModifyCardPlayCount, false, false, false, 0);
+-        arr[(int)HotPowerId.TaintedPower] = new(HotPowerId.TaintedPower, "TAINTED_POWER", HotPowerDomain.Core, PowerType.Debuff, PowerStackType.Counter, HotHookMask.ModifyDamageAdditive | HotHookMask.AfterTurnEnd, false, false, false, 0);
++        arr[(int)HotPowerId.TaintedPower] = new(HotPowerId.TaintedPower, "TAINTED_POWER", HotPowerDomain.Core, PowerType.Debuff, PowerStackType.Counter, HotHookMask.ModifyDamageAdditive | HotHookMask.BeforeSideTurnStart, false, false, false, 0);
+         arr[(int)HotPowerId.TangledPower] = new(HotPowerId.TangledPower, "TANGLED_POWER", HotPowerDomain.Core, PowerType.Debuff, PowerStackType.Counter, HotHookMask.AfterCardEnteredCombat | HotHookMask.AfterTurnEnd | HotHookMask.ModifyEnergyCost, false, false, false, 0);
+         arr[(int)HotPowerId.TankPower] = new(HotPowerId.TankPower, "TANK_POWER", HotPowerDomain.Core, PowerType.Buff, PowerStackType.Single,
+             HotHookMask.ModifyDamageMultiplicative
+--- a/src/CoopBots.Kernel/Vendor/Prediction/EndTurnPowerSupport.Batch048.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/EndTurnPowerSupport.Batch048.cs
+@@ -30,8 +30,7 @@
+                     if (combat.GetPower<ThornsPower>(owner) is { } thorns)
+                         combat.SetPowerAmount(thorns, thorns.Amount - temporaryThorns);
+                     break;
+-                case DislikeYouPower when side == CombatSide.Player:
+-                case EncorePower or KiVersePower or ShowOffPower when ownerParticipates:
++                case EncorePower when ownerParticipates:
+                     combat.SetPowerAmount(power, 0);
+                     break;
+                 case QuietusPower when ownerParticipates:
+--- a/src/CoopBots.Kernel/Vendor/Search/CardChoiceSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/CardChoiceSupport.cs
+@@ -152,7 +152,7 @@
+                 owner.Hand.Cards.Where(item => item.Preview.Type == CardType.Skill && !item.Preview.IsSlyThisTurn)),
+             HeirloomHammer => Spec(owner, PlanChoiceEffect.Duplicate, PileType.Hand, 1,
+                 owner.Hand.Cards.Where(item => item.Preview.VisualCardPool.IsColorless)),
+-            SculptingStrike => Spec(owner, PlanChoiceEffect.ApplyEthereal, PileType.Hand, 1,
++            SculptingStrike => Spec(owner, PlanChoiceEffect.ApplyEthereal, PileType.Hand, card.DynamicVars.Cards.IntValue,
+                 owner.Hand.Cards.Where(item => !item.Preview.GetKeywordsWithSources(KeywordSources.Local)
+                     .Contains(CardKeyword.Ethereal))),
+             Snap => Spec(owner, PlanChoiceEffect.ApplyRetain, PileType.Hand, 1,
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRegentNecro.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRegentNecro.cs
+@@ -1443,10 +1443,32 @@
+                 }
+                 if (!HotCombatEngine.IsOverOrEnding(in s))
+                 {
+-                    if (!HotCombatEngine.TrySelectMandatorySingleCard(ref s, rules, scratch, HotPileKind.Hand, HotChoiceKind.HandCard, cardDefId, HotCustomCardId.SculptingStrike, out int idx))
+-                        return PauseForChoice(in s, out result);
+-                    if (idx >= 0)
+-                        HotCombatEngine.ApplyCardKeywordOutsideUpgrade(ref s.Cards[idx], HotCardKeywordMask.Ethereal);
++                    int count = GetVarInt(in card, def, "Cards", card.UpgradeLevel > 0 ? 2 : 1);
++                    Span<ushort> eligible = stackalloc ushort[HotLimits.MaxCards];
++                    int available = 0;
++                    for (int i = 0; i < s.HandCount; i++)
++                        if ((s.Cards[i].LocalKeywordsMask & HotCardKeywordMask.Ethereal) == 0)
++                            eligible[available++] = s.Cards[i].CardUid;
++                    count = Math.Min(available, count);
++                    if (available > count && count > 0)
++                    {
++                        if (count > 1) scratch.BeginChoiceGroup(HotChoiceGroupFlags.Unordered | HotChoiceGroupFlags.MultiPick);
++                        for (int i = 0; i < count; i++)
++                        {
++                            if (!HotCombatEngine.RequestChoiceFiltered(ref s, ref cold, scratch, HotChoiceKind.HandCard,
++                                cardDefId, 1, 1, eligible[i..available], out HotChoiceSelection choice))
++                                return PauseForChoice(in s, out result);
++                            int offset = eligible[i..available].IndexOf(choice.CardUidOrIndex);
++                            if (offset < 0) throw new InvalidOperationException("Invalid Sculpting Strike selection");
++                            (eligible[i], eligible[i + offset]) = (eligible[i + offset], eligible[i]);
++                        }
++                        if (count > 1) scratch.EndChoiceGroup(ref s, ref cold);
++                    }
++                    for (int i = 0; i < count; i++)
++                    {
++                        int idx = HotCombatEngine.FindCardIndexByUid(in s, HotPileKind.Hand, eligible[i]);
++                        if (idx >= 0) HotCombatEngine.ApplyCardKeywordOutsideUpgrade(ref s.Cards[idx], HotCardKeywordMask.Ethereal);
++                    }
+                 }
+                 return Complete(in s, scratch, out result);
+             }
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs
+@@ -3107,8 +3107,7 @@
+         {
+             if (powerId == HotPowerId.FlameBarrierPower
+                 || powerId == HotPowerId.ConcoctPower
+-                || (powerId == HotPowerId.UnderworldPower && args.Side == HotCombatSide.Enemy)
+-                || (powerId == HotPowerId.TaintedPower && args.Side == HotCombatSide.Enemy))
++                || (powerId == HotPowerId.UnderworldPower && args.Side == HotCombatSide.Enemy))
+             {
+                 RemovePowerAt(ref s, powerIdx);
+                 s.ActiveHookMask = RecomputeActiveHookMask(in s, rules);
+@@ -3437,6 +3436,10 @@
+ 
+         switch (powerId)
+         {
++            case HotPowerId.TaintedPower:
++                RemovePowerAt(ref s, powerIdx);
++                s.ActiveHookMask = RecomputeActiveHookMask(in s, rules);
++                break;
+             case HotPowerId.SlothPower:
+             case HotPowerId.VoidFormPower:
+                 s.Powers[powerIdx].Aux0 = 0;
+--- a/src/CoopBots.Kernel/Vendor/Prediction/EndTurnPowerSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/EndTurnPowerSupport.cs
+@@ -84,11 +84,12 @@
+                 case HighVoltagePower when ownerParticipates:
+                     combat.Apply<StrengthPower>(owner, power.Amount, owner);
+                     break;
+-                case TaintedPower when side == CombatSide.Enemy:
+-                    combat.SetAmount<TaintedPower>(owner, 0);
+-                    break;
+                 case TerritorialPower when ownerParticipates:
+                     combat.Apply<StrengthPower>(owner, power.Amount, owner);
++                    break;
++                // Consuming Shadow sees Hotfix only if it was applied later.
++                case TemporaryFocusPower or TemporaryDexterityPower or TemporaryStrengthPower when ownerParticipates:
++                    combat.RestoreTemporaryStat(power);
+                     break;
+                 case ConsumingShadowPower when ownerParticipates && owner.Player is { } player:
+                     if (!EvokeLastOrbs(simulator, player, power.Amount))
+--- a/src/CoopBots.Kernel/Vendor/Prediction/TurnStartPowerSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/TurnStartPowerSupport.cs
+@@ -99,6 +99,9 @@
+ 
+             switch (power)
+             {
++                case TaintedPower when participants.Contains(power.Owner):
++                    combat.SetAmount<TaintedPower>(power.Owner, 0);
++                    break;
+                 case YahPower or LullabyPower when participants.Contains(power.Owner):
+                     simulator.StateStore.Get<FoolTurnTriggerState>(power).Triggered = false;
+                     break;
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Attack/AfterAttackMirrors.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Attack/AfterAttackMirrors.cs
+@@ -58,6 +58,15 @@
+     private static Registry CreateRegistry()
+     {
+         var registry = new Registry(AfterAttack);
++        static void FinishArrow(PowerModel power, AfterAttackMirrorContext context)
++        {
++            var state = context.StateStore.Get<ArrowPlayState>(power);
++            if (state.Command != context.Command) return;
++            state.Clear();
++            ((SimulatedCombatState)context.CombatState).SetPowerAmount(power, 0);
++        }
++        registry.Register<ShowOffPower>(FinishArrow);
++        registry.Register<DislikeYouPower>(FinishArrow);
+         registry.Register<AimPower>(AimPowerMirrors.AfterAttack);
+         registry.Register<QuietusPower>(QuietusPowerMirrors.AfterAttack);
+ 
+@@ -145,13 +154,7 @@
+ 
+         foreach (var hitResults in context.Command.Results)
+         {
+-            var petOwners = hitResults
+-                .Where(result => result.Receiver.IsPet)
+-                .Select(result => result.Receiver.PetOwner?.Creature)
+-                .OfType<Creature>()
+-                .ToHashSet();
+-
+-            if (hitResults.Any(result => result.UnblockedDamage > 0 && !petOwners.Contains(result.Receiver)))
++            if (hitResults.Any(result => result?.Receiver is { IsPet: false } && result.UnblockedDamage > 0))
+             {
+                 triggeredHits++;
+             }
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs
+@@ -169,7 +169,7 @@
+                                     HotCustomCardId.Wound, HotPileKind.Discard, count, randomPos: false));
+                     }
+ 
+-                    // SuckPower: gain Strength for each hit that dealt unblocked damage to player or pet.
++                    // SuckPower: gain Strength once per hit that dealt unblocked damage to a non-pet.
+                     if (suckTriggeredHits > 0 && (s.Enemies[slot].Vital.Flags & HotCreatureFlags.Alive) != 0)
+                     {
+                         int suck = HotCombatEngine.GetPowerAmountById(in s, rules, dealerSlot, HotPowerId.SuckPower);
+@@ -854,7 +854,7 @@
+         if (playerUnblocked > 0)
+             playerUnblockedHits++;
+ 
+-        if (playerUnblocked > 0 || ostyUnblocked > 0 || wuppyUnblocked > 0)
++        if (playerUnblocked > 0)
+             suckTriggeredHits++;
+ 
+         return (s.Player.Flags & HotCreatureFlags.Alive) != 0
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs
+@@ -304,9 +304,10 @@
+             if (enemySlot >= state.enemies.Length || (state.enemies[enemySlot].Vital.Flags & HotCreatureFlags.Alive) == 0)
+                 return false;
+ 
++            int hitVictims = 0;
+             if (state.seats[DriverSeat].Alive)
+                 HotMonsters.HitPlayer(ref active, ref cold, rules, scratch, enemySlot, dealerSlot, baseDamage,
+-                    ref fullyBlocked, ref playerUnblocked[DriverSeat], ref suckHits);
++                    ref fullyBlocked, ref playerUnblocked[DriverSeat], ref hitVictims);
+             if (scratch.NeedsChoice || !Update(DriverSeat, rules, ref active, cold))
+                 return Reject();
+ 
+@@ -323,7 +324,7 @@
+                 try
+                 {
+                     HotMonsters.HitPlayer(ref guest, ref guestCold, guestRules, scratch, enemySlot, dealerSlot,
+-                        baseDamage, ref fullyBlocked, ref playerUnblocked[seat], ref suckHits,
++                        baseDamage, ref fullyBlocked, ref playerUnblocked[seat], ref hitVictims,
+                         continuingPartyHit: true);
+                     if (scratch.NeedsChoice)
+                     {
+@@ -339,6 +340,7 @@
+                 }
+             }
+ 
++            if (hitVictims > 0) suckHits++;
+             state.Read(DriverSeat, ref active, out cold);
+             return active.TerminalOutcome == HotCombatOutcome.Ongoing &&
+                 (active.Enemies[enemySlot].Vital.Flags & HotCreatureFlags.Alive) != 0;
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Death/AfterDeathMirrors.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Death/AfterDeathMirrors.cs
+@@ -39,21 +39,32 @@
+         registry.Register<ShowOffPower>((power, c) =>
+         {
+             var combat = (SimulatedCombatState)c.CombatState;
+-            if (c.Creature.Side == power.Owner.Side ||
+-                combat.EffectivePowers().Any(effect => effect.Owner == c.Creature && !effect.ShouldOwnerDeathTriggerFatal()))
++            var state = c.StateStore.Get<ArrowPlayState>(power);
++            if (state.Command == null || c.Source == null || state.Source?.References(c.Source.Preview) != true ||
++                c.Creature.Side == power.Owner.Side || c.WasRemovalPrevented ||
++                combat.EffectivePowers().Any(p => p.Owner == c.Creature &&
++                    (p is IllusionPower || p is not MinionPower && !p.ShouldOwnerDeathTriggerFatal())))
+                 return;
++            state.Clear();
+             combat.GrowShowOff(power);
+             combat.SetPowerAmount(power, 0);
+         });
+         registry.Register<CompostPower>((power, context) =>
+         {
+-            if (context.Creature.Side == power.Owner.Side) return;
++            if (context.WasRemovalPrevented) return;
+             foreach (var ally in context.CombatState.GetTeammatesOf(power.Owner))
+             {
+                 if (ally.Player is { } player && context.State.GetCreature(ally).IsAlive)
+                     context.Simulator.GainEnergy(player, power.Amount);
+                 if (context.Simulator.HasPendingChoice) return;
+             }
++        });
++        // Remove Hex before the killing action continues (Fetch can draw
++        // immediately and The Bomb can fire before end-of-turn discards).
++        registry.Register<HexPower>((power, context) =>
++        {
++            if (!context.WasRemovalPrevented && power.Applier == context.Creature)
++                ((SimulatedCombatState)context.CombatState).RemoveHexPower(context.Simulator, power.Owner);
+         });
+         registry.Register<ImpaledPower>((power, context) => context.Simulator.AfterImpaledDeath(power, context));
+ 
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
+@@ -348,7 +348,8 @@
+         bool deferKill = false,
+         bool capOnlyModifiers = false,
+         List<DamageSettlement>? batch = null,
+-        bool dealerCheckedAtHitStart = false)
++        bool dealerCheckedAtHitStart = false,
++        scoped Span<DamageSettlement> enemyHit = default)
+     {
+         settledDamage = 0;
+         t_lastHitTotalPlusOverkill = 0;
+@@ -583,6 +584,11 @@
+         var hit = new DamageSettlement(s.PlayerSeat, dealerSlot, targetSlot, cardIdx, cardUid, cardDefId,
+             isPoweredAttack, isUnblockable, wuppyLoss, ostyLoss, ostyDiedNow, blockedInt,
+             unblockedDamage, wasTargetKilled, wasBlockBroken, wasFullyBlocked, hitTotalPlusOverkill);
++        if (!enemyHit.IsEmpty)
++        {
++            enemyHit[0] = hit;
++            return unblockedDamage;
++        }
+         if (batch != null)
+         {
+             batch.Add(hit);
+@@ -747,7 +753,10 @@
+         }
+ 
+         if (ostyDiedNow)
++        {
++            HotFoolTarot.GrantCompostForAllyDeath(ref s, ref cold, rules, scratch);
+             HotRegentNecro.OnAnyCreatureDeath(ref s, ref cold, rules, scratch);
++        }
+ 
+         if (!deferKill && (wasTargetKilled || GetCreatureRef(ref s, targetSlot).CurrentHp <= 0))
+             KillCreature(ref s, ref cold, rules, scratch, targetSlot, force: false, sourceCardDefId: cardDefId, sourceCardUid: cardUid);
+@@ -808,6 +817,40 @@
+         bool CanSettle() => !scratch.NeedsChoice && !scratch.UnresolvedPowerOrigin;
+     }
+ 
++    // CreatureCmd.Damage settles every target in a hit before dispatching
++    // AfterDamageGiven (e.g. Mighty Wings). A later hit sees those effects.
++    internal static int SettleEnemyGroup(ref CombatHotState s, ref HotColdSidecar? cold,
++        HotRules rules, HotExecScratch scratch, ReadOnlySpan<byte> targets,
++        byte dealer, int damage, bool powered, bool unblockable, int cardIndex, ushort cardDefId,
++        out int totalWithOverkill, out int kills, int except = -1, bool capOnly = false)
++    {
++        int total = 0;
++        totalWithOverkill = 0;
++        kills = 0;
++        Span<DamageSettlement> hits = stackalloc DamageSettlement[targets.Length];
++        int count = 0;
++        ushort uid = (uint)cardIndex < (uint)s.TotalCardCount ? s.Cards[cardIndex].CardUid : (ushort)0;
++        foreach (byte enemy in targets)
++        {
++            if (scratch.NeedsChoice) break;
++            if (enemy == except || (s.Enemies[enemy].Vital.Flags & HotCreatureFlags.Alive) == 0
++                || s.Enemies[enemy].Vital.CurrentHp <= 0) continue;
++            cardIndex = RefreshCardIdxByUid(in s, cardIndex, uid);
++            hits[count] = default;
++            total += SettleDamage(ref s, ref cold, rules, scratch, dealer, (byte)(3 + enemy),
++                damage, powered, unblockable, cardIndex, cardDefId, out _, deferKill: true,
++                capOnlyModifiers: capOnly, enemyHit: hits.Slice(count, 1));
++            // A skipped target leaves the slot empty. Enemy slots start at 3.
++            if (hits[count].TargetSlot == 0) continue;
++            totalWithOverkill += hits[count].TotalWithOverkill;
++            if (hits[count].TargetKilled && hits[count].Unblocked > 0) kills++;
++            count++;
++        }
++        for (int i = 0; i < count && !scratch.NeedsChoice; i++)
++            FinishDamage(ref s, ref cold, rules, scratch, in hits[i], deferKill: true);
++        return total;
++    }
++
+     internal static int DamageAllEnemies(
+         ref CombatHotState s,
+         ref HotColdSidecar? cold,
+@@ -821,15 +864,8 @@
+         Span<byte> targets = stackalloc byte[HotLimits.MaxEnemies];
+         int count = SnapshotLivingEnemies(in s, targets);
+         int totalUnblocked = 0;
+-        for (int i = 0; i < count; i++)
+-        {
+-            if (scratch.NeedsChoice)
+-                break;
+-            byte enemySlot = targets[i];
+-            if ((s.Enemies[enemySlot].Vital.Flags & HotCreatureFlags.Alive) == 0)
+-                continue;
+-            totalUnblocked += DealDamageInternal(ref s, ref cold, rules, scratch, dealerSlot, (byte)(3 + enemySlot), baseDamage, isPoweredAttack, isUnblockable, -1, 0, deferKill: true);
+-        }
++        totalUnblocked += SettleEnemyGroup(ref s, ref cold, rules, scratch, targets[..count],
++            dealerSlot, baseDamage, isPoweredAttack, isUnblockable, -1, 0, out _, out _);
+         for (int i = 0; i < count; i++)
+         {
+             if (scratch.NeedsChoice)
+@@ -1006,8 +1042,7 @@
+         bool alive = (s.Enemies[enemySlot].Vital.Flags & HotCreatureFlags.Alive) != 0;
+         if (alive)
+         {
+-            // STS2 0.114.0 MonsterModel.cs:458 / AttackCommand.cs:552 guard deferred RemoveAllPowersAfterDeath
+-            // on Creature.IsDead; a creature revived mid-move (e.g. WaterfallGiant SteamEruptionPower) keeps its powers.
++            // Revived attackers were already cleaned up in the death callback.
+             return;
+         }
+ 
+@@ -1149,20 +1184,9 @@
+                 if (targetCount == 0)
+                     break;
+ 
+-                for (int t = 0; t < targetCount; t++)
+-                {
+-                    if (scratch.NeedsChoice)
+-                        break;
+-                    if (dealerSlot == 0 && (s.Player.Flags & HotCreatureFlags.Alive) == 0)
+-                        break;
+-                    if (dealerSlot == 1 && (s.Osty.Flags & HotCreatureFlags.Alive) == 0)
+-                        break;
+-                    byte enemySlot = targets[t];
+-                    if ((s.Enemies[enemySlot].Vital.Flags & HotCreatureFlags.Alive) == 0)
+-                        continue;
+-                    cardIdx = RefreshCardIdxByUid(in s, cardIdx, cardUid);
+-                    DealDamageInternal(ref s, ref cold, rules, scratch, dealerSlot, (byte)(3 + enemySlot), baseDamage, isPoweredAttack: powered, isUnblockable: false, cardIdx: cardIdx, cardDefId: cardDefId, deferKill: true);
+-                }
++                cardIdx = RefreshCardIdxByUid(in s, cardIdx, cardUid);
++                SettleEnemyGroup(ref s, ref cold, rules, scratch, targets[..targetCount],
++                    dealerSlot, baseDamage, powered, false, cardIdx, cardDefId, out _, out _);
+                 for (int t = 0; t < targetCount; t++)
+                 {
+                     if (scratch.NeedsChoice)
+@@ -1378,6 +1402,11 @@
+         if (amount <= 0 || !IsCreatureSlotValid(in s, targetSlot))
+             return 0;
+ 
++        // CreatureCmd.Heal rejects non-player healing once combat is ending.
++        // Post-attack heals may be scheduled after the same hit killed the party.
++        if (targetSlot != 0 && (s.TerminalOutcome != HotCombatOutcome.Ongoing ||
++            !HasLivingPlayer(in s) || IsCombatEnding(in s, rules)))
++            return 0;
+         int modified = amount;
+         if ((s.ActiveHookMask & (ulong)HotHookMask.ModifyHealAmount) != 0)
+         {
+@@ -2316,6 +2345,7 @@
+                 RemoveDeadPetPowers(ref s, rules, ownerSlot: 1, keepPowerId: HotPowerId.DieForYouPower);
+             else
+                 scratch.DeferredDeathCleanupSlotMask |= 1u << 1;
++            HotFoolTarot.GrantCompostForAllyDeath(ref s, ref cold, rules, scratch);
+             HotRegentNecro.OnAnyCreatureDeath(ref s, ref cold, rules, scratch);
+             s.ActiveHookMask = RecomputeActiveHookMask(in s, rules);
+             return;
+@@ -2340,6 +2370,7 @@
+                 RemoveDeadPetPowers(ref s, rules, ownerSlot: 2, keepPowerId: HotPowerId.WuppysLoyaltyPower);
+             else
+                 scratch.DeferredDeathCleanupSlotMask |= 1u << 2;
++            HotFoolTarot.GrantCompostForAllyDeath(ref s, ref cold, rules, scratch);
+             HotRegentNecro.OnAnyCreatureDeath(ref s, ref cold, rules, scratch);
+             s.ActiveHookMask = RecomputeActiveHookMask(in s, rules);
+             return;
+@@ -2419,15 +2450,9 @@
+ 
+         if (deathPrevented)
+         {
+-            if (deferEnemyCleanup)
+-            {
+-                if (targetSlot < 32)
+-                    scratch.DeferredDeathCleanupSlotMask |= 1u << targetSlot;
+-            }
+-            else
+-            {
+-                HotMonsters.RemovePowersAfterDeath(ref s, rules, targetSlot, removeAllBecauseDeparted: false);
+-            }
++            // CreatureCmd runs this immediately when AfterDeath revived the
++            // attacker. End-of-move cleanup only handles creatures still dead.
++            HotMonsters.RemovePowersAfterDeath(ref s, rules, targetSlot, removeAllBecauseDeparted: false);
+             s.ActiveHookMask = RecomputeActiveHookMask(in s, rules);
+             return;
+         }
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs
+@@ -1287,22 +1287,8 @@
+                             ? def.GetDamage(s.Cards[curPlayIdx].UpgradeLevel, s.Cards[curPlayIdx].Var0Delta)
+                             : baseDmg;
+                         int waveKills = 0;
+-                        for (int t = 0; t < targetCount; t++)
+-                        {
+-                            if ((s.Player.Flags & HotCreatureFlags.Alive) == 0 || scratch.NeedsChoice)
+-                                break;
+-                            byte enemySlot = targets[t];
+-                            if ((s.Enemies[enemySlot].Vital.Flags & HotCreatureFlags.Alive) == 0
+-                                || s.Enemies[enemySlot].Vital.CurrentHp <= 0)
+-                            {
+-                                continue;
+-                            }
+-                            int hpBefore = s.Enemies[enemySlot].Vital.CurrentHp;
+-                            curPlayIdx = RefreshCardIdxByUid(in s, curPlayIdx, cardUid);
+-                            int unblocked = DealDamageInternal(ref s, ref cold, rules, scratch, dealerSlot: 0, targetSlot: (byte)(3 + enemySlot), baseDamage: waveDmg, isPoweredAttack: true, isUnblockable: false, cardIdx: curPlayIdx, cardDefId: cardDefId, deferKill: true);
+-                            if (unblocked > 0 && (unblocked >= hpBefore || s.Enemies[enemySlot].Vital.CurrentHp <= 0))
+-                                waveKills++;
+-                        }
++                        SettleEnemyGroup(ref s, ref cold, rules, scratch, targets[..targetCount],
++                            0, waveDmg, true, false, curPlayIdx, cardDefId, out _, out waveKills);
+                         for (int t = 0; t < targetCount; t++)
+                         {
+                             if (scratch.NeedsChoice)
+@@ -1456,7 +1442,14 @@
+                         DiscardCardsAndDraw(ref s, ref cold, rules, scratch, pickedUids[..pickedCount], drawCount: 0);
+                 }
+                 if (!scratch.NeedsChoice && !IsOverOrEnding(in s))
+-                    GenerateShivsToHand(ref s, ref cold, rules, scratch, GetNamedVarInt(in playedCard, def, "Shivs", 2), upgraded: upgrade > 0, inky: false);
++                {
++                    // A discarded Sly attack can kill Magi Knight and restore
++                    // the played card's upgrade before it creates its Shivs.
++                    int source = RefreshCardIdxByUid(in s, s.PlayStart + playOffsetInPlay, playedCard.CardUid);
++                    HotCard current = source >= 0 ? s.Cards[source] : playedCard;
++                    GenerateShivsToHand(ref s, ref cold, rules, scratch,
++                        GetNamedVarInt(in current, def, "Shivs", 2), upgraded: current.UpgradeLevel > 0, inky: false);
++                }
+                 break;
+             }
+ 
+@@ -2958,20 +2951,10 @@
+ #endif
+                             Span<byte> others = stackalloc byte[HotLimits.MaxEnemies];
+                             int cnt = SnapshotLivingEnemies(in s, others);
+-                            for (int t = 0; t < cnt; t++)
+-                            {
+-                                if ((s.Player.Flags & HotCreatureFlags.Alive) == 0 || scratch.NeedsChoice)
+-                                    break;
+-                                byte otherSlot = others[t];
+-                                if (otherSlot == targetEnemySlot || (s.Enemies[otherSlot].Vital.Flags & HotCreatureFlags.Alive) == 0)
+-                                    continue;
+-                                curPlayIdx = RefreshCardIdxByUid(in s, curPlayIdx, cardUid);
+-                                totalUnblocked += DealDamageInternal(ref s, ref cold, rules, scratch, dealerSlot: 0,
+-                                    targetSlot: (byte)(3 + otherSlot), baseDamage: dealt, isPoweredAttack: poweredSplash,
+-                                    isUnblockable: false, cardIdx: curPlayIdx, cardDefId: cardDefId,
+-                                    deferKill: true, capOnlyModifiers: capOnly);
+-                                totalPlusOverkill += t_lastHitTotalPlusOverkill;
+-                            }
++                            curPlayIdx = RefreshCardIdxByUid(in s, curPlayIdx, cardUid);
++                            totalUnblocked += SettleEnemyGroup(ref s, ref cold, rules, scratch, others[..cnt],
++                                0, dealt, poweredSplash, false, curPlayIdx, cardDefId, out int splashTotal, out _, targetEnemySlot, capOnly);
++                            totalPlusOverkill += splashTotal;
+                             for (int t = 0; t < cnt; t++)
+                             {
+                                 if (scratch.NeedsChoice)
+@@ -3656,13 +3639,13 @@
+         return Math.Max(0, x);
+     }
+ 
+-    internal static bool ShouldEnemyDeathTriggerFatal(in CombatHotState s, HotRules rules, int enemySlot)
++    internal static bool ShouldEnemyDeathTriggerFatal(in CombatHotState s, HotRules rules, int enemySlot, bool allowMinion = false)
+     {
+         if (enemySlot < 0 || enemySlot >= s.EnemyCount)
+             return false;
+ 
+         byte creatureSlot = (byte)(3 + enemySlot);
+-        if (GetPowerAmountById(in s, rules, creatureSlot, HotPowerId.MinionPower) > 0)
++        if (!allowMinion && GetPowerAmountById(in s, rules, creatureSlot, HotPowerId.MinionPower) > 0)
+             return false;
+ 
+         ushort reattachDefId = rules.GetPowerDefId(HotPowerId.ReattachPower);
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.ShowOff.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.ShowOff.cs
+@@ -8,6 +8,19 @@
+ using MegaCrit.Sts2.Core.Models.Powers;
+ 
+ namespace CoopBots.Kernel.Vendor;
++
++internal sealed class ArrowPlayState : IPredictionStateForkable, IPredictionForkBoundary
++{
++    public PredictedCard? Source;
++    public MegaCrit.Sts2.Core.Commands.Builders.AttackCommand? Command;
++    public bool IsQuiescent => Source is null && Command is null;
++    public void Clear() { Source = null; Command = null; }
++    public void AssertForkable()
++    {
++        if (!IsQuiescent) throw new InvalidOperationException("Cannot fork while an arrow attack is resolving.");
++    }
++    public object Fork(PredictionForkContext context) { AssertForkable(); return new ArrowPlayState(); }
++}
+ 
+ internal sealed partial class SimulatedCombatState
+ {
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/ArrowMirrors.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/ArrowMirrors.cs
+@@ -31,6 +31,11 @@
+         {
+             if (c.Player.Creature != power.Owner) return;
+             c.Simulator.GainEnergy(c.Player, power.Amount);
++        });
++        Shot.Register<ShowOffPower>((power, c) =>
++        {
++            if (c.Player.Creature == power.Owner && c.Arrow != null && c.Source != null)
++                c.StateStore.Get<ArrowPlayState>(power).Source ??= c.Source;
+         });
+         Shot.Register<WhistlingArrows>((card, c) =>
+         {
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Attack/BeforeAttackMirrors.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Attack/BeforeAttackMirrors.cs
+@@ -1,4 +1,5 @@
+ using MegaCrit.Sts2.Core.Commands.Builders;
++using MegaCrit.Sts2.Core.ValueProps;
+ using MegaCrit.Sts2.Core.Models;
+ using MegaCrit.Sts2.Core.Models.Powers;
+ using CoopBots.Kernel.Vendor.Engine.Common.Mirrors;
+@@ -24,6 +25,19 @@
+     private static Registry CreateRegistry()
+     {
+         var registry = new Registry(BeforeAttack);
++        registry.Register<ShowOffPower>((power, c) =>
++        {
++            if (c.Command.Attacker != power.Owner || c.Command.ModelSource is not CardModel source) return;
++            var state = c.StateStore.Get<ArrowPlayState>(power);
++            if (state.Source?.References(source) == true) state.Command ??= c.Command;
++        });
++        registry.Register<DislikeYouPower>((power, c) =>
++        {
++            var command = c.Command;
++            if (command.SingleTarget == power.Owner && command.DamageProps.IsPoweredAttack() &&
++                command.DamageProps.HasFlag(ValueProp.FromArrow) && command.ModelSource is null or CardModel)
++                c.StateStore.Get<ArrowPlayState>(power).Command ??= command;
++        });
+         registry.Register<AimPower>(AimPowerMirrors.BeforeAttack);
+         registry.Register<QuietusPower>(QuietusPowerMirrors.BeforeAttack);
+ 
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/FoolArrowCardMirrors.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/FoolArrowCardMirrors.cs
+@@ -58,6 +58,7 @@
+                 sim.AddAttackContextHit(attack, results);
+                 if (combat.GetPower<AimPower>(card.Owner.Creature) is { } aim) combat.SetPowerAmount(aim, 0);
+                 if (combat.GetPower<QuietusPower>(card.Owner.Creature) is { } quietus) combat.SetPowerAmount(quietus, 0);
++                if (combat.GetPower<DislikeYouPower>(c.Target) is { } mark) combat.SetPowerAmount(mark, 0);
+                 if (results.FirstOrDefault() is { } result)
+                 {
+                     var targets = combat.GetTeammatesOf(result.Receiver)
+--- a/src/CoopBots.Kernel/DirectCandidateModels.cs
++++ b/src/CoopBots.Kernel/DirectCandidateModels.cs
+@@ -98,7 +98,7 @@
+             case OrbitPower orbit:
+                 return MatchPowerValue(Combat.GetOrbitEnergyRemainder(orbit)
+                     == other.Combat.GetOrbitEnergyRemainder((OrbitPower)expected));
+-            case GigantificationPower or CalamityPower or SubroutinePower or StranglePower or OblivionPower or AimPower
++            case DislikeYouPower or GigantificationPower or CalamityPower or SubroutinePower or StranglePower or OblivionPower or AimPower
+                 or ImpaledPower or QuietusPower or StretchPower or EncorePower or LullabyPower or YahPower or VigorPower:
+                 return FieldMatch.Same;
+         }
+--- a/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
++++ b/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
+@@ -278,7 +278,7 @@
+                     if (stored is null || !stored.Keys.Any(key => ReferenceEquals(key.Model, power) && key.StateType == required))
+                         Unavailable("missing-captured-power-state:" + power.GetType().Name);
+                 }
+-                else if (power is GigantificationPower or CalamityPower or SubroutinePower or StranglePower or OblivionPower or AimPower or ImpaledPower
++                else if (power is DislikeYouPower or GigantificationPower or CalamityPower or SubroutinePower or StranglePower or OblivionPower or AimPower or ImpaledPower
+                     or QuietusPower or StretchPower or EncorePower or LullabyPower or YahPower or ShowOffPower or VigorPower)
+                 {
+                     // These mirrors keep only an in-flight attack/card-play receipt.
+@@ -353,6 +353,11 @@
+                 if (entry.Value is ImitationLearningPredictionState imitation)
+                 {
+                     if (imitation.CardAndClones.Count != 0) Unavailable("pending-imitation-card");
++                    continue;
++                }
++                if (entry.Model is DislikeYouPower or ShowOffPower && entry.Value is ArrowPlayState shot)
++                {
++                    if (!shot.IsQuiescent) Unavailable("pending-arrow-play");
+                     continue;
+                 }
+                 if (entry.Model is GigantificationPower && GigantificationPowerMirrors.IsSettledState(entry.Value)) continue;
+--- a/src/CoopBots.Kernel/DirectCandidatePayload.cs
++++ b/src/CoopBots.Kernel/DirectCandidatePayload.cs
+@@ -431,6 +431,8 @@
+             return soulbound.IsAddingSoul ? StoreEntryRole.Unavailable : StoreEntryRole.Redundant;
+         if (value is ImitationLearningPredictionState imitation)
+             return imitation.CardAndClones.Count == 0 ? StoreEntryRole.Redundant : StoreEntryRole.Unavailable;
++        if (model is DislikeYouPower or ShowOffPower && value is ArrowPlayState shot)
++            return shot.IsQuiescent ? StoreEntryRole.Redundant : StoreEntryRole.Unavailable;
+         if (model is GigantificationPower && GigantificationPowerMirrors.IsSettledState(value))
+             return StoreEntryRole.Redundant;
+         if (model is CalamityPower or SubroutinePower or StranglePower or OblivionPower && value is CardPlayPairPredictionState pair)
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotPlanMaterializer.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotPlanMaterializer.cs
+@@ -1174,6 +1174,7 @@
+                     break;
+                 }
+ 
++                case HotCustomCardId.SculptingStrike:
+                 case HotCustomCardId.Prepared:
+                 {
+                     bool hasCard = TryFindSourceCard(in stateBefore, in probeState, action, sourceCardDefId, out HotCard played);
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRelics.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRelics.cs
+@@ -762,6 +762,7 @@
+                     {
+                         HotCombatEngine.SetPendingGeneratedChoiceOptions(options[..rolled]);
+                         scratch.BeginChoiceGroup(HotChoiceGroupFlags.None);
++                        scratch.BindOpeningMenu(in s, cold, rules, "TOOLBOX", 1, 1, options[..rolled]);
+                         if (!HotCombatEngine.RequestChoice(ref s, ref cold, scratch, HotChoiceKind.GeneratedCard, sourceCardDefId: 0, minCount: 1, maxCount: 1, out HotChoiceSelection sel))
+                             return;
+                         scratch.EndChoiceGroup(ref s, ref cold);
+--- a/src/CoopBots.Kernel/Vendor/Search/CardChoiceResolution.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/CardChoiceResolution.cs
+@@ -149,6 +149,21 @@
+         PredictedCard playedCard)
+         => !simulator.HasPendingChoice && ApplyPostChoiceEffects(simulator, combat, playedCard);
+ 
++    // TransformTo and single-card Transform calls finish a replacement before
++    // looking up the next source index. Only the batch overload removes all first.
++    public static bool TransformIndividually(CombatPredictionSimulator simulator,
++        IEnumerable<PredictedCard> cards, CardModel replacementCanonical, bool upgradeReplacement)
++    {
++        foreach (var original in cards.ToArray())
++        {
++            var replacement = PredictedCard.Create(replacementCanonical, original.Preview.Owner);
++            if (upgradeReplacement) replacement.Upgrade();
++            if (!ReplaceTransformedCard(simulator, original, replacement, CardGenerationResultKind.Fixed))
++                return false;
++        }
++        return true;
++    }
++
+     public static bool TransformCards(
+         CombatPredictionSimulator simulator,
+         IEnumerable<PredictedCard> cards,
+@@ -201,7 +216,7 @@
+             _ => throw new InvalidOperationException($"卡牌 {source.Id.Entry} 没有选牌变换定义。"),
+         };
+         bool upgrade = source.IsUpgraded && source is Begone or Charge or Guards or Florescence;
+-        return TransformCards(simulator, selected, replacement, upgrade);
++        return TransformIndividually(simulator, selected, replacement, upgrade);
+     }
+ 
+     internal static bool ReplaceTransformedCard(
+@@ -234,6 +249,7 @@
+         replacement.MutablePreview.HasBeenRemovedFromState = false;
+         replacement.NotifyHookListenerStructureChanged();
+         pile.Insert(Math.Min(index, pile.Cards.Count), replacement);
++        simulator.State.GetPlayerCombatState(replacement.Preview.Owner).OnCombatPileEntry(replacement);
+         var generation = simulator.History.CardGenerated(
+             replacement,
+             replacement.Preview.Owner,
+--- a/src/CoopBots.Kernel/Vendor/Prediction/CardOnPlaySupport.Batch042.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/CardOnPlaySupport.Batch042.cs
+@@ -94,7 +94,7 @@
+                     .Where(candidate => candidate.Preview.IsTransformable
+                         && candidate.Preview.Type == CardType.Attack)
+                     .ToArray();
+-                CardChoiceSupport.TransformCards(
++                CardChoiceSupport.TransformIndividually(
+                     simulator,
+                     attacks,
+                     CanonicalModels.Card<GiantRock>(),
+--- a/src/CoopBots.Kernel/Vendor/Prediction/CardEffectSpecRegistry.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/CardEffectSpecRegistry.cs
+@@ -198,6 +198,10 @@
+                     {
+                         Creature effectTarget = target
+                             ?? throw new InvalidOperationException($"{card.Id} requires a target.");
++                        // An attack can kill or phase out its target before the
++                        // follow-up power. In particular a reviving Illusion is
++                        // still present in combat, but cannot receive a debuff.
++                        if (effectTarget.IsEnemy && !simulator.State.IsHittable(effectTarget)) break;
+                         ApplyPower(
+                             combat,
+                             effect.PowerType,
+--- a/src/CoopBots.Kernel/Vendor/Prediction/CorePowerSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/CorePowerSupport.cs
+@@ -510,7 +510,6 @@
+         IReadOnlyList<Creature> players,
+         int etherealExhaustCount = 0)
+     {
+-        combat.RestoreTemporaryStats(players);
+         foreach (Creature player in players)
+         {
+             int constrict = combat.GetAmount<ConstrictPower>(player);
+@@ -587,7 +586,6 @@
+         if (simulator.HasPendingChoice)
+             return false;
+         TriggerTransientSideTurnEndPowers(simulator, combat, CombatSide.Enemy, enemies);
+-        combat.RestoreTemporaryStats(enemies);
+         TickDurations(combat);
+         return HookMirrors.AfterSideTurnEndLate(simulator, CombatSide.Enemy, enemies);
+     }
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
+@@ -1332,15 +1332,18 @@
+         var owners = participants.ToHashSet();
+         foreach (var power in EffectivePowers().Where(power => power.Amount > 0
+                      && owners.Contains(power.Owner) && include(power)).ToArray())
+-        {
+-            int delta = power.TypeForCurrentAmount == PowerType.Buff ? -power.Amount : power.Amount;
+-            SetPowerAmount(power, 0);
+-            switch (power)
+-            {
+-                case TemporaryStrengthPower: Apply<StrengthPower>(power.Owner, delta, power.Owner); break;
+-                case TemporaryDexterityPower: Apply<DexterityPower>(power.Owner, delta, power.Owner); break;
+-                case TemporaryFocusPower: Apply<FocusPower>(power.Owner, delta, power.Owner); break;
+-            }
++            RestoreTemporaryStat(power);
++    }
++
++    internal void RestoreTemporaryStat(PowerModel power)
++    {
++        int delta = power.TypeForCurrentAmount == PowerType.Buff ? -power.Amount : power.Amount;
++        SetPowerAmount(power, 0);
++        switch (power)
++        {
++            case TemporaryStrengthPower: Apply<StrengthPower>(power.Owner, delta, power.Owner); break;
++            case TemporaryDexterityPower: Apply<DexterityPower>(power.Owner, delta, power.Owner); break;
++            case TemporaryFocusPower: Apply<FocusPower>(power.Owner, delta, power.Owner); break;
+         }
+     }
+ 
+@@ -3176,7 +3179,9 @@
+ 
+         foreach (AbstractModel listener in GetEffectiveHookListeners())
+         {
+-            if (listener is ReattachPower or IllusionPower or AdaptablePower or DieForYouPower)
++            // Both pet hooks return creature.IsAlive on the LIVE creature.
++            // CombatPredictionState already checked this branch's own HP.
++            if (listener is ReattachPower or IllusionPower or AdaptablePower or DieForYouPower or WuppysLoyaltyPower)
+                 continue;
+             if (!listener.ShouldAllowHitting(creature))
+                 return false;
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/SimPlayerCombatState.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/SimPlayerCombatState.cs
+@@ -22,6 +22,14 @@
+     private List<ArrowSlot>? _arrows;
+     public IReadOnlyList<ArrowSlot> Arrows => _arrows ?? (IReadOnlyList<ArrowSlot>)Array.Empty<ArrowSlot>();
+     public void GainArrowSlot(Player player) => (_arrows ??= []).Add(new ArrowSlot(player));
++    internal void OnCombatPileEntry(PredictedCard card)
++    {
++        if (_arrows is { Count: > 0 }) return;
++        var model = card.Preview;
++        if (model.Tags.Contains(CardTag.Shoot) && model.Owner.Character.BaseArrowSlotCount == 0)
++            GainArrowSlot(model.Owner);
++    }
++
+     private static ArrowSlot CloneArrow(ArrowSlot arrow) => new(arrow.owner) { Status = arrow.Status };
+ 
+     public SimOrbQueue OrbQueue => _orbQueue ??= new SimOrbQueue(_liveState.OrbQueue);
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.CardPile.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.CardPile.cs
+@@ -302,6 +302,7 @@
+             _ => throw new ArgumentOutOfRangeException(nameof(position), position, null)
+         };
+         targetPile.Insert(index, card);
++        playerCombatState.OnCombatPileEntry(card);
+ 
+         if (oldPileType == PileType.None && !isChangingOwners
+             && State.CombatState is ICombatPredictionCardEventSink eventSink)
+@@ -401,6 +402,7 @@
+                 _ => throw new ArgumentOutOfRangeException(nameof(position), position, null)
+             };
+             targetPile.Insert(index, card);
++            playerCombatState.OnCombatPileEntry(card);
+ 
+             // Vanilla CardPile.AddInternal updates CombatManager.StateTracker and raises pile UI events.
+             // Prediction piles are plain model mirrors, and those UI-facing side effects are ignored.
+--- a/src/CoopBots.Kernel/Vendor/Prediction/CardOnPlaySupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/CardOnPlaySupport.cs
+@@ -107,8 +107,10 @@
+                 combat.Apply<VulnerablePower>(target, card.DynamicVars["Power"].IntValue, owner);
+                 break;
+             case Feral:
++                bool hadFeral = combat.GetAmount<FeralPower>(owner) > 0;
+                 combat.Apply<FeralPower>(owner, card.DynamicVars["FeralPower"].IntValue, owner);
+-                combat.InitializeFeralAfterApplied(simulator, owner);
++                if (!hadFeral && combat.GetAmount<FeralPower>(owner) > 0)
++                    combat.InitializeFeralAfterApplied(simulator, owner);
+                 break;
+             case ForgottenRitual when !combat.WasCardExhaustedThisTurn(owner):
+                 break;
+@@ -130,8 +132,10 @@
+                     owner);
+                 break;
+             case Juggling:
++                bool hadJuggling = combat.GetAmount<JugglingPower>(owner) > 0;
+                 combat.Apply<JugglingPower>(owner, 1, owner);
+-                combat.InitializeJugglingAfterApplied(simulator, owner);
++                if (!hadJuggling && combat.GetAmount<JugglingPower>(owner) > 0)
++                    combat.InitializeJugglingAfterApplied(simulator, owner);
+                 break;
+             case NoEscape when target != null:
+                 int threshold = card.DynamicVars["DoomThreshold"].IntValue;
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Bytecode.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Bytecode.cs
+@@ -544,16 +544,9 @@
+                 if (targetCount == 0)
+                     break;
+ 
+-                for (int t = 0; t < targetCount; t++)
+-                {
+-                    if ((s.Player.Flags & HotCreatureFlags.Alive) == 0 || scratch.NeedsChoice)
+-                        break;
+-                    byte enemySlot = targets[t];
+-                    if ((s.Enemies[enemySlot].Vital.Flags & HotCreatureFlags.Alive) == 0)
+-                        continue;
+-                    cardIdx = RefreshCardIdxByUid(in s, cardIdx, cardUid);
+-                    DealDamageInternal(ref s, ref cold, rules, scratch, dealerSlot: 0, targetSlot: (byte)(3 + enemySlot), baseDamage: baseDamage, isPoweredAttack: powered, isUnblockable: false, cardIdx: cardIdx, cardDefId: cardDefId, deferKill: true);
+-                }
++                cardIdx = RefreshCardIdxByUid(in s, cardIdx, cardUid);
++                SettleEnemyGroup(ref s, ref cold, rules, scratch, targets[..targetCount],
++                    0, baseDamage, powered, false, cardIdx, cardDefId, out _, out _);
+                 for (int t = 0; t < targetCount; t++)
+                 {
+                     if (scratch.NeedsChoice)
+--- a/src/CoopBots.Kernel/Vendor/Prediction/TurnStartChoiceSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/TurnStartChoiceSupport.cs
+@@ -20,7 +20,12 @@
+     string ContextId = "",
+     PlanChoiceTiming Timing = PlanChoiceTiming.Action,
+     string? MenuSource = null,
+-    Player? Owner = null);
++    Player? Owner = null)
++{
++    // A suspended player-start menu precedes the shared side-start hooks.
++    // These keys travel with the option order across a continuation fork.
++    internal string[]? PausedOptionKeys { get; init; }
++}
+ 
+ internal sealed class InvalidPlannedChoiceBranchException(string message)
+     : InvalidOperationException(message);
+@@ -312,6 +317,23 @@
+         Player player, TurnStartChoiceCursor? cursor, TurnStartChoiceRequest request)
+     {
+         CardChoiceSpec spec = request.Spec!;
++        if (request.PausedOptionKeys != null && request.SourcePile == PileType.Hand
++            && request.Effect == PlanChoiceEffect.Transform)
++        {
++            // NPlayerHand also offers cards added after setup paused (Furnace).
++            // Only extend a still-identical physical prefix. Never reassign slots.
++            var hand = simulator.State.GetPlayerCombatState(player).Hand.Cards;
++            if (hand.Count > spec.Options.Count)
++            {
++                var current = hand.Where(c => c.Preview.IsTransformable).ToArray();
++                if (current.Length > spec.Options.Count && current.Take(spec.Options.Count)
++                    .SequenceEqual(spec.Options, ReferenceEqualityComparer.Instance))
++                {
++                    spec = spec with { Options = current, SourceCards = hand };
++                    request = request with { Spec = spec };
++                }
++            }
++        }
+         if (cursor == null || !cursor.TryTake(request, out PlanCardChoice? choice))
+         {
+             if (!combat.HasPendingChoice)
+@@ -327,6 +349,12 @@
+                     + $"count={request.Count} spec={(request.Spec is null ? "null" : "set")} "
+                     + $"cursor={(cursor is null ? "null" : "present")} "
+                     + $"owner={player.NetId} hand={simulator.State.GetPlayerCombatState(player).Hand.Cards.Count}");
++                if (request.Timing == PlanChoiceTiming.PlayerTurnStart && request.PausedOptionKeys == null)
++                    request = request with
++                    {
++                        PausedOptionKeys = spec.Options.Select(c =>
++                            ReferenceHot.HotImportSupport.FormatLiveChoiceCardKey(c.Preview)).ToArray()
++                    };
+                 combat.SetPendingTurnStartChoice(request);
+                 simulator.CaptureExecutionChoice(new SimulatedCombatState.TurnSelectionExecutionFrame(player, request));
+             }
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.ReactiveRelics.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.ReactiveRelics.cs
+@@ -186,7 +186,9 @@
+             or MegaCrit.Sts2.Core.Combat.PlayerTurnPhase.Play
+             or MegaCrit.Sts2.Core.Combat.PlayerTurnPhase.AutoPostPlay))
+             return;
+-        if (!state.Hand.IsEmpty
++        // A nested auto-play (e.g. Ricochet on discard) must not trigger
++        // the empty-hand reward while its parent card is still resolving.
++        if (!state.Hand.IsEmpty || !state.PlayPile.IsEmpty
+             || !RelicsOf(player).Any(static relic => !relic.IsMelted && relic is UnceasingTop))
+         {
+             return;
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Card/AfterCardGeneratedForCombatMirrors.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Card/AfterCardGeneratedForCombatMirrors.cs
+@@ -25,6 +25,7 @@
+     public static void Invoke(AbstractModel listener, AfterCardGeneratedForCombatMirrorContext context)
+     {
+         using var dispatch = context.Simulator.BeginExecutionDispatch();
++        context.CaptureStatusListeners();
+         Registry.Invoke(listener, context);
+     }
+ 
+@@ -74,6 +75,10 @@
+             if (context.CombatState is not ICombatPredictionEffectSink effects)
+                 throw new InvalidOperationException("军械库效果缺少可写的预测状态。");
+             effects.ApplyPower(typeof(StrengthPower), power.Owner, power.Amount, power.Owner);
++            // Native Arsenal awaits PowerCmd.Apply. Finish its listeners
++            // before the next draw can suspend in a Stratagem menu.
++            if (context.CombatState is SimulatedCombatState combat && !context.Simulator.HasPendingChoice)
++                PowerLifecycleSupport.ResolvePowerAmountChanges(context.Simulator, combat);
+         }
+     }
+ 
+@@ -166,7 +171,7 @@
+             context.PreviewCard.Owner == card.Owner &&
+             context.PreviewCard.Type == CardType.Status)
+         {
+-            context.State.FindCard(card)?.MutablePreview.EnergyCost.AddUntilPlayed(-1);
++            context.ResolveListener(card)?.MutablePreview.EnergyCost.AddUntilPlayed(-1);
+         }
+     }
+ }
+@@ -174,6 +179,25 @@
+ internal sealed class AfterCardGeneratedForCombatMirrorContext : CombatCardMirrorContext
+ {
+     public required Player? Creator { get; init; }
++
++    private bool captured;
++    private Dictionary<CardModel, PredictedCard>? statusListeners;
++
++    // A status can trigger Trash to Treasure, evoke lightning, and kill
++    // Magi Knight before Rocket Punch receives the very same event.
++    // Restoring upgrades replaces previews, but not the physical cards.
++    public void CaptureStatusListeners()
++    {
++        if (captured) return;
++        captured = true;
++        if (Creator == null || PreviewCard.Type != CardType.Status) return;
++        foreach (var card in State.GetPlayerCombatState(Creator).AllCards)
++            if (card.Preview is RocketPunch)
++                (statusListeners ??= new(ReferenceEqualityComparer.Instance))[card.Preview] = card;
++    }
++
++    public PredictedCard? ResolveListener(CardModel listener)
++        => statusListeners?.GetValueOrDefault(listener) ?? State.FindCard(listener);
+ }
+ 
+ internal sealed class SoulboundPredictionState(SoulboundPower power) : IPredictionStateForkable
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/PlanReplayState.Cards.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/PlanReplayState.Cards.cs
+@@ -41,7 +41,7 @@
+             return $"card ({expected.Definition.Entry}+{expected.Upgrade}/{native.Id.Entry}+{native.CurrentUpgradeLevel})";
+         Cost energy = EnergyOf(native), stars = StarsOf(native);
+         if (expected.Energy != energy)
+-            return $"energy cost ({expected.Energy}/{energy})";
++            return $"{native.Id.Entry} energy cost ({expected.Energy}/{energy})";
+         if (expected.Stars != stars)
+             return $"star cost ({expected.Stars}/{stars})";
+         if (expected.ReplayCount != native.BaseReplayCount ||
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.PowerLifecycle.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.PowerLifecycle.cs
+@@ -43,7 +43,7 @@
+         return changes;
+     }
+ 
+-    private string DescribePendingPowerAmountChanges()
++    internal string DescribePendingPowerAmountChanges()
+         => _pendingPowerAmountChanges is not { Count: > 0 }
+             ? "none"
+             : string.Join(',', _pendingPowerAmountChanges.Select(change =>
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.PartySetup.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.PartySetup.cs
+@@ -22,6 +22,16 @@
+         _executionContinuationRejected = false;
+         _pendingExecutionSteps = null;
+         _captureExecutionContinuation = true;
++    }
++
++    internal string PartyPauseEvidence()
++    {
++        var combat = (SimulatedCombatState)State.CombatState;
++        var steps = _pendingExecutionSteps;
++        bool eligible = combat is ICombatPredictionExecutionContinuationState { CanCaptureExecutionContinuation: true };
++        var pending = steps == null ? "-" : string.Join(",", steps.Select(step => step.Frame.GetType().Name));
++        return $"rejected={_executionContinuationRejected} eligible={eligible} steps={pending} " +
++            $"powerChanges={combat.DescribePendingPowerAmountChanges()}";
+     }
+ 
+     internal PartySetupPause? DetachPartySetupPause(IReadOnlyList<PartySetupPause> earlier)
+--- a/src/CoopBots.Kernel/KernelTurns.cs
++++ b/src/CoopBots.Kernel/KernelTurns.cs
+@@ -540,6 +540,9 @@
+         // `boundaries=` reading still finds these; the site is appended.
+         boundary = failedBoundary = roundBoundary ?? PendingBoundary(Combat.PendingTurnStartChoice?.SourceId,
+             Combat.PendingKnowledgeDemonChoice?.GetType().Name, boundarySite ?? site);
++        if (site == "start-next-player-turn" && Combat.HasPendingChoice &&
++            Environment.GetEnvironmentVariable("COOP_BATCH_EVENTS") != null)
++            boundary = failedBoundary = boundary + " " + simulator.PartyPauseEvidence();
+         roundBoundary = null;
+         boundarySite = null;
+         return false;
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.AutoPlay.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.AutoPlay.cs
+@@ -9,6 +9,8 @@
+ 
+ internal sealed partial class CombatPredictionSimulator
+ {
++    internal string? LastAutoSkip { get; private set; }
++
+     /// <summary>
+     /// Mirrors <see cref="CardCmd.AutoPlay"/>.
+     /// </summary>
+@@ -40,10 +42,14 @@
+         using IDisposable? cardScope = (State.CombatState as ICombatPredictionCardExecutionSink)
+             ?.BeginCardExecutionScope();
+ 
+-        if (card.HasKeyword(State, CardKeyword.Unplayable) ||
+-            !HookMirrors.ShouldPlay(this, card, out _, type) ||
++        var unplayable = card.HasKeyword(State, CardKeyword.Unplayable);
++        MegaCrit.Sts2.Core.Models.AbstractModel? preventer = null;
++        if (unplayable || !HookMirrors.ShouldPlay(this, card, out preventer, type) ||
+             !TryResolveAutoPlayTarget(card, ref target))
+         {
++            if (Environment.GetEnvironmentVariable("COOP_BATCH_EVENTS") != null)
++                LastAutoSkip = card.Preview.Id.Entry + "/" + (unplayable ? "unplayable" :
++                    preventer?.Id.Entry ?? "missing target");
+             MoveToResultPileWithoutPlaying(card);
+             return false;
+         }

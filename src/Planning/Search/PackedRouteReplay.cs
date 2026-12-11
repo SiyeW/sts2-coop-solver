@@ -4,6 +4,7 @@ using System.Linq;
 using CoopBots.Kernel;
 using CoopBots.Kernel.Vendor;
 using CoopBots.Kernel.Vendor.Engine.Common;
+using CoopBots.Kernel.Vendor.Engine.InCombat.Simulation;
 using Hot = CoopBots.Kernel.ReferenceHot;
 
 namespace CoopSolver;
@@ -117,6 +118,7 @@ internal static class PackedRouteReplay
         InteractiveSearch.Line? route = null;
         KernelSession? replayEnd = null;
         KernelSession? beforeLastStep = null;
+        KernelSession? lastObservedStep = null;
         (InteractiveSearch.Line,KernelSession)? known=null;
         if(!openingSetup && observeAction==null && previous!=null &&
             ReusesPrefix(previous,root,result,stepIndices))
@@ -154,7 +156,11 @@ internal static class PackedRouteReplay
         int expectedEnemies=partySurvived?0:result.Snapshot.EnemyHp;
         if (route?.Ending is not { Verified:true } ending)
         {
-            failure=FirstReplayFailure("Route ended before native combat settled.");
+            string fallback="Route ended before native combat settled.";
+            if (BatchDiagnostics && lastObservedStep!=null)
+                fallback+=$" Packed: {result.CombatOutcome}, party HP=[{string.Join(",",result.PartyCombatEndHp)}], enemy HP={expectedEnemies}. "+
+                    "Replay end: "+BoardEvidence(lastObservedStep);
+            failure=FirstReplayFailure(fallback);
             return null;
         }
         if (difference!=null)
@@ -265,6 +271,7 @@ internal static class PackedRouteReplay
                     throw new InvalidOperationException("Packed route left an unconsumed choice: "+
                         string.Join(", ",pending.Select(choice=>$"{choice.SourceId}/{choice.Effect}/{choice.Timing}"))+
                         (BatchDiagnostics?". Replay before: "+BoardEvidence(parent)+"; replay after: "+BoardEvidence(child):""));
+                if (BatchDiagnostics) lastObservedStep=child;
                 observeAction?.Invoke(index,child);
                 var checkpoint = plan.ReplayStates?[step];
                 if(difference==null)
@@ -275,7 +282,17 @@ internal static class PackedRouteReplay
                     {
                         difference=$"Packed route step {index + 1}, turn {action.Turn}, {action.Kind}/{model}: {mismatch}.";
                         if(BatchDiagnostics)
-                            difference+=" Replay before: "+BoardEvidence(parent)+"; replay after: "+BoardEvidence(child);
+                            difference+=" Replay before: "+BoardEvidence(parent)+"; replay after: "+BoardEvidence(child)+
+                                "; replay plays: "+string.Join(", ",child.Simulator.History.Entries.Skip(parent.Simulator.History.Entries.Count)
+                                    .OfType<CombatPredictionCardPlayStartedEntry>().Take(16).Select(entry=>
+                                        $"{entry.Card.Id}+{entry.Card.UpgradeLevel}({entry.CardPlay.Resources.EnergyValue})"))+
+                                "; drawn for autoplay: "+string.Join(", ",child.Simulator.History.Entries.Skip(parent.Simulator.History.Entries.Count)
+                                    .OfType<CombatPredictionAutoPlayFromDrawPileEntry>().Take(16).Select(entry=>entry.Card.Id))+
+                                "; skipped: "+(child.Simulator.LastAutoSkip ?? "-")+
+                                "; replay damage: "+string.Join(", ",child.Simulator.History.Entries.Skip(parent.Simulator.History.Entries.Count)
+                                    .OfType<CombatPredictionDamageReceivedEntry>().Take(16).Select(hit=>
+                                        $"{hit.Dealer?.Monster?.Id.Entry??hit.Source.Id??"-"}→{hit.Receiver.Monster?.Id.Entry??"player"} "+
+                                        $"{hit.Result.BlockedDamage} blocked/{hit.Result.UnblockedDamage} HP"));
                         if(!keepReplayedEnding)return false;
                     }
                 }
@@ -297,8 +314,10 @@ internal static class PackedRouteReplay
     private static string BoardEvidence(KernelSession position)
     {
         var party=string.Join(" | ",position.Party.Select(player=>
-            $"{position.Hp(player.Creature)} HP, sandpit {position.SandpitTurnsRemaining(player.Creature)} "+
-            $"[{string.Join(", ",position.Hand(player).Select(card=>card.Id.Entry))}]"));
+            $"{position.Hp(player.Creature)} HP, {position.Simulator.State.GetCreature(player.Creature).Block} block, "+
+            $"sandpit {position.SandpitTurnsRemaining(player.Creature)} "+
+            $"[{string.Join(", ",position.Hand(player).Select(card=>card.Id.Entry))}] "+
+            $"draw [{string.Join(", ",position.Simulator.State.GetPlayerCombatState(player).DrawPile.Cards.Take(8).Select(c=>c.Preview.Id.Entry))}]"));
         var enemies=string.Join(", ",position.Enemies.Select(enemy=>
             $"{enemy.Monster?.Id.Entry}#{enemy.CombatId}={position.Hp(enemy)}"));
         return $"turn {position.TurnNumber}: {party}; enemies [{enemies}]";
@@ -370,27 +389,46 @@ internal static class PackedRouteReplay
             var fork=root.ForkForReplay();
             var pending=new Queue<Hot.PlanCardChoice>(choices);
             var guide=Guide(root,pending);
-            return ActionFrontier.Apply(fork,move,[],out var action,out _,null,out _,guide:guide) &&
-                pending.Count==0 && action!=null && accept(HandChoiceProbe.Choices(action));
+            bool applied=ActionFrontier.Apply(fork,move,[],out var action,out _,null,out var error,guide:guide);
+            bool matched=applied && pending.Count==0 && action!=null && accept(HandChoiceProbe.Choices(action));
+            if(!matched && BatchDiagnostics)
+                RouteTrace.Write("menu_branch_rejected",new {
+                    move=move.Key,move.Seat,move.Slot,move.Target,applied,error,remaining=pending.Count,
+                    choices=action==null?null:HandChoiceProbe.Choices(action).Select(c=>new {
+                        c.Owner,c.Source,c.Pile,c.Minimum,c.Maximum,c.Options,c.Cards
+                    }).ToArray()
+                });
+            return matched;
         }
         catch(Exception error) when(error is InvalidOperationException or ArgumentException or NotSupportedException)
-        {return false;}
+        {
+            if(BatchDiagnostics)RouteTrace.Write("menu_branch_rejected",new {move=move.Key,error=error.Message});
+            return false;
+        }
     }
 
     private static NativeMenuPlan Guide(KernelSession ownerRoot,Queue<Hot.PlanCardChoice> pending)
-        => new NativeMenuPlan((_, owner, request, options, _, _) =>
+        => new NativeMenuPlan((_, owner, request, options, minimum, maximum) =>
         {
             string source = request.MenuSource ?? request.SourceId;
-            if (!pending.TryDequeue(out var choice))
-                throw new InvalidOperationException("Unexpected native selection: " + source);
-            if (choice.PlayerSeat >= 0 && ((uint)choice.PlayerSeat >= (uint)ownerRoot.Party.Count ||
-                    (options.FirstOrDefault()?.Preview.Owner ?? owner)?.NetId != ownerRoot.Party[choice.PlayerSeat].NetId) ||
-                choice.SourceId.Length != 0 && choice.SourceId != request.SourceId && choice.SourceId != request.MenuSource ||
-                choice.Effect.ToString() != request.Effect.ToString() ||
-                choice.SourcePile != request.SourcePile || choice.Timing.ToString() != request.Timing.ToString())
+            if (!pending.TryPeek(out var choice))
+            {
+                if (options.Count==0) return [];
+                throw new InvalidOperationException($"Unexpected native selection: {source} ({options.Count} options, take {minimum}–{maximum})");
+            }
+            bool matchesOwner=choice.PlayerSeat < 0 || ((uint)choice.PlayerSeat < (uint)ownerRoot.Party.Count &&
+                (options.FirstOrDefault()?.Preview.Owner ?? owner)?.NetId == ownerRoot.Party[choice.PlayerSeat].NetId);
+            bool matchesSource=choice.SourceId.Length==0 || choice.SourceId==request.SourceId || choice.SourceId==request.MenuSource;
+            bool matches=matchesOwner && matchesSource && choice.Effect.ToString()==request.Effect.ToString() &&
+                choice.SourcePile==request.SourcePile && choice.Timing.ToString()==request.Timing.ToString();
+            // A native selector can have no options even when the compact route needs no choice.
+            // Leave any decision for a later selector in the queue.
+            if (options.Count==0 && (!matches || choice.Cards.Count!=0)) return [];
+            if (!matches)
                 throw new InvalidOperationException($"Selection {source}: expected {choice.SourceId}/{choice.Effect}/{choice.SourcePile}/{choice.Timing}, "
                     + $"observed {request.SourceId}/{request.Effect}/{request.SourcePile}/{request.Timing}.");
-            return Select(options, choice);
+            pending.Dequeue();
+            return Select(options, choice, request.PausedOptionKeys, request.Spec?.SourceCards);
         });
 
     private static Move Bind(KernelSession board, Hot.PlanAction action)
@@ -432,7 +470,11 @@ internal static class PackedRouteReplay
             .Where(index=>hand[index].Preview.Id.Entry==action.CardId && PackedKey(hand[index])==action.CardStateKey)
             .Skip(action.CardStateOccurrence).DefaultIfEmpty(-1).First();
         if (slot<0)
-            throw new InvalidOperationException("No exact card identity in hand for " + action.CardId);
+        {
+            var available=hand.Where(card=>card.Preview.Id.Entry==action.CardId).Select(PackedKey);
+            throw new InvalidOperationException($"No exact card identity in hand for {action.CardId} occurrence {action.CardStateOccurrence}: " +
+                $"expected {action.CardStateKey}; available [{string.Join(", ",available)}]");
+        }
         var card = hand[slot];
         if(implicitTarget)targetId=OnlyTarget(board.Targets(card).Select(target=>target?.CombatId));
         int matches = 0;
@@ -449,20 +491,37 @@ internal static class PackedRouteReplay
     private static string PackedKey(PredictedCard card)
         => Hot.HotImportSupport.FormatLiveChoiceCardKey(card.Preview);
 
-    internal static int[] Select(IReadOnlyList<PredictedCard> options, Hot.PlanCardChoice choice)
+    internal static int[] Select(IReadOnlyList<PredictedCard> options, Hot.PlanCardChoice choice,
+        string[]? pausedKeys = null,IReadOnlyList<PredictedCard>? sourceCards = null)
     {
         var result = new int[choice.Cards.Count];
         var booked = new HashSet<int>();
         for (int i = 0; i < result.Length; i++)
         {
             var token = choice.Cards[i];
-            // The occurrence counts all copies with this ID and upgrade in the menu.
-            int slot = Enumerable.Range(0, options.Count).Where(index =>
-                options[index].Preview.Id.Entry == token.CardId &&
-                options[index].Preview.CurrentUpgradeLevel == token.UpgradeLevel)
-                .Skip(token.OptionOccurrence).DefaultIfEmpty(-1).First();
-            if (slot < 0 || PackedKey(options[slot]) != token.StateKey || !booked.Add(slot))
-                throw new InvalidOperationException("Packed selection cannot be bound for " + token.CardId);
+            // Draw options in the packed plan follow the sorted game grid.
+            // The simulator keeps pile order, including for filtered offers.
+            // Locate the original physical copy before mapping it to the menu.
+            bool draw=choice.SourcePile==MegaCrit.Sts2.Core.Entities.Cards.PileType.Draw && sourceCards!=null;
+            var source=draw?sourceCards!:options;
+            int occurrence=draw?token.SourceOccurrence:token.OptionOccurrence;
+            int slot=-1;
+            foreach(var card in source)
+            {
+                if(card.Preview.Id.Entry!=token.CardId || card.Preview.CurrentUpgradeLevel!=token.UpgradeLevel)continue;
+                if(occurrence--!=0)continue;
+                for(int j=0;j<options.Count;j++)
+                    if(ReferenceEquals(options[j],card)){slot=j;break;}
+                break;
+            }
+            // Search records the menu at its pause. Side-start hooks can
+            // subsequently forge the same physical card before we resume.
+            if (slot < 0 || !booked.Add(slot) ||
+                (pausedKeys != null && slot < pausedKeys.Length ? pausedKeys[slot] : PackedKey(options[slot])) != token.StateKey)
+                throw new InvalidOperationException("Packed selection cannot be bound for " + token.CardId +
+                    (BatchDiagnostics ? $" source {token.SourceOccurrence}, option {token.OptionOccurrence}, expected {token.StateKey}, " +
+                        $"available [{string.Join(", ", options.Where(c => c.Preview.Id.Entry == token.CardId).Select(PackedKey))}], " +
+                        $"menu [{string.Join(", ", options.Select(c => c.Preview.Id.Entry))}]" : ""));
             result[i]=slot;
         }
         return result;

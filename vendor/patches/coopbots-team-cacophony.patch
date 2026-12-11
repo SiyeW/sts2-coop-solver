@@ -1,0 +1,105 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
+@@ -507,6 +507,10 @@
+         Read(seat, ref view, out _);
+         return view.Player.Block;
+     }
++
++    internal bool MayHaveDrawListener(int seat, HotPowerId id)
++        => seats[seat].Alive && (seats[seat].HookMask & (ulong)HotHookMask.AfterCardDrawn) != 0
++            && seats[seat].Rules.GetPowerDefId(id) != 0;
+ 
+     internal int SumOtherPlayerSidePower(int activeSeat, HotPowerId power)
+     {
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs
+@@ -2610,6 +2610,40 @@
+         }
+     }
+ 
++    private static void CountCacophonyDraw(ref CombatHotState s, ref HotColdSidecar? cold,
++        HotRules rules, HotExecScratch scratch, int index, int amount)
++    {
++        if (amount <= 0) return;
++        int left = s.Powers[index].Aux0 > 0 ? s.Powers[index].Aux0 : 33;
++        s.Powers[index].Aux0 = left == 1 ? 33 : left - 1;
++        if (left == 1)
++            DamageRandomEnemy(ref s, ref cold, rules, scratch, 0, amount, isPoweredAttack: false);
++    }
++
++    // Cacophony listens to every player's draws. Only advance this power on a
++    // teammate, leaving their own card, relic and other draw hooks untouched.
++    private static void CountAllyDraws(ref CombatHotState s, ref HotColdSidecar? cold,
++        HotRules rules, HotExecScratch scratch, int first, int end)
++    {
++        for (int seat = first; seat < end; seat++)
++        {
++            if (HotTeamState.ActionWorld(scratch) is not { } team ||
++                !team.MayHaveDrawListener(seat, HotPowerId.CacophonyPower)) continue;
++            HotTeamState.ApplyToCardRecipient(ref s, ref cold, rules, scratch, seat, 0,
++                static (ref CombatHotState owner, ref HotColdSidecar? side, HotRules local, HotExecScratch work, int _) =>
++                {
++                    ushort id = local.GetPowerDefId(HotPowerId.CacophonyPower);
++                    for (int p = 0; p < owner.PowerCount; p++)
++                    {
++                        if (owner.Powers[p].OwnerSlot != 0 || owner.Powers[p].PowerDefId != id) continue;
++                        CountCacophonyDraw(ref owner, ref side, local, work, p, owner.Powers[p].Amount);
++                        if (work.NeedsChoice || IsOverOrEnding(in owner)) break;
++                    }
++                });
++            if (scratch.NeedsChoice || scratch.UnresolvedPowerOrigin || IsOverOrEnding(in s)) break;
++        }
++    }
++
+     private static void HandleAfterCardDrawn(
+         ref CombatHotState s,
+         ref HotColdSidecar? cold,
+@@ -2716,20 +2750,7 @@
+                 break;
+ 
+             case HotPowerId.CacophonyPower:
+-                if (amount > 0)
+-                {
+-                    int left = s.Powers[powerIdx].Aux0 > 0 ? s.Powers[powerIdx].Aux0 : 33;
+-                    left--;
+-                    if (left <= 0)
+-                    {
+-                        s.Powers[powerIdx].Aux0 = 33;
+-                        DamageRandomEnemy(ref s, ref cold, rules, scratch, dealerSlot: 0, baseDamage: amount, isPoweredAttack: false);
+-                    }
+-                    else
+-                    {
+-                        s.Powers[powerIdx].Aux0 = left;
+-                    }
+-                }
++                CountCacophonyDraw(ref s, ref cold, rules, scratch, powerIdx, amount);
+                 break;
+ 
+             case HotPowerId.ChainsOfBindingPower:
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.CardPlay.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.CardPlay.cs
+@@ -1151,6 +1151,11 @@
+                 if (drawnDef.Type == CardType.Status)
+                     s.Counters[(int)HotCounterSlot.StatusCardsDrawnThisTurn]++;
+ 
++                if (s.PlayerSeat > 0 && HotTeamState.ActionWorld(scratch) != null)
++                {
++                    CountAllyDraws(ref s, ref cold, rules, scratch, 0, s.PlayerSeat);
++                    if (scratch.NeedsChoice || scratch.UnresolvedPowerOrigin || IsOverOrEnding(in s)) break;
++                }
+                 if ((s.ActiveHookMask & (ulong)HotHookMask.AfterCardDrawn) != 0)
+                 {
+                     HotHookArgs drawArgs = new()
+@@ -1164,6 +1169,12 @@
+                     DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.AfterCardDrawn, ref drawArgs);
+                     if (scratch.NeedsChoice)
+                         break;
++                }
++
++                if (HotTeamState.ActionWorld(scratch) is { } partyDraw && !IsOverOrEnding(in s))
++                {
++                    CountAllyDraws(ref s, ref cold, rules, scratch, s.PlayerSeat + 1, partyDraw.PlayerCount);
++                    if (scratch.NeedsChoice || scratch.UnresolvedPowerOrigin || IsOverOrEnding(in s)) break;
+                 }
+ 
+                 // Intrinsic card & enchantment AfterCardDrawn triggers (STS2 0.113.1 CombatState.IterateHookListeners

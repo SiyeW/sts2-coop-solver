@@ -1,0 +1,158 @@
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.Attack.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.Attack.cs
+@@ -193,7 +193,7 @@
+ 
+         if (attackCommand.IsSingleTargeted)
+         {
+-            return [attackCommand._singleTarget!];
++            return [attackCommand.SingleTarget!];
+         }
+ 
+         if (attackCommand.IsMultiTargeted)
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Damage/ModifyHpLostMirrors.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Damage/ModifyHpLostMirrors.cs
+@@ -22,7 +22,8 @@
+         typeof(decimal),
+         typeof(ValueProp),
+         typeof(Creature),
+-        typeof(CardModel)
++        typeof(CardModel),
++        typeof(DamagePreviewTiming)
+     ];
+ 
+     private static readonly MirrorMethodSpec ModifyHpLostBeforeOsty = MirrorMethodSpec.Hook(
+@@ -83,7 +84,8 @@
+             context.Amount,
+             context.Props,
+             context.Dealer,
+-            context.CardSource?.Preview);
++            context.CardSource?.Preview,
++            DamagePreviewTiming.None);
+     }
+ 
+     private static decimal InvokeOriginalBeforeOstyLate(
+@@ -95,7 +97,8 @@
+             context.Amount,
+             context.Props,
+             context.Dealer,
+-            context.CardSource?.Preview);
++            context.CardSource?.Preview,
++            DamagePreviewTiming.None);
+     }
+ 
+     private static decimal InvokeOriginalAfterOsty(
+@@ -107,7 +110,8 @@
+             context.Amount,
+             context.Props,
+             context.Dealer,
+-            context.CardSource?.Preview);
++            context.CardSource?.Preview,
++            DamagePreviewTiming.None);
+     }
+ 
+     private static decimal InvokeOriginalAfterOstyLate(
+@@ -119,7 +123,8 @@
+             context.Amount,
+             context.Props,
+             context.Dealer,
+-            context.CardSource?.Preview);
++            context.CardSource?.Preview,
++            DamagePreviewTiming.None);
+     }
+ 
+     private static Registry CreateBeforeOstyLateRegistry()
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotRootBuilder.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotRootBuilder.cs
+@@ -1413,13 +1413,8 @@
+                 aux0 = encore.GetInternalData<EncorePower.Data>().numberOfCardsPlayedSinceApplied;
+                 break;
+ 
+-            case YahPower yah:
+-                if (yah.GetInternalData<YahPower.Data>().triggeredThisTurn)
+-                    pFlags |= HotPowerFlags.BoolAux;
+-                break;
+-
+             case LullabyPower lullaby:
+-                if (lullaby._proccdThisTurn)
++                if ((MegaCrit.Sts2.Core.Commands.MelodyCmd.AllMelodiesCompletion(lullaby.Owner.Player!) is int cycle && lullaby.GetInternalData<LullabyPower.Data>().paidCompletions.Contains(cycle)))
+                     pFlags |= HotPowerFlags.BoolAux;
+                 break;
+ #endif
+@@ -2080,7 +2075,7 @@
+         => relic switch
+         {
+ #if !COOPSOLVER_GAME_STABLE
+-            ConductorsBaton baton => new HotRelicState { Current = baton._triggeredThisTurn ? 1 : 0 },
++            ConductorsBaton baton => new HotRelicState { Current = (MegaCrit.Sts2.Core.Commands.MelodyCmd.AllMelodiesCompletion(baton.Owner) is int cycle && baton._triggeredCompletions.Contains(cycle)) ? 1 : 0 },
+ #endif
+ #if !COOPSOLVER_GAME_STABLE
+             MegaCrit.Sts2.Core.Models.Relics.Wuppy wuppy => new HotRelicState { Current = wuppy.CurrentHp, PreviousOrAux = wuppy.MaxHp },
+--- a/src/CoopBots.Kernel/Vendor/Prediction/PowerPredictionStateSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/PowerPredictionStateSupport.cs
+@@ -26,11 +26,11 @@
+                     { Finished = original.GetInternalData<EncorePower.Data>().numberOfCardsPlayedSinceApplied });
+                 break;
+             case (LullabyPower value, LullabyPower original):
+-                _ = simulator.StateStore.GetReadOnly(value, () => new FoolTurnTriggerState { Triggered = original._proccdThisTurn });
++                _ = simulator.StateStore.GetReadOnly(value, () => new FoolTurnTriggerState { Triggered = (MegaCrit.Sts2.Core.Commands.MelodyCmd.AllMelodiesCompletion(original.Owner.Player!) is int cycle && original.GetInternalData<LullabyPower.Data>().paidCompletions.Contains(cycle)) });
+                 break;
+             case (YahPower value, YahPower original):
+                 _ = simulator.StateStore.GetReadOnly(value, () => new FoolTurnTriggerState
+-                    { Triggered = original.GetInternalData<YahPower.Data>().triggeredThisTurn });
++                    { Triggered = false });
+                 break;
+             case (VigorPower value, VigorPower original):
+                 VigorPowerMirrors.CaptureRoot(simulator, value, original);
+--- a/src/CoopBots.Kernel/Vendor/Prediction/RelicPredictionStateSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/RelicPredictionStateSupport.cs
+@@ -68,7 +68,7 @@
+         switch (predicted, live)
+         {
+             case (ConductorsBaton target, ConductorsBaton source):
+-                _ = simulator.StateStore.GetReadOnly(target, () => new FoolTurnTriggerState { Triggered = source._triggeredThisTurn });
++                _ = simulator.StateStore.GetReadOnly(target, () => new FoolTurnTriggerState { Triggered = (MegaCrit.Sts2.Core.Commands.MelodyCmd.AllMelodiesCompletion(source.Owner) is int cycle && source._triggeredCompletions.Contains(cycle)) });
+                 break;
+             case (BeatingRemnant target, BeatingRemnant source):
+                 _ = simulator.StateStore.GetReadOnly((AbstractModel)target, () => new BeatingRemnantPredictionState(source));
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/ArrowMirrors.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/ArrowMirrors.cs
+@@ -30,9 +30,6 @@
+         Dislodged.Register<YahPower>((power, c) =>
+         {
+             if (c.Player.Creature != power.Owner) return;
+-            var gate = c.StateStore.Get<Card.FoolTurnTriggerState>(power);
+-            if (gate.Triggered) return;
+-            gate.Triggered = true;
+             c.Simulator.GainEnergy(c.Player, power.Amount);
+         });
+         Shot.Register<WhistlingArrows>((card, c) =>
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotFoolTarot.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotFoolTarot.cs
+@@ -2915,14 +2915,13 @@
+         if (scratch.NeedsChoice)
+             return;
+ 
+-        // 3. YahPower triggers once per turn on arrow dislodge for Energy.
++        // 3. YahPower triggers on each arrow dislodged in 0.115.
+         ushort yahDefId = rules.GetPowerDefId(HotPowerId.YahPower);
+         if (yahDefId != 0)
+         {
+             int yahIdx = HotCombatEngine.FindPowerIndex(in s, 0, yahDefId);
+-            if (yahIdx >= 0 && s.Powers[yahIdx].Amount > 0 && (s.Powers[yahIdx].Flags & HotPowerFlags.BoolAux) == 0)
+-            {
+-                s.Powers[yahIdx].Flags |= HotPowerFlags.BoolAux;
++            if (yahIdx >= 0 && s.Powers[yahIdx].Amount > 0)
++            {
+                 HotCombatEngine.GainEnergy(ref s, rules, s.Powers[yahIdx].Amount);
+             }
+         }
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotCatalog.Cards.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Rules/HotCatalog.Cards.cs
+@@ -1143,7 +1143,6 @@
+                 ops.Add(new HotCardEffectOp(HotCardOpKind.ApplyPowerSelf, HotCardOpFlags.UseCardMagic, (short)ensurePowerDefId(HotPowerId.FastenPower)));
+                 break;
+             case HotCustomCardId.Fear:
+-                ops.Add(new HotCardEffectOp(HotCardOpKind.Attack, HotCardOpFlags.UseCardDamage, 0));
+                 ops.Add(new HotCardEffectOp(HotCardOpKind.ApplyPowerTarget, HotCardOpFlags.UseCardMagic, (short)ensurePowerDefId(HotPowerId.VulnerablePower)));
+                 break;
+             case HotCustomCardId.FeelNoPain:

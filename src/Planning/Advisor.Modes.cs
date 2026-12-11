@@ -44,7 +44,8 @@ internal sealed partial class Advisor
         {RecordArchiveError("本机路线读取失败：",e);}
     }
     private BattleExchange? exchange;
-    private sealed record RetainedOpening(string Key,string Witness,BattleExchange Battle,long Visits);
+    private sealed record RetainedOpening(string Key,string Witness,BattleExchange Battle,long Visits,
+        LocalRouteRole Role,string? BattleKey,OpeningResult? Result);
     private RetainedOpening? retainedOpening;
     private SearchMemoryBudget localMemory=new();
     private SearchMemoryBudget Memory=>exchange?.Memory??localMemory;
@@ -74,7 +75,8 @@ internal sealed partial class Advisor
             runKey=null;
             CancelArchivedRoute();reuseSavedSearch=true;clearSavedRoutesOnWrite=false;
             if(exchange!=null && openingKey!=null && openingWitness!=null)
-                retainedOpening=new(openingKey,openingWitness,exchange,meter.Actions+exchange.ConnectedWork);
+                retainedOpening=new(openingKey,openingWitness,exchange,meter.Actions+exchange.ConnectedWork,
+                    routeRole,battleKey,VerifiedRestartResult());
             WatchHealth(live);ClearTree();sharedOpening=false;localMemory=new();
             liveAdvisor?.DropInactiveBattle(live);
             liveAdvisor?.completedInputs.Clear();
@@ -84,6 +86,7 @@ internal sealed partial class Advisor
                 packedBattle=null;
             }
             observedBoard=live;savedResult=null;archivedSeed=null;openingKey=null;openingChecked=false;battleKey=null;localRoutes=null;exchange=null;openingWitness=null;tapeInputs.Clear();attempt=Guid.NewGuid().ToString("N");
+            openingDeferredForLive=triedPressureRelief=null;
             if(live==null)return;
         }
         if(live==null || !stable || openingChecked)return;
@@ -117,7 +120,8 @@ internal sealed partial class Advisor
         string key=OpeningArchive.Key(live,stamp);
         openingWitness=SlCache.Witness(live);
         var retained=retainedOpening;
-        if(retained?.Key!=key || retained.Witness!=openingWitness)retained=null;
+        if(retained?.Key!=key || retained.Witness!=openingWitness || retained.Role!=routeRole ||
+            retained.BattleKey!=battleKey)retained=null;
         retainedOpening=null;
         exchange=new(openingWitness,root!,ReplayDirectory,retained?.Battle);sharedOpening=true;
         if(key!=openingKey){savedResult=null;openingKey=key;}
@@ -129,10 +133,18 @@ internal sealed partial class Advisor
                 archivedSeed=disk.Seed;
                 disk=null;
             }
+            // An SL can start while the asynchronous write is still pending.
+            // Retain immutable steps only, never replay against the old session.
+            var memory=retained?.Result;
+            bool useMemory=memory?.CanReplaceOpening(disk)==true;
+            TraceRoute(live,"opening_restore",new {witness=openingWitness,
+                disk=ArchiveSummary(disk),retained=ArchiveSummary(memory),useMemory});
+            if(useMemory)disk=memory;
             if(disk!=null)disk=RefreshArchivedDisplay(disk);
             if(disk?.Ending?.Verified==true && disk.Improves(savedResult,recommending:true))
             {
                 savedResult=disk;
+                if(useMemory)QueueRouteArchive(disk,openingWitness,true);
                 if(disk.Hud is {} archivedPlan)dependencyGraphs.Restore(archivedPlan,disk.RoundGraphs);
                 if(disk.Seed!=null)
                 {
@@ -161,13 +173,43 @@ internal sealed partial class Advisor
         SetCapturedRoot(live,before,witness);
         openingWitness=witness;
         openingKey=witness;
-        exchange=new(witness,before,ReplayDirectory);
+        // The ordinary action tape begins after the opening selections.
+        // Restore their observed answers before replaying any of its cards.
+        exchange=new(witness,ReplayObservedSetup(before,input.Policy.OpeningMenus!),ReplayDirectory);
         sharedOpening=false;
         frozenOpeningInput=(before,input);
         retainedOpening=null;
         meter=new();
         TraceRoute(live,"opening_setup_recovered",new {choices=input.Policy.OpeningMenus!.Length});
         nextHud=0;
+    }
+
+    private static KernelSession ReplayObservedSetup(KernelSession before,
+        CoopBots.Kernel.ReferenceHot.HotOpeningMenu[] observedMenus)
+    {
+        var prepared=before.ForkForReplay();
+        var pending=observedMenus.ToList();
+        var selections=new NativeMenuPlan((_,owner,request,options,min,max)=>
+        {
+            var source=request.MenuSource??request.SourceId;
+            int seat=prepared.Party.ToList().FindIndex(player=>player.NetId==owner?.NetId);
+            var menu=pending.SingleOrDefault(entry=>entry.PlayerSeat==seat && entry.SourceId==source);
+            var keys=options.Select(card=>CoopBots.Kernel.ReferenceHot.HotImportSupport.FormatLiveChoiceCardKey(card.Preview)).ToArray();
+            if(menu?.Answer==null || menu.Minimum!=min || menu.Maximum!=max || !keys.SequenceEqual(menu.Options))
+                throw new InvalidOperationException("Observed opening selection does not match the replay: "+source);
+            pending.Remove(menu);
+            return menu.Answer;
+        },record:false);
+        try
+        {
+            using var exact=new ExactMenus(prepared,[],opening:true,guide:selections);
+            if(prepared.ForecastOpeningSetup(out _) && pending.Count==0)return prepared;
+        }
+        catch(InvalidOperationException error)
+        {
+            RouteTrace.Write("opening_setup_replay_failed",new {reason=error.Message});
+        }
+        return before;
     }
 
     private void FreezeOpeningInput(CombatState live)
@@ -322,6 +364,7 @@ internal sealed partial class Advisor
     {
         var previousRoot=root;
         if(!Capture(live))return false;
+        livePressureSince=0;
 
         if(owner is {} controller && previousRoot!=null)
         {
@@ -363,6 +406,7 @@ internal sealed partial class Advisor
         TraceRoute(live,"live_reconcile",new {
             previousRound=previousRoot?.TurnNumber,rootRound=root!.TurnNumber,forecastReused=false,
             inputs=completedInputs.Select(input=>TraceInput(live,input)).ToArray(),
+            followedShownGuide=completedInputs.Count>0 && completedInputs.All(input=>input.FollowedShownGuide),
             matchedInputs=pendingInputMatched,suffixSteps=pendingSuffix?.Steps.Length,
             diverged=routeDiverged,reason=liveMessage,
             board=previousRoot?.TurnNumber!=root.TurnNumber || routeDiverged?TraceBoardState(live):null
@@ -418,7 +462,9 @@ internal sealed partial class Advisor
                 if(result.Improves(local.savedResult,recommending:true))local.savedResult=result;
                 local.exchange?.PublishOpening(local.savedResult?.Seed);
             }
-            QueueRouteArchive(result,witness,opening);
+            if(!opening)QueueRouteArchive(result,witness,false);
+            else if(local.savedResult is {Ending.Verified:true,Seed.Terminal:true} best)
+                local.QueueRouteArchive(best,witness,true);
         }
         local.nextHud=0;
     }
@@ -430,10 +476,16 @@ internal sealed partial class Advisor
     private RouteArchiveWrite? archiveWrite;
     private const ulong ArchiveGraphViewer=ulong.MaxValue-1;
 
+    private static object? ArchiveSummary(OpeningResult? result)=>result?.Hud is {} plan
+        ? new {result.Steps,plan.Start,plan.End,loss=plan.Party.Select(p=>p.ToEnd).ToArray(),
+            potions=plan.Party.Select(p=>p.Potions).ToArray(),verified=result.Ending?.Verified}
+        : null;
+
     private void QueueRouteArchive(OpeningResult result,string witness,bool opening)
     {
         var local=owner??this;
         if(local.battleKey is not {} battle)return;
+        if(opening)TraceRoute(board,"opening_archive_queued",new {witness,route=ArchiveSummary(result)});
         // Save the route as soon as it is published. The multiplayer graph
         // can take longer and is only an optional enrichment of that entry.
         pendingRouteArchive=new(result,battle,witness,opening,-1);
@@ -487,6 +539,7 @@ internal sealed partial class Advisor
             {
                 localRoutes=routes;archiveError=null;
                 TraceRoute(hudRoom,"route_archive_saved",new {opening=routes.Opening!=null,live=routes.Live!=null,
+                    openingWitness=routes.OpeningWitness,openingRoute=ArchiveSummary(routes.Opening),
                     openingGraphs=RouteGraphBook.VerifiedGraphCount(routes.Opening?.RoundGraphs),
                     liveGraphs=RouteGraphBook.VerifiedGraphCount(routes.Live?.RoundGraphs)});
             }

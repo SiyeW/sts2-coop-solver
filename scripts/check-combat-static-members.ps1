@@ -7,11 +7,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $gameDataPath = (Resolve-Path -LiteralPath $GameData).Path
 $build = Get-Content -Raw -LiteralPath (Join-Path $gameDataPath '../release_info.json') | ConvertFrom-Json
-$branch = switch -Regex ($build.version) {
-    '^v?0\.111\.' { 1; break }
-    '^v?0\.114\.' { 2; break }
-    default { throw "Unsupported game version: $($build.version)" }
-}
+if ($build.version -notmatch '^v?0\.115\.') { throw "Unsupported game version: $($build.version)" }
+$branch = 2
 $library = [Reflection.Assembly]::LoadFrom([IO.Path]::Combine($gameDataPath, '0Harmony.dll'))
 $reader = [Activator]::CreateInstance($library.GetType('Mono.Cecil.ReaderParameters'), $true)
 $read = $library.GetType('Mono.Cecil.ModuleDefinition').GetMethod('ReadModule', [type[]]@([string], $reader.GetType()))

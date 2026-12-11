@@ -4,6 +4,7 @@
   "route.battle_record": "戦闘記録",
   "route.best_recommendation": "最善の推奨手順",
   "route.original_recommendation": "元の推奨行動",
+  "route.actual_action": "実際の行動",
   "compact.error.title": "計算エラー：{0}",
   "compact.error.position": "盤面の読み取りに失敗",
   "compact.error.capacity": "シミュレーションの容量超過",

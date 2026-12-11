@@ -59,6 +59,7 @@ internal sealed partial class Advisor
             if(savedResult is {ResourceScoreVersion:>=3,Ending:{Verified:true},Hud:not null,Seed:{Terminal:true}} saved)
                 potions.Offer(SavedCost(saved),new(saved,shownLine),CompareDisplay);
         }
+        DisplayedPotion? upgrade=null;
         void Import(PotionRoute<InteractiveSearch.Line>[]? rows,ref object? seen,bool publish)
         {
             if(rows==null || ReferenceEquals(seen,rows))return;
@@ -68,6 +69,11 @@ internal sealed partial class Advisor
                 if(potions.Rows.Any(r=>ReferenceEquals(r.Value.Line,row.Value) || r.Cost.Dominates(row.Cost)))continue;
                 var result=RouteRecord(row.Value);
                 if(!potions.Offer(row.Cost,new(result,row.Value),CompareDisplay))continue;
+                // Options are verified independently of the worker's primary.
+                // A better opening must reach the same publication and save
+                // path even while the panel is hidden or a live suffix is shown.
+                if(!Follow && ReferenceEquals(board,hudRoom) && result.CanReplaceOpening(upgrade?.Result??savedResult))
+                    upgrade=new(result,row.Value);
                 if(publish && (owner??this).exchange is {} source && (Follow?livePosition:source.At(0)) is {} position)
                     source.OfferAlternative(position,result.Seed!);
             }
@@ -75,6 +81,7 @@ internal sealed partial class Advisor
         if(SearchPresentation is {} snapshot)
             Import(snapshot.Options,ref lastOffers,true);
         if(!Follow)Import(exchange?.OpeningOptions,ref lastPromotions,false);
+        if(upgrade is {Line:{} line})RenderLine(line,upgrade.Result);
     }
 
     private PotionRoute<DisplayedPotion>[] MenuWithPrefix(PotionRoute<DisplayedPotion>[] rows)

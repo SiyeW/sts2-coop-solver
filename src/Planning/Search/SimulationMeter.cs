@@ -19,7 +19,7 @@ internal sealed class SimulationMeter
     private static readonly AsyncLocal<SimulationMeter?> owner=new();
     [ThreadStatic] internal static long ThreadActions;
     internal const int RateWindowMs=2000;
-    private const int RateSampleMs=200,MinimumRateMs=1000;
+    private const int RateSampleMs=200;
     private readonly Queue<(long At,long Count)> rateSamples=new();
     private long sampleAt,samplePacked,rate;
     private Book? sampleBook;
@@ -57,7 +57,9 @@ internal sealed class SimulationMeter
             rateSamples.Dequeue();
         var oldest=rateSamples.Peek();
         long elapsed=now-oldest.At;
-        rate=elapsed>=MinimumRateMs?(count-oldest.Count)*1000/elapsed:0;
+        // A new live root starts with a fresh baseline. Its first complete
+        // sample already measures real work, even on a short-lived position.
+        rate=elapsed>=RateSampleMs?Math.Max(0,count-oldest.Count)*1000/elapsed:0;
         return rate;
     }
     private long retained;

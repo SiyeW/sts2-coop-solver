@@ -1,0 +1,14 @@
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Card/AfterCardDrawnMirrors.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Card/AfterCardDrawnMirrors.cs
+@@ -201,8 +201,9 @@
+ 
+             // StS2 v0.111.0 resets the counter before dealing damage so nested draws caused by damage hooks
+             // count toward the next trigger instead of retriggering Cacophony immediately.
+-            // Use the canonical value to avoid hard-coding the number threshold in case it changes in the future.
+-            state.CardsDrawn = power.CanonicalInstance.DynamicVars.Cards.IntValue;
++            // Both supported game builds reset to 33, including on the first
++            // trigger after a partial counter. Worker copies can lack a canonical model.
++            state.CardsDrawn = 33;
+ 
+             if (target is not null)
+             {

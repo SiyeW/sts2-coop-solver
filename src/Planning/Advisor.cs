@@ -59,7 +59,9 @@ internal sealed partial class Advisor(SceneTree tree)
             detached.Update(hudFrame,hudNet.NetId,!FollowingHost,canSolve,RouteTurnClock.Current(hudRoom),
                 hudNet.Type==MegaCrit.Sts2.Core.Multiplayer.Game.NetGameType.Client,
                 hudNet.Type==MegaCrit.Sts2.Core.Multiplayer.Game.NetGameType.Host?broadcastRoutes:null,targetLabels,
-                (RunManager.Instance.ActionQueueSet.NextActionId,KernelSession.LiveRevision));
+                (RunManager.Instance.ActionQueueSet.NextActionId,KernelSession.LiveRevision),
+                BattleRecord(hudRoom,RouteTurnClock.Current(hudRoom),NativeInputSettled(hudRoom),
+                    FollowingHost?hudFrame.BattleDeviations:null));
         if(keepFocus)tree.Root.GrabFocus();
     }
 
@@ -165,7 +167,11 @@ internal sealed partial class Advisor(SceneTree tree)
              liveAdvisor!.completedInputs.Any(input=>input.Kind=="end") &&
              phase==MegaCrit.Sts2.Core.Entities.Multiplayer.ActionSynchronizerCombatState.NotPlayPhase);
         if(advancing && sharedOpening && liveSide.roundAdvance!=null)SeparateLiveSearch(live!);
-        bool wantOpening=searchEnabled && (sharedOpening || SearchCapacity.OpeningPercent>0);
+        if(openingDeferredForLive!=null && (!ReferenceEquals(openingDeferredForLive,liveSide.root) ||
+            liveSide.SearchPresentation is {Result:{HasVerifiedRoute:true}} or {Preview:{HasActionablePreview:true}} ||
+            liveSide.engine?.IsExhausted==true || SearchCapacity.OpeningPercent==100))
+            openingDeferredForLive=null;
+        bool wantOpening=searchEnabled && openingDeferredForLive==null && (sharedOpening || SearchCapacity.OpeningPercent>0);
         bool wantLive=searchEnabled && !sharedOpening && SearchCapacity.OpeningPercent<100;
         bool liveHasWork=liveSide.roundAdvance is {Input:null} || liveSide.engine?.IsExhausted!=true;
         InteractiveSearch.Dispatcher.Split(wantOpening && root!=null && engine?.IsExhausted!=true && !Memory.Waiting() &&

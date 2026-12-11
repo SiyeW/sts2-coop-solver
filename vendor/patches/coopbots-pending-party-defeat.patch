@@ -1,0 +1,18 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
+@@ -2288,13 +2288,10 @@
+                 s.CombatFlags &= ~HotCombatFlags.PlayerHooksActive;
+             else
+                 scratch.DeferredDeathCleanupSlotMask |= 1u;
++            // Keep the loss pending until the current action reaches CheckWinCondition.
++            // Power commands are already blocked during this window, but the acting move can finish.
+             if (!HasLivingPlayer(in s))
+-            {
+                 s.CombatFlags |= HotCombatFlags.IsAboutToLose;
+-                s.TerminalOutcome = HotCombatOutcome.Defeat;
+-                s.TerminalTurn = (byte)Math.Clamp(s.PlayerTurnNumber, 0, byte.MaxValue);
+-                s.CombatFlags &= ~HotCombatFlags.IsInProgress;
+-            }
+             s.ActiveHookMask = RecomputeActiveHookMask(in s, rules);
+             return;
+         }

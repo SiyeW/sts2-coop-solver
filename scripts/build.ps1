@@ -4,7 +4,6 @@ param(
     [string]$RitsuLibReference,
     [string]$RitsuLibRoot,
     [string]$BuildDir,
-    [ValidateSet('stable', 'beta')][string]$Profile,
     [string]$RitsuLibSharedDir,
     [string]$UpstreamSource,
     [string]$Dotnet = 'dotnet'
@@ -18,33 +17,29 @@ if (!$UpstreamSource) { $UpstreamSource = Join-Path $project 'vendor/CoopBots' }
 $data = (Resolve-Path -LiteralPath $GameData).Path
 $gameRoot = Split-Path -Parent $data
 $releaseInfo = Join-Path $gameRoot 'release_info.json'
-$version = $null
-if (Test-Path -LiteralPath $releaseInfo) {
-    $version = (Get-Content -LiteralPath $releaseInfo -Raw | ConvertFrom-Json).version
-    $detected = switch -Regex ($version) {
-        '^[vV]?0\.111\.' { 'stable'; break }
-        '^[vV]?0\.114\.' { 'beta'; break }
-        default { throw "Unsupported game version: $version" }
-    }
-    if ($Profile -and $Profile -ne $detected) { throw "The $Profile profile cannot be built against game $version." }
-    $Profile = $detected
-} elseif (!$Profile) {
-    throw 'Pass -Profile when using game data without release_info.json.'
-}
+$version = (Get-Content -LiteralPath $releaseInfo -Raw | ConvertFrom-Json).version
+if ($version -notmatch '^v?0\.115\.') { throw "Unsupported game version: $version" }
 $BuildDir = (New-Item -ItemType Directory -Force $BuildDir).FullName
 $buildInfo = Join-Path $BuildDir 'build-info.json'
 [IO.File]::Delete($buildInfo)
 
-$series = if ($Profile -eq 'beta') { '0.114' } else { '0.111' }
+$series = '0.115'
+# RitsuLib ships its v0.115 runtime under this directory.
+$ritsuSeries = '0.114'
 if (!$RitsuLibRoot) {
     $RitsuLibRoot = if ($RitsuLibReference) {
         Join-Path (Split-Path -Parent $RitsuLibReference) '../..'
     } else {
-        Join-Path $gameRoot 'mods/STS2-RitsuLib'
+        $workshop = Join-Path $gameRoot '../../workshop/content/2868840/3747602295'
+        if (Test-Path -LiteralPath "$workshop/mod_manifest.json") { $workshop }
+        else { Join-Path $gameRoot 'mods/STS2-RitsuLib' }
     }
 }
 $RitsuLibRoot = (Resolve-Path -LiteralPath $RitsuLibRoot).Path
-$bundledRuntime = Join-Path $RitsuLibRoot "compat/$series.0/STS2-RitsuLib.Runtime.dll"
+$bundledRuntime = Join-Path $RitsuLibRoot "compat/$ritsuSeries.0/STS2-RitsuLib.Runtime.dll"
+if ([Reflection.AssemblyName]::GetAssemblyName($bundledRuntime).Version -ne [version]'0.6.19.0') {
+    throw 'This v0.115 package embeds RitsuLib 0.6.19. Pass its directory with -RitsuLibRoot.'
+}
 if (!$RitsuLibReference) { $RitsuLibReference = $bundledRuntime }
 $ritsu = (Resolve-Path -LiteralPath $RitsuLibReference).Path
 if (!$RitsuLibSharedDir) { $RitsuLibSharedDir = Join-Path $RitsuLibRoot 'shared' }
@@ -55,7 +50,7 @@ if (!$KernelDll) {
     $ritsuDirectory = Split-Path -Parent $ritsu
     $kernelOutput = Join-Path $BuildDir 'kernel'
     $kernelBuild = @{
-        Profile = $Profile; GameData = $data; RitsuLibDir = $ritsuDirectory
+        GameData = $data; RitsuLibDir = $ritsuDirectory
         RitsuLibSharedDir = $RitsuLibSharedDir; UpstreamSource = $UpstreamSource
         Dotnet = $Dotnet; OutputDir = $kernelOutput
     }
@@ -102,7 +97,7 @@ foreach ($name in @('LICENSE', 'THIRD_PARTY_NOTICES.md', 'licenses')) {
 }
 Copy-Item -LiteralPath "$project/vendor/notices/combat-solver-fool" -Destination "$out/licenses" -Recurse -Force
 Copy-Item -LiteralPath "$project/vendor/notices/combat-solver-1.0.6" -Destination "$out/licenses" -Recurse -Force
-Copy-Item -LiteralPath "$project/third-party/RitsuLib/LICENSE" -Destination "$out/licenses/RitsuLib-0.6.16-MIT.txt" -Force
+Copy-Item -LiteralPath "$project/third-party/RitsuLib/LICENSE" -Destination "$out/licenses/RitsuLib-0.6.19-MIT.txt" -Force
 Copy-Item -LiteralPath "$project/THIRD_PARTY_NOTICES.md" -Destination "$out/CoopSolver-THIRD-PARTY-NOTICES.md" -Force
 $shared = Join-Path $out 'embedded'
 $variantRuntime = Join-Path $out "compat/$series/embedded"
@@ -125,4 +120,4 @@ if (Test-Path -LiteralPath "$project/tests/CaseDriver") {
 if (Test-Path -LiteralPath "$project/tests/GuestReady") {
     Build-Library 'GuestReady' "$project/tests/GuestReady"
 }
-@{profile=$Profile; gameVersion=$version} | ConvertTo-Json | Set-Content -LiteralPath $buildInfo -Encoding utf8
+@{gameVersion=$version} | ConvertTo-Json | Set-Content -LiteralPath $buildInfo -Encoding utf8

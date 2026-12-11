@@ -186,6 +186,12 @@ internal sealed class HudRouteView
             pages=record==null?planned.ToList():record.Rounds.Select(history=>new Page(history.Number,
                 history.Actions.Select((action,i)=>new Line(i,action.Move.Seat,action.Move.EndTurn,Move:action.Move,Record:action)).ToList(),history))
                 .Concat(planned).ToList();
+            // While a live recommendation is pending, keep the current round
+            // selectable. Falling back to the last record labels the empty
+            // live view as history and skips that record on the first Back.
+            if(firstRecommendation>0 && record!=null && pages.Count>0 &&
+                pages[^1].Record!=null && plan==null)
+                pages.Add(new Page(firstRecommendation,new()));
         }
         if(manual && RoundIndex>=0){Show(RoundIndex);return;}
         manual=false;
@@ -265,7 +271,8 @@ internal sealed class HudRouteView
         var damage=new Dictionary<int,string?>();
         HudRouteProjection.Prompt[]? prompts=null;
         bool totalsChanged=false;
-        if(graph is {Conservative:false} && localSeat!=0)
+        // A fixed order still has cross-player waits in the local view.
+        if(graph!=null && localSeat!=0)
         {
             var totals=graph.RoundDamageValues?.Select(values=>values.Text()).ToArray();
             if(totals==null)totalsChanged=roundDamage.Remove(graph.Round);
@@ -461,6 +468,7 @@ internal sealed class HudRouteView
                 {
                     AddIndentedCaption(Ui.Text("route.original_recommendation"));
                     AddRow(new(line.Step,recommendation.Seat,recommendation.EndTurn,Move:recommendation,Crossed:expected),null,stripe%2==0);
+                    AddIndentedCaption(Ui.Text("route.actual_action"));
                 }
                 AddRow(line,null,stripe++%2==0);
                 yield return false;

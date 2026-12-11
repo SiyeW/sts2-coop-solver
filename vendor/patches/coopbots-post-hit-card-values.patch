@@ -1,0 +1,329 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRegentNecro.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRegentNecro.cs
+@@ -225,6 +225,7 @@
+                     if (scratch.NeedsChoice)
+                         return PauseForChoice(in s, out result);
+ 
++                    card = HotCombatEngine.ReadCurrentPlayCard(in s, in card);
+                     int weak = GetVarInt(in card, def, "WeakPower", GetVarInt(in card, def, "Weak", def.GetMagic(card.UpgradeLevel)));
+                     int vuln = GetVarInt(in card, def, "VulnerablePower", GetVarInt(in card, def, "Vulnerable", def.GetMagic(card.UpgradeLevel)));
+                     if (weak > 0)
+@@ -323,6 +324,7 @@
+                 if (scratch.NeedsChoice)
+                     return PauseForChoice(in s, out result);
+ 
++                card = HotCombatEngine.ReadCurrentPlayCard(in s, in card);
+                 int loss = GetVarInt(in card, def, "StrengthLoss", def.GetMagic(card.UpgradeLevel));
+                 if (loss > 0)
+                     ApplyTempStrengthLossToEnemies(ref s, ref cold, rules, scratch, enemiesBefore[..enemyCountBefore], HotPowerId.CrushUnderPower, loss);
+@@ -369,6 +371,7 @@
+                 if (scratch.NeedsChoice)
+                     return PauseForChoice(in s, out result);
+ 
++                card = HotCombatEngine.ReadCurrentPlayCard(in s, in card);
+                 int loss = GetVarInt(in card, def, "StrengthLoss", def.GetMagic(card.UpgradeLevel));
+                 if (loss > 0)
+                     ApplyTempStrengthLossToEnemies(ref s, ref cold, rules, scratch, enemiesBefore[..enemyCountBefore], HotPowerId.DyingStarPower, loss);
+@@ -458,6 +461,7 @@
+                 }
+                 if (!scratch.NeedsChoice)
+                 {
++                    card = HotCombatEngine.ReadCurrentPlayCard(in s, in card);
+                     int cards = GetVarInt(in card, def, "Cards", def.GetMagic(card.UpgradeLevel));
+                     if (cards > 0)
+                         HotCombatEngine.ApplyPowerById(ref s, ref cold, rules, scratch, 0, 0, HotPowerId.DrawCardsNextTurnPower, cards, isCardSource: true);
+@@ -528,6 +532,7 @@
+                     bool killed = aliveBefore && (s.Enemies[targetEnemySlot].Vital.Flags & HotCreatureFlags.Alive) == 0;
+                     if (killed)
+                     {
++                        card = HotCombatEngine.ReadCurrentPlayCard(in s, in card);
+                         int stars = GetVarInt(in card, def, "Stars", def.GetMagic(card.UpgradeLevel));
+                         if (stars > 0)
+                             HotCombatEngine.GainStars(ref s, ref cold, rules, scratch, stars);
+@@ -605,6 +610,7 @@
+                 if (scratch.NeedsChoice)
+                     return PauseForChoice(in s, out result);
+ 
++                card = HotCombatEngine.ReadCurrentPlayCard(in s, in card);
+                 int weak = GetVarInt(in card, def, "WeakPower", GetVarInt(in card, def, "Weak", 2));
+                 int vuln = GetVarInt(in card, def, "VulnerablePower", GetVarInt(in card, def, "Vulnerable", 2));
+                 if (weak > 0)
+@@ -647,12 +653,14 @@
+                     if (scratch.NeedsChoice)
+                         return PauseForChoice(in s, out result);
+                 }
++                card = HotCombatEngine.ReadCurrentPlayCard(in s, in card);
+                 int drawCount = GetVarInt(in card, def, "Cards", 1);
+                 if (drawCount > 0)
+                     HotCombatEngine.DrawCards(ref s, ref cold, rules, scratch, drawCount, fromHandDraw: false);
+                 if (scratch.NeedsChoice)
+                     return PauseForChoice(in s, out result);
+ 
++                card = HotCombatEngine.ReadCurrentPlayCard(in s, in card);
+                 int putBack = Math.Min(GetVarInt(in card, def, "PutBack", 1), (int)s.HandCount);
+                 if (!PutHandCardsOnDrawTop(ref s, ref cold, rules, scratch, cardDefId, putBack))
+                     return PauseForChoice(in s, out result);
+@@ -897,6 +905,7 @@
+                     if (scratch.NeedsChoice)
+                         return PauseForChoice(in s, out result);
+                 }
++                card = HotCombatEngine.ReadCurrentPlayCard(in s, in card);
+                 int souls = GetVarInt(in card, def, "Cards", 3);
+                 AddSoulsToPile(ref s, ref cold, rules, scratch, souls, HotPileKind.Draw, dstOffset: -2, upgraded: false);
+                 return Complete(in s, scratch, out result);
+@@ -996,6 +1005,7 @@
+                     if (scratch.NeedsChoice)
+                         return PauseForChoice(in s, out result);
+                 }
++                card = HotCombatEngine.ReadCurrentPlayCard(in s, in card);
+                 int count = GetVarInt(in card, def, "Cards", 2);
+                 UpgradeRandomDiscardCards(ref s, ref cold, rules, count);
+                 return Complete(in s, scratch, out result);
+@@ -1109,6 +1119,7 @@
+                     // RecordCardPlayFinished (matching CardModel.OnPlayWrapper), so check it here without mutating it.
+                     if ((card.Flags & HotCardFlags.FetchPlayedThisTurn) == 0)
+                     {
++                        card = HotCombatEngine.ReadCurrentPlayCard(in s, in card);
+                         int drawCount = GetVarInt(in card, def, "Cards", 1);
+                         if (drawCount > 0)
+                             HotCombatEngine.DrawCards(ref s, ref cold, rules, scratch, drawCount, fromHandDraw: false);
+@@ -1219,6 +1230,7 @@
+                     if (scratch.NeedsChoice)
+                         return PauseForChoice(in s, out result);
+ 
++                    card = HotCombatEngine.ReadCurrentPlayCard(in s, in card);
+                     int vuln = GetVarInt(in card, def, "VulnerablePower", GetVarInt(in card, def, "Vulnerable", 2));
+                     if (vuln > 0)
+                         ApplyPowerAllEnemies(ref s, ref cold, rules, scratch, HotPowerId.VulnerablePower, vuln, isCardSource: true);
+@@ -1384,6 +1396,7 @@
+                     if (scratch.NeedsChoice)
+                         return PauseForChoice(in s, out result);
+                 }
++                card = HotCombatEngine.ReadCurrentPlayCard(in s, in card);
+                 int souls = GetVarInt(in card, def, "Cards", 1);
+                 AddSoulsToPile(ref s, ref cold, rules, scratch, souls, HotPileKind.Draw, dstOffset: -2, upgraded: card.UpgradeLevel > 0);
+                 return Complete(in s, scratch, out result);
+@@ -1528,6 +1541,7 @@
+                 if (HotCombatEngine.IsValidEnemyTarget(in s, targetEnemySlot) && !scratch.NeedsChoice)
+                 {
+                     byte targetSlot = (byte)(3 + targetEnemySlot);
++                    card = HotCombatEngine.ReadCurrentPlayCard(in s, in card);
+                     int sicAmt = GetVarInt(in card, def, "SicEmPower", Math.Max(1, def.GetMagic(card.UpgradeLevel)));
+                     HotCombatEngine.ApplyPowerById(ref s, ref cold, rules, scratch, targetSlot, 0, HotPowerId.SicEmPower, sicAmt, isCardSource: true);
+                 }
+@@ -1601,6 +1615,7 @@
+                     if (scratch.NeedsChoice)
+                         return PauseForChoice(in s, out result);
+ 
++                    card = HotCombatEngine.ReadCurrentPlayCard(in s, in card);
+                     int increase = GetVarInt(in card, def, "Increase", 3);
+                     int liveIdx = HotCombatEngine.FindCardIndexByUid(in s, HotPileKind.Play, card.CardUid);
+                     if (liveIdx >= 0)
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotFoolTarot.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotFoolTarot.cs
+@@ -391,6 +391,7 @@
+                     if (scratch.NeedsChoice)
+                         return PauseForChoice(in s, out result);
+                 }
++                card = HotCombatEngine.ReadCurrentPlayCard(in s, in card);
+                 int aim = HotRegentNecro.GetVarInt(in card, def, "AimPower", card.UpgradeLevel > 0 ? 8 : 6);
+                 if (aim > 0)
+                     HotCombatEngine.ApplyPowerById(ref s, ref cold, rules, scratch, 0, 0, HotPowerId.AimPower, aim, isCardSource: true);
+@@ -515,6 +516,7 @@
+                     {
+                         if (cardId == HotCustomCardId.KiHop)
+                         {
++                            card = HotCombatEngine.ReadCurrentPlayCard(in s, in card);
+                             int drawCount = HotRegentNecro.GetVarInt(in card, def, "Cards", Math.Max(1, def.GetMagic(card.UpgradeLevel)));
+                             HotCombatEngine.DrawCards(ref s, ref cold, rules, scratch, drawCount, fromHandDraw: false);
+                         }
+@@ -822,6 +824,7 @@
+                     if (scratch.NeedsChoice)
+                         return PauseForChoice(in s, out result);
+                 }
++                card = HotCombatEngine.ReadCurrentPlayCard(in s, in card);
+                 int energy = HotRegentNecro.GetVarInt(in card, def, "Energy", 1);
+                 if (energy > 0)
+                     HotCombatEngine.ApplyPowerById(ref s, ref cold, rules, scratch, 0, 0, HotPowerId.EnergyNextTurnPower, energy, isCardSource: true);
+@@ -879,6 +882,7 @@
+                     if (scratch.NeedsChoice)
+                         return PauseForChoice(in s, out result);
+ 
++                    card = HotCombatEngine.ReadCurrentPlayCard(in s, in card);
+                     int pow = HotRegentNecro.GetVarInt(in card, def, "Power", Math.Max(1, def.GetMagic(card.UpgradeLevel)));
+                     HotCombatEngine.ApplyPowerById(ref s, ref cold, rules, scratch, targetSlot, 0, HotPowerId.WeakPower, pow, isCardSource: true);
+                     if (!scratch.NeedsChoice)
+@@ -934,6 +938,7 @@
+                         if (sadCount > 1)
+                             HotCombatEngine.StableSortUidsForShuffle(in s, rules, cold, sadUids[..sadCount]);
+                         HotRng.UnstableShuffle(sadUids[..sadCount], ref s.Rng[(int)HotRngStream.CombatCardSelection]);
++                        card = HotCombatEngine.ReadCurrentPlayCard(in s, in card);
+                         int cards = HotRegentNecro.GetVarInt(in card, def, "Cards", card.UpgradeLevel > 0 ? 2 : 1);
+                         int toTransform = Math.Min(Math.Max(0, cards), sadCount);
+                         Span<int> sadIndices = stackalloc int[HotLimits.MaxCards];
+@@ -1201,6 +1206,7 @@
+                     if (scratch.NeedsChoice)
+                         return PauseForChoice(in s, out result);
+                 }
++                card = HotCombatEngine.ReadCurrentPlayCard(in s, in card);
+                 int blk = def.GetBlock(card.UpgradeLevel, card.Var1Delta);
+                 GainPlayedCardBlock(ref s, ref cold, rules, scratch, card.CardUid, cardDefId, blk);
+                 if (scratch.NeedsChoice)
+@@ -1248,6 +1254,7 @@
+                     ExecutePlayedCardSingleAttack(ref s, ref cold, rules, scratch, card.CardUid, cardDefId, targetEnemySlot, dmg);
+                     if (scratch.NeedsChoice)
+                         return PauseForChoice(in s, out result);
++                    card = HotCombatEngine.ReadCurrentPlayCard(in s, in card);
+                     int vuln = HotRegentNecro.GetVarInt(in card, def, "VulnerablePower", HotRegentNecro.GetVarInt(in card, def, "Vulnerable", Math.Max(1, def.GetMagic(card.UpgradeLevel))));
+                     if (vuln > 0)
+                         HotCombatEngine.ApplyPowerById(ref s, ref cold, rules, scratch, targetSlot, 0, HotPowerId.VulnerablePower, vuln, isCardSource: true);
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs
+@@ -783,8 +783,8 @@
+                 ExecuteSingleTargetAttack(ref s, ref cold, rules, scratch, livePlayIdx, targetEnemySlot, baseDmg, hits, powered: true);
+                 if (!scratch.NeedsChoice && !IsOverOrEnding(in s))
+                 {
+-                    int playerStr = GetNamedVarInt(in playedCard, def, "StrengthPower", magic > 0 ? magic : 2);
+-                    int enemyStr = GetNamedVarInt(in playedCard, def, "EnemyStrength", 1);
++                    int playerStr = GetLiveNamedVarInt(in s, livePlayIdx, in playedCard, def, "StrengthPower", magic > 0 ? magic : 2);
++                    int enemyStr = GetLiveNamedVarInt(in s, livePlayIdx, in playedCard, def, "EnemyStrength", 1);
+                     ApplyPowerById(ref s, ref cold, rules, scratch, 0, 0, HotPowerId.StrengthPower, playerStr, isCardSource: true);
+                     if (IsValidEnemyTarget(in s, targetEnemySlot))
+                         ApplyPowerById(ref s, ref cold, rules, scratch, (byte)(3 + targetEnemySlot), 0, HotPowerId.StrengthPower, enemyStr, isCardSource: true);
+@@ -1128,7 +1128,7 @@
+                 ExecuteSingleTargetAttack(ref s, ref cold, rules, scratch, livePlayIdx, targetEnemySlot, baseDmg, 1, powered: true);
+                 if (!scratch.NeedsChoice && IsValidEnemyTarget(in s, targetEnemySlot))
+                 {
+-                    int pAmt = GetNamedVarInt(in playedCard, def, "Power", magic > 0 ? magic : 1);
++                    int pAmt = GetLiveNamedVarInt(in s, livePlayIdx, in playedCard, def, "Power", magic > 0 ? magic : 1);
+                     byte eSlot = (byte)(3 + targetEnemySlot);
+                     ApplyPowerById(ref s, ref cold, rules, scratch, eSlot, 0, HotPowerId.WeakPower, pAmt, isCardSource: true);
+                     ApplyPowerById(ref s, ref cold, rules, scratch, eSlot, 0, HotPowerId.VulnerablePower, pAmt, isCardSource: true);
+@@ -1530,7 +1530,7 @@
+             case HotCustomCardId.Neutralize:
+                 ExecuteSingleTargetAttack(ref s, ref cold, rules, scratch, livePlayIdx, targetEnemySlot, baseDmg, 1, powered: true);
+                 if (!scratch.NeedsChoice && IsValidEnemyTarget(in s, targetEnemySlot))
+-                    ApplyPowerById(ref s, ref cold, rules, scratch, (byte)(3 + targetEnemySlot), 0, HotPowerId.WeakPower, GetNamedVarInt(in playedCard, def, "WeakPower", magic > 0 ? magic : 1), isCardSource: true);
++                    ApplyPowerById(ref s, ref cold, rules, scratch, (byte)(3 + targetEnemySlot), 0, HotPowerId.WeakPower, GetLiveNamedVarInt(in s, livePlayIdx, in playedCard, def, "WeakPower", magic > 0 ? magic : 1), isCardSource: true);
+                 break;
+ 
+             case HotCustomCardId.Nightmare:
+@@ -1687,7 +1687,7 @@
+             case HotCustomCardId.Suppress:
+                 ExecuteSingleTargetAttack(ref s, ref cold, rules, scratch, livePlayIdx, targetEnemySlot, baseDmg, 1, powered: true);
+                 if (!scratch.NeedsChoice && IsValidEnemyTarget(in s, targetEnemySlot))
+-                    ApplyPowerById(ref s, ref cold, rules, scratch, (byte)(3 + targetEnemySlot), 0, HotPowerId.WeakPower, GetNamedVarInt(in playedCard, def, "WeakPower", magic > 0 ? magic : 3), isCardSource: true);
++                    ApplyPowerById(ref s, ref cold, rules, scratch, (byte)(3 + targetEnemySlot), 0, HotPowerId.WeakPower, GetLiveNamedVarInt(in s, livePlayIdx, in playedCard, def, "WeakPower", magic > 0 ? magic : 3), isCardSource: true);
+                 break;
+ 
+             case HotCustomCardId.Survivor:
+@@ -1814,7 +1814,10 @@
+                 break;
+ 
+             case HotCustomCardId.Chaos:
+-                ChannelRandomOrb(ref s, ref cold, rules, scratch, GetNamedVarInt(in playedCard, def, "Repeat", upgrade > 0 ? 2 : 1));
++                // Evoking a displaced orb can kill a Dampen caster and restore Chaos's repeat count.
++                for (int i = 0; !scratch.NeedsChoice && !IsOverOrEnding(in s) &&
++                    i < GetLiveNamedVarInt(in s, livePlayIdx, in playedCard, def, "Repeat", upgrade > 0 ? 2 : 1); i++)
++                    ChannelRandomOrb(ref s, ref cold, rules, scratch);
+                 break;
+ 
+             case HotCustomCardId.Chill:
+@@ -1892,7 +1895,7 @@
+                 ChannelOrb(ref s, ref cold, rules, scratch, HotOrbId.Dark);
+                 if (!scratch.NeedsChoice)
+                 {
+-                    int triggers = upgrade > 0 ? 2 : 1;
++                    int triggers = ReadCurrentPlayCard(in s, in playedCard).UpgradeLevel > 0 ? 2 : 1;
+                     int orbCount = s.OrbCount;
+                     for (int o = 0; o < orbCount && o < s.OrbCount; o++)
+                     {
+@@ -1959,8 +1962,8 @@
+ 
+             case HotCustomCardId.Ftl:
+                 ExecuteSingleTargetAttack(ref s, ref cold, rules, scratch, livePlayIdx, targetEnemySlot, baseDmg, 1, powered: true);
+-                if (!scratch.NeedsChoice && s.Counters[(int)HotCounterSlot.CardsPlayedThisTurn] < GetNamedVarInt(in playedCard, def, "PlayMax", 3))
+-                    DrawCards(ref s, ref cold, rules, scratch, GetNamedVarInt(in playedCard, def, "Cards", 1), fromHandDraw: false);
++                if (!scratch.NeedsChoice && s.Counters[(int)HotCounterSlot.CardsPlayedThisTurn] < GetLiveNamedVarInt(in s, livePlayIdx, in playedCard, def, "PlayMax", 3))
++                    DrawCards(ref s, ref cold, rules, scratch, GetLiveNamedVarInt(in s, livePlayIdx, in playedCard, def, "Cards", 1), fromHandDraw: false);
+                 break;
+ 
+             case HotCustomCardId.GeneticAlgorithm:
+@@ -1991,7 +1994,7 @@
+             case HotCustomCardId.GoForTheEyes:
+                 ExecuteSingleTargetAttack(ref s, ref cold, rules, scratch, livePlayIdx, targetEnemySlot, baseDmg, 1, powered: true);
+                 if (!scratch.NeedsChoice && IsValidEnemyTarget(in s, targetEnemySlot) && IsEnemyIntendingToAttack(in s, rules, targetEnemySlot))
+-                    ApplyPowerById(ref s, ref cold, rules, scratch, (byte)(3 + targetEnemySlot), 0, HotPowerId.WeakPower, GetNamedVarInt(in playedCard, def, "WeakPower", magic > 0 ? magic : 1), isCardSource: true);
++                    ApplyPowerById(ref s, ref cold, rules, scratch, (byte)(3 + targetEnemySlot), 0, HotPowerId.WeakPower, GetLiveNamedVarInt(in s, livePlayIdx, in playedCard, def, "WeakPower", magic > 0 ? magic : 1), isCardSource: true);
+                 break;
+ 
+             case HotCustomCardId.GunkUp:
+@@ -2136,7 +2139,7 @@
+                 ExecuteSingleTargetAttack(ref s, ref cold, rules, scratch, livePlayIdx, targetEnemySlot, baseDmg, 1, powered: true);
+                 if (!scratch.NeedsChoice && !IsOverOrEnding(in s))
+                 {
+-                    int drawCount = magic > 0 ? magic : 4;
++                    int drawCount = GetLiveNamedVarInt(in s, livePlayIdx, in playedCard, def, "Cards", magic > 0 ? magic : 4);
+                     Span<ushort> drawnCards = drawCount <= HotLimits.MaxCards ?
+                         stackalloc ushort[drawCount] : new ushort[drawCount];
+                     int drawn = DrawCards(ref s, ref cold, rules, scratch, drawCount,
+@@ -2213,7 +2216,7 @@
+                 ExecuteSingleTargetAttack(ref s, ref cold, rules, scratch, livePlayIdx, targetEnemySlot, baseDmg, 1, powered: true);
+                 if (!scratch.NeedsChoice && !IsOverOrEnding(in s))
+                 {
+-                    int triggers = upgrade > 0 ? 2 : 1;
++                    int triggers = ReadCurrentPlayCard(in s, in playedCard).UpgradeLevel > 0 ? 2 : 1;
+                     int orbCount = s.OrbCount;
+                     for (int o = 0; o < orbCount && o < s.OrbCount; o++)
+                     {
+@@ -2669,7 +2672,8 @@
+                 ExecuteSingleTargetAttack(ref s, ref cold, rules, scratch, livePlayIdx, targetEnemySlot, baseDmg, 1, powered: true);
+                 if (!scratch.NeedsChoice && !IsOverOrEnding(in s))
+                 {
+-                    int genCount = GetNamedVarInt(in playedCard, def, "Cards", magic > 0 ? magic : 3);
++                    var effectCard = ReadCurrentPlayCard(in s, in playedCard);
++                    int genCount = GetNamedVarInt(in effectCard, def, "Cards", magic > 0 ? magic : 3);
+                     if (genCount > 0)
+                     {
+                         GenerateRandomFromPoolWithReplacement(
+@@ -2679,7 +2683,7 @@
+                             scratch,
+                             rules.UnlockedCharacterCardPool,
+                             genCount,
+-                            upgraded: upgrade > 0,
++                            upgraded: effectCard.UpgradeLevel > 0,
+                             zeroCostOnly: true);
+                     }
+                 }
+@@ -2752,7 +2756,7 @@
+                 ExecuteSingleTargetAttack(ref s, ref cold, rules, scratch, livePlayIdx, targetEnemySlot, baseDmg, 1, powered: true);
+                 if (shouldTriggerFatal && !scratch.NeedsChoice && (s.Enemies[targetEnemySlot].Vital.Flags & HotCreatureFlags.Alive) == 0)
+                 {
+-                    int gold = GetNamedVarInt(in playedCard, def, "Gold", magic > 0 ? magic : 20);
++                    int gold = GetLiveNamedVarInt(in s, livePlayIdx, in playedCard, def, "Gold", magic > 0 ? magic : 20);
+                     s.Gold += gold;
+                     if (gold > 0 && rules.HasRelic(HotRelicId.DragonFruit))
+                         GainMaxHp(ref s, ref cold, rules, scratch, 0,
+@@ -2887,7 +2891,7 @@
+                 if (!scratch.NeedsChoice && !IsOverOrEnding(in s) && s.DiscardCount > 0)
+                 {
+                     int maxPick = Math.Min(
+-                        GetNamedVarInt(in playedCard, def, "Cards", 2),
++                        GetLiveNamedVarInt(in s, livePlayIdx, in playedCard, def, "Cards", 2),
+                         Math.Min(Math.Max(0, (s.MaxHandSize > 0 ? s.MaxHandSize : 10) - s.HandCount), Math.Min((int)s.DiscardCount, HotLimits.MaxChoicesPerAction)));
+                     Span<ushort> pickedUids = stackalloc ushort[HotLimits.MaxChoicesPerAction];
+                     int pickedCount = 0;
+@@ -3951,6 +3955,13 @@
+     internal static int GetNamedVarInt(in HotCard card, HotCardDef def, string name, int fallback)
+         => (int)Math.Clamp(Math.Truncate(GetNamedVarDecimal(in card, def, name, fallback)), int.MinValue, int.MaxValue);
+ 
++    // Death hooks can restore a card's upgrade before the next command in its play.
++    internal static HotCard ReadCurrentPlayCard(in CombatHotState state, in HotCard previous)
++    {
++        int index = FindCardIndexByUid(in state, HotPileKind.Play, previous.CardUid);
++        return index >= 0 && state.Cards[index].CardDefId == previous.CardDefId ? state.Cards[index] : previous;
++    }
++
+     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+     private static int GetLiveNamedVarInt(
+         in CombatHotState s,
