@@ -3,7 +3,6 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
-using System.IO.Pipes;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -14,25 +13,25 @@ namespace CoopSolver;
 
 internal static class SearchWorkerEntry
 {
-    public static int Run(string name)
-    {
-        using var pipe=new NamedPipeClientStream(".",name,PipeDirection.InOut,PipeOptions.Asynchronous);
-        pipe.Connect(15000);
-        var worker=new Worker(pipe);
-        try
-        {
-            worker.Send(new("hello",Reply:Wire.Version));
-            while(SearchWorkerProtocol.Receive(pipe) is {} message)worker.Dispatch(message);
-        }
-        finally{worker.CancelAll();}
-        return 0;
-    }
+    // Completed transitions are a cache for later roots. Keep their live
+    // object count bounded separately from the active search frontier.
+    private static readonly bool shortWaves=
+        Environment.GetEnvironmentVariable("COOP_BATCH_SHORT_WAVES")!="0";
+    private static readonly long RetainedTransitionLimit=(shortWaves?128L:640L)*1024*1024;
+    private static readonly int waveMilliseconds=shortWaves?30:75;
 
     private sealed class Layout(Hot.HotRootBundle root,long limit)
     {
         internal readonly Hot.HotRootBundle Basis=root;
-        internal readonly Hot.HotExecutionGraph Graph=new(root.Rules,()=>Volatile.Read(ref limit));
+        internal readonly Hot.HotExecutionGraph Graph=new(root.Rules,()=>Volatile.Read(ref limit),
+            ()=>Math.Min(Volatile.Read(ref limit),RetainedTransitionLimit));
         internal void SetLimit(long value)=>Volatile.Write(ref limit,value);
+        internal void MakeCacheRoom()
+        {
+            long retained=Graph.RetainedBytes;
+            long cap=Math.Min(Volatile.Read(ref limit),RetainedTransitionLimit);
+            if(retained>=cap*95/100)Graph.Reclaim(retained-cap*85/100);
+        }
         internal int Active;
         internal bool Retired;
     }
@@ -44,17 +43,22 @@ internal static class SearchWorkerEntry
         internal long NextReply;
     }
 
-    private sealed class Worker(Stream output)
+    internal sealed class Worker(Action<Wire.Message> send)
     {
         private readonly ConcurrentDictionary<long,Job> jobs=new();
-        private readonly object graphsGate=new(),sendGate=new();
+        private readonly object graphsGate=new();
         private readonly Dictionary<Guid,(Guid Battle,Layout Layout)> graphs=new();
         private long newestBattle=0;
         private Guid activeBattle;
 
-        internal void Send(Wire.Message message)
+        private void Send(Wire.Message message)=>send(message);
+
+        private static void RunInBackground(Action run)
         {
-            lock(sendGate)SearchWorkerProtocol.Send(output,message);
+            _=Task.Factory.StartNew(()=>{
+                Thread.CurrentThread.Priority=ThreadPriority.BelowNormal;
+                run();
+            },CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default);
         }
 
         internal void CancelAll()
@@ -69,7 +73,7 @@ internal static class SearchWorkerEntry
                 case "start" when message.Search is {} command:
                     var job=new Job();
                     if(!jobs.TryAdd(message.Job,job))throw new InvalidDataException("Duplicate search job");
-                    _=Task.Run(()=>RunSearch(message.Job,job,command));
+                    RunInBackground(()=>RunSearch(message.Job,job,command));
                     break;
                 case "cancel":
                     if(jobs.TryGetValue(message.Job,out var cancelling))cancelling.Stop.Cancel();
@@ -107,9 +111,8 @@ internal static class SearchWorkerEntry
                 Send(new("footprints",request,Footprints:Footprints()));
                 return;
             }
-            // Keep the reader free for grants, cancellation and new roots.
-            // Membership and limits above are still applied in pipe order.
-            _=Task.Run(()=>
+            // Keep dispatch free for grants, cancellation and new roots.
+            RunInBackground(()=>
             {
                 try
                 {
@@ -185,8 +188,10 @@ internal static class SearchWorkerEntry
             var token=job.Stop.Token;
             try
             {
+                token.ThrowIfCancellationRequested();
                 var bound=FindLayout(id,command);
                 layout=bound.Layout;
+                layout?.MakeCacheRoom();
                 var bundle=bound.Root;
                 var root=Hot.CombatRootSnapshot.FromWire(command.Root,bundle);
                 var names=Hot.SolverDisplayNames.FromWire(command.Names);
@@ -203,8 +208,9 @@ internal static class SearchWorkerEntry
                 void Reserve(string kind)
                 {
                     token.ThrowIfCancellationRequested();
-                    if(grantedAt!=0 && Stopwatch.GetElapsedTime(grantedAt).TotalSeconds>=1)
-                        Console.Error.WriteLine($"Search job {id} before {kind}: held {Stopwatch.GetElapsedTime(grantedAt).TotalMilliseconds:F0}ms, GC {(GC.GetTotalPauseDuration()-gcAtGrant).TotalMilliseconds:F0}ms");
+                    if(RouteTrace.Detailed && grantedAt!=0 && Stopwatch.GetElapsedTime(grantedAt).TotalSeconds>=1)
+                        RouteTrace.Write("search_long_grant",new {id,kind,ms=Stopwatch.GetElapsedTime(grantedAt).TotalMilliseconds,
+                            gcMs=(GC.GetTotalPauseDuration()-gcAtGrant).TotalMilliseconds});
                     int available=Ask(id,job,new(kind,Work:countRetained?null:CurrentWork(),Footprints:Footprints())).Workers;
                     Volatile.Write(ref workers,available);
                     gcAtGrant=GC.GetTotalPauseDuration();
@@ -213,7 +219,7 @@ internal static class SearchWorkerEntry
                 void YieldIfDue(string stage)
                 {
                     if(Environment.CurrentManagedThreadId!=coordinator || grantedAt==0 ||
-                        Stopwatch.GetElapsedTime(grantedAt).TotalMilliseconds<75)return;
+                        Stopwatch.GetElapsedTime(grantedAt).TotalMilliseconds<waveMilliseconds)return;
                     bool running=activeClock?.IsRunning==true;
                     if(running)activeClock!.Stop();
                     Reserve("yield/"+stage);

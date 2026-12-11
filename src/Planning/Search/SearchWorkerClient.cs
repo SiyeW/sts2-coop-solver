@@ -1,12 +1,8 @@
 using System;
 using System.Collections.Concurrent;
-using System.Diagnostics;
 using System.IO;
-using System.IO.Pipes;
 using System.Linq;
 using System.Threading;
-using System.Threading.Tasks;
-using MegaCrit.Sts2.Core.Combat;
 using Wire=CoopBots.Kernel.ReferenceHot.SearchProcessWire;
 
 namespace CoopSolver;
@@ -41,12 +37,10 @@ internal static class SearchWorkerClient
 
     private sealed class Connection
     {
-        private readonly Process process;
-        private readonly NamedPipeServerStream pipe;
+        private readonly SearchWorkerEntry.Worker worker;
         private readonly BlockingCollection<Wire.Message> outgoing=new();
         private readonly ConcurrentDictionary<long,BlockingCollection<Wire.Message>> jobs=new();
         private readonly ConcurrentDictionary<long,Action<bool>> memoryRequests=new();
-        private readonly TaskCompletionSource started=new(TaskCreationOptions.RunContinuationsAsynchronously);
         private Wire.Footprint[] footprints=[];
         private long nextId;
         private int closed;
@@ -54,38 +48,10 @@ internal static class SearchWorkerClient
 
         internal Connection()
         {
-            var directory=Path.GetDirectoryName(typeof(SearchWorkerClient).Assembly.Location)!;
-            var executable=Path.Combine(directory,"CoopSolver.SearchHost.exe");
-            var data=Path.GetDirectoryName(typeof(CombatState).Assembly.Location)!;
-            string name="CoopSolver-"+Guid.NewGuid().ToString("N");
-            pipe=new(name,PipeDirection.InOut,1,PipeTransmissionMode.Byte,
-                PipeOptions.CurrentUserOnly|PipeOptions.Asynchronous);
-            var start=new ProcessStartInfo(executable){
-                UseShellExecute=false,CreateNoWindow=true,
-                RedirectStandardOutput=true,RedirectStandardError=true,WorkingDirectory=directory
-            };
-            // The game exports this after loading its Godot extension. A child
-            // has no initialized Godot runtime for the extension to call.
-            start.Environment.Remove("SENTRY_GODOT_LIB_PATH");
-            start.ArgumentList.Add(data);
-            start.ArgumentList.Add(name);
-            try{process=Process.Start(start)??throw new InvalidOperationException("No search worker process");}
-            catch(Exception error){pipe.Dispose();throw new Failed("Cannot start search worker: "+error.GetBaseException().Message);}
-            try{process.PriorityClass=ProcessPriorityClass.BelowNormal;}
-            catch(System.ComponentModel.Win32Exception){}
-            catch(InvalidOperationException){}
-            process.ErrorDataReceived+=(_,args)=>{
-                if(args.Data is {Length:>0} line)RouteTrace.Write("worker_diagnostic",new {line});
-            };
-            process.OutputDataReceived+=(_,args)=>{
-                if(args.Data is {Length:>0} line)RouteTrace.Write("worker_diagnostic",new {line});
-            };
-            process.BeginErrorReadLine();
-            process.BeginOutputReadLine();
-            process.EnableRaisingEvents=true;
-            process.Exited+=(_,_)=>Fail("Search worker exited");
-            _=Task.Factory.StartNew(Write,CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default);
-            _=Task.Factory.StartNew(Read,CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default);
+            worker=new(Receive);
+            var thread=new Thread(Dispatch){Name="CoopSolver search dispatch",IsBackground=true,Priority=ThreadPriority.BelowNormal};
+            if(ExecutionContext.IsFlowSuppressed())thread.Start();
+            else using(ExecutionContext.SuppressFlow())thread.Start();
         }
 
         internal long PackedBytes(Guid layout)
@@ -108,8 +74,6 @@ internal static class SearchWorkerClient
 
         internal Wire.Message Search(Wire.Search request,Func<Wire.Message,Wire.Message?> consume,CancellationToken stop)
         {
-            try{started.Task.WaitAsync(TimeSpan.FromSeconds(15),stop).GetAwaiter().GetResult();}
-            catch(TimeoutException){Fail("Search worker startup timed out");throw new Failed("Search worker startup timed out");}
             stop.ThrowIfCancellationRequested();
             long id=Interlocked.Increment(ref nextId);
             var inbox=new BlockingCollection<Wire.Message>();
@@ -133,61 +97,42 @@ internal static class SearchWorkerClient
             }
         }
 
-        private void Write()
+        private void Dispatch()
         {
             try
             {
-                started.Task.GetAwaiter().GetResult();
                 foreach(var message in outgoing.GetConsumingEnumerable())
                 {
-                    // A later action can retire a root before its large start
-                    // payload reaches the writer. Never delay a cancellation
-                    // or the current board by serializing an abandoned one.
+                    // An action can retire a board before its search starts.
+                    if(!Active)break;
                     if(message.Kind=="start" && !jobs.ContainsKey(message.Job))continue;
-                    SearchWorkerProtocol.Send(pipe,message);
+                    worker.Dispatch(message);
                 }
             }
             catch(Exception error){Fail(error.GetBaseException().Message);}
         }
 
-        private void Read()
+        private void Receive(Wire.Message message)
         {
-            try
+            if(!Active)return;
+            if(message.Footprints!=null)Volatile.Write(ref footprints,message.Footprints);
+            if(message.Kind is "footprints" or "memory_error")
             {
-                pipe.WaitForConnection();
-                var hello=SearchWorkerProtocol.Receive(pipe);
-                if(hello==null)throw new Failed("Search worker exited before sending its handshake");
-                if(hello.Kind!="hello" || hello.Reply!=Wire.Version)throw new Failed("Search worker version differs");
-                started.TrySetResult();
-                while(SearchWorkerProtocol.Receive(pipe) is {} message)
-                {
-                    if(message.Footprints!=null)Volatile.Write(ref footprints,message.Footprints);
-                    if(message.Kind is "footprints" or "memory_error")
-                    {
-                        if(memoryRequests.TryRemove(message.Job,out var complete))complete(message.Kind=="footprints");
-                    }
-                    else if(jobs.TryGetValue(message.Job,out var inbox))inbox.Add(message);
-                }
-                Fail("Search worker exited");
+                if(memoryRequests.TryRemove(message.Job,out var complete))complete(message.Kind=="footprints");
             }
-            catch(Exception error){Fail(error.GetBaseException().Message);}
+            else if(jobs.TryGetValue(message.Job,out var inbox))inbox.Add(message);
         }
 
         private void Fail(string reason)
         {
             if(Interlocked.Exchange(ref closed,1)!=0)return;
-            started.TrySetException(new Failed(reason));
             outgoing.CompleteAdding();
-            pipe.Dispose();
+            worker.CancelAll();
             foreach(var pair in jobs)pair.Value.Add(new("error",pair.Key,Error:reason));
             foreach(var pair in memoryRequests)
                 if(memoryRequests.TryRemove(pair.Key,out var complete))complete(false);
             Volatile.Write(ref footprints,[]);
             RouteTrace.Write("search_worker_disconnected",new {reason});
-            try{if(!process.HasExited)process.Kill();}
-            catch(System.ComponentModel.Win32Exception){}
-            catch(InvalidOperationException){}
-            process.Dispose();
         }
     }
 }

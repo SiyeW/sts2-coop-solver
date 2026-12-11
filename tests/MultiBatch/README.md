@@ -16,7 +16,7 @@ python -B scripts/multi-batch.py --game "D:/SteamLibrary/steamapps/common/Slay t
 - 每战从 100 万到 300 万次搜索中抽取开打门槛。搜索穷尽或触及内存上限时可以提前执行。短测可用 `--max-battles 1 --min-search 10000 --max-search 15000`。默认继续到通关、战败或明确的阻塞点。
 - `--stall-seconds 100` 设置无进展超时，`--run-seconds 7200` 设置单局总时限。异常局结束后继续后面的组合。
 
-启动前检查测试包是否包含当前游戏版本的内核和搜索程序。整局测试默认在本地和创意工坊中选择版本较新的 RitsuLib。单场重放默认用内置版本，可通过 `--ritsu "<RitsuLib 目录>"` 指定外部版本。每场检查各端的求解面板是否在可视区域内、具有非零尺寸，并将发出的战斗动作与各端实际收到的动作逐一核对。无界面运行时检查的是游戏控件状态，无法验证最终渲染像素。
+启动前检查测试包里的模组清单和内核。整局测试和声明了 RitsuLib 依赖的测试包默认在本地和创意工坊中选择版本较新的 RitsuLib。用 `--ritsu "<RitsuLib 目录>"` 可固定依赖版本，便于对照新旧包。每场检查各端的求解面板是否在可视区域内、具有非零尺寸，并将发出的战斗动作与各端实际收到的动作逐一核对。无界面运行时检查的是游戏控件状态，无法验证最终渲染像素。
 
 ## 局外决策
 
@@ -55,3 +55,11 @@ python -B tests/MultiBatch/replay-inputs.py inputs.json --game "<游戏目录>" 
 操作文件的 `actions` 数组按原始顺序保存每个 action 事件的 `actual`、`picks` 和 `actionRound`。用 `round` 指定结束观察的回合，可选 `board` 指定要核对的现场盘面，`warmup` 指定开打前的搜索量，`observe_seconds` 指定重放后观察多久。脚本提交实际记录的动作，逐端核对动作、目标、卡牌状态和选牌。选项中存在多张同名候选牌而记录无法区分时，重放会停止。动作与本次重新生成的推荐不一致不计为出牌错误。检查盘面不一致、搜索和复核报错的逻辑仍然生效。
 
 `recorded.json` 中的样本按观察秒数、实战搜索量、开局搜索量、等待状态排列。未提供 `board` 时只能验证操作序列和两端一致性。按搜索量预热不能还原历史搜索树及线程调度。
+
+## 渲染性能对照
+
+用同一份本地联机存档运行 `--resume "<战斗存档>" --combat-only --render-host --benchmark-seconds 100 --cores 4 --memory 2500 --keep-trace`。房主以固定分辨率渲染，队员无界面运行。测试在首个盘面维持搜索，期间不出牌。加上 `--benchmark-idle` 可在同一盘面测量关闭搜索时的帧耗时。压缩日志里的 `frame-samples` 每五秒记录逐帧耗时、垃圾回收停顿、搜索量和搜索树占用。依次运行各包，避免它们抢占同一台电脑的资源。
+
+普通运行配置使用 128 MiB 的转移缓存、30 毫秒的让出算力检查间隔，以及每秒 6,500 次转换的控速预算。对照时可设 `COOP_BATCH_SHORT_WAVES=0` 使用原来的较长搜索批次，或设 `COOP_BATCH_TRANSITIONS_PER_SECOND=0` 关闭控速。实测搜索量以压缩日志和 HUD 上的计数为准。
+
+`pwsh -NoProfile -File tests/MultiBatch/test-packed-compaction.ps1 -KernelSource "<已生成的内核源码目录>"` 核对单块回收、未搬动的句柄、哈希冲突判重和取消路径。批次间回收默认开启，从 128 KiB 的盘面数据起检查是否有可回收的已停止写入数据块。实机批测可用 `COOP_BATCH_PACKED_COMPACTION_KIB=262144` 对照 256 MiB 的检查阈值，通过 `search_packed_compaction` 日志核对每次处理的数据块和搬动的字节数。原有的回合结束及退出时的回收照常运行。

@@ -1,5 +1,25 @@
 # 更新记录
 
+## 0.10.51
+
+<div lang="zh-CN">
+
+### 简体中文
+
+- 改用游戏进程内的后台搜索，依赖 RitsuLib 0.6.19 或更高版本。
+- 启用分块回收和搜索控速，减少单次搬动的盘面数据，减轻最严重的卡顿。
+
+</div>
+
+<div lang="en">
+
+### English
+
+- Run combat search on background threads in the game process. Requires RitsuLib 0.6.19 or later.
+- Reclaim search buffers in small batches and pace search work to reduce the longest stalls.
+
+</div>
+
 ## 0.10.50
 
 <div lang="zh-CN">

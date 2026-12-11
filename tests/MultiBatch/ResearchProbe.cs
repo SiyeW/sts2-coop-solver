@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -217,7 +218,7 @@ public static class ResearchProbe
         if(kind is "live_progress_wait" or "capture_rejected" or "choice_departure" or "packed_replay_error" or "search_error" or "opening_promotion_failed" or
            "auto_play_position_mismatch" or "auto_play_choice_departure" or "action" or "live_reconcile" or "battle_start" or
            "menu_search_root" or "menu_branch_rejected" or "menu_preview_at_memory_limit" or "live_memory_recovery" or
-           "early_end_departure" or "search_bind")
+           "early_end_departure" or "search_bind" or "search_packed_compaction" or "search_packed_pass_peak")
             Log(kind,data);
         if(kind=="action" && tracked is {} combat && Read(Read(data,"detail"),"actual") is {} move &&
             Read(move,"cardOrPotion") is string id && id is "ONE_FOR_ALL" or "FOUL_POTION" or "RALLY" or "COMPACT")
@@ -308,8 +309,37 @@ public static class ResearchProbe
     }
 
     private static bool installed;
+    private static readonly bool sampleFrames=Environment.GetEnvironmentVariable("COOP_BATCH_FRAME_SAMPLES")=="1";
+    private static readonly bool benchmarkIdle=Environment.GetEnvironmentVariable("COOP_BATCH_BENCH_IDLE")=="1";
+    private static readonly List<double> frameTimes=new(350);
+    private static long lastFrameTick,frameSampleStart;
+    private static TimeSpan lastGcPause;
+    private static void SampleFrame()
+    {
+        if(tracked==null || ended)return;
+        long now=Stopwatch.GetTimestamp();
+        if(lastFrameTick!=0)frameTimes.Add(Stopwatch.GetElapsedTime(lastFrameTick,now).TotalMilliseconds);
+        lastFrameTick=now;
+        if(frameSampleStart==0)
+        {
+            frameSampleStart=now;
+            lastGcPause=GC.GetTotalPauseDuration();
+        }
+        if(Stopwatch.GetElapsedTime(frameSampleStart,now).TotalSeconds<5)return;
+        var pause=GC.GetTotalPauseDuration();
+        var frame=Read(advisor,"hudFrame");
+        Log("frame-samples",new {frames=frameTimes.ToArray(),gcPauseMs=(pause-lastGcPause).TotalMilliseconds,
+            elapsedMs=Stopwatch.GetElapsedTime(frameSampleStart,now).TotalMilliseconds,
+            visits=Read(Read(frame,"Opening"),"Visits"),treeBytes=Read(frame,"TreeBytes"),
+            gcMode=System.Runtime.GCSettings.LatencyMode.ToString(),
+            workingSetBytes=Environment.WorkingSet});
+        frameTimes.Clear();
+        frameSampleStart=now;
+        lastGcPause=pause;
+    }
     private static void Tick()
     {
+        if(sampleFrames)SampleFrame();
         if(ended || Now<next)return;
         next=Now+(joined?42:160);
         try
@@ -476,7 +506,7 @@ public static class ResearchProbe
     private static void Battle(CombatState room)
     {
         if(advisor==null || room.RoundNumber<1 || CombatManager.Instance.IsEnding)return;
-        if(index==0 && Read(advisor,"searchEnabled") is false)
+        if(index==0 && !benchmarkIdle && Read(advisor,"searchEnabled") is false)
             AccessTools.Field(advisor.GetType(),"requested").SetValue(advisor,true);
         if(hudSeen!=battle && Read(Read(advisor,"hud"),"bar") is Control bar &&
             bar.IsVisibleInTree() && bar.Size.X>0 && bar.Size.Y>0 && bar.GetGlobalRect().Intersects(bar.GetViewportRect()))
@@ -513,8 +543,12 @@ public static class ResearchProbe
         var first=VerifiedFirst(room,board,out var prompts);
         if(sent!=null && sent.State==GameActionState.Canceled)throw new InvalidOperationException("Game canceled "+sent);
         object? physical=recording && idle ? AccessTools.Method(advisor.GetType(),"TraceBoardState").Invoke(null,[room]) : null;
+        var openingParty=sampleFrames?Items(Read(opening,"Party")).Select(seat=>new {
+            loss=Read(seat,"ToEnd"),potions=Read(seat,"Potions"),hp=Read(seat,"Hp")
+        }).ToArray():null;
         Report(new {round=room.RoundNumber,board,idle,move,moveKind=instruction?.Kind,step,first,prompts,canAct,openingChoice,openingWindow,
             physical,liveVisits=Read(Read(frame,"Realtime"),"Visits"),
+            openingOutcome=sampleFrames?Read(opening,"Outcome"):null,openingParty,
             graphError=Read(graph,"Error"),conservative=Read(view,"Conservative"),alive=actor.Creature.IsAlive,work,exhausted=Read(opening,"Exhausted"),memory=Read(frame,"MemoryBlocked"),
             plan=Read(Read(frame,"Plan"),"Outcome"),hold=Read(frame,"LiveHold")?.ToString(),live=Read(frame,"Live"),choice=choice!=null,menu=current!=null,
             phase=actor.PlayerCombatState?.Phase.ToString(),ready=CombatManager.Instance.IsPlayerReadyToEndTurn(actor),

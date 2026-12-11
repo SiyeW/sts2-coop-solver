@@ -97,6 +97,8 @@ $patches += Join-Path $patchDirectory 'coopbots-115-storm-state.patch'
 $patches += Join-Path $patchDirectory 'coopbots-search-time-slices.patch'
 $patches += Join-Path $patchDirectory 'coopbots-115-turn-selections.patch'
 $patches += Join-Path $patchDirectory 'coopbots-115-opening-menu.patch'
+$patches += Join-Path $patchDirectory 'coopbots-managed-workshop.patch'
+$patches += Join-Path $patchDirectory 'coopbots-between-wave-compaction.patch'
 if ($extraPatch) { $patches += $extraPatch }
 
 $kernelProject = 'src/CoopBots.Kernel/CoopBots.Kernel.csproj'

@@ -38,14 +38,14 @@
 
 ### 下载与安装
 
-[Steam 创意工坊](https://steamcommunity.com/sharedfiles/filedetails/?id=3846346247)保留此前发布的版本。
+可从 [Steam 创意工坊](https://steamcommunity.com/sharedfiles/filedetails/?id=3846346247)订阅，或通过 GitHub 手动安装。工坊更新需经过 Steam 审核。
 
 当前支持的游戏版本：**Windows 0.115.x**
 
-1. 从 [Releases](https://github.com/SiyeW/sts2-coop-solver/releases/latest) 下载最新版本的 CoopSolver。
+1. 下载 [CoopSolver](https://github.com/SiyeW/sts2-coop-solver/releases/latest) 和适用于游戏 0.115 的 [RitsuLib](https://github.com/BAKAOLC/STS2-RitsuLib/releases)。
 2. 在 Steam 库中右键点击《杀戮尖塔 2》，选择［管理］→［浏览本地文件］，打开游戏安装目录。
-3. 将 CoopSolver 解压至游戏安装目录下的 `mods/` 文件夹中。
-4. 启动游戏，在模组列表中启用 CoopSolver。
+3. 将两个模组解压至游戏安装目录下的 `mods/` 文件夹中。
+4. 启动游戏，在模组列表中启用 RitsuLib 和 CoopSolver。
 
 安装完成后，模组清单位于 `mods/CoopSolver/CoopSolver.json`。
 
@@ -109,14 +109,14 @@ The resulting plan shows action dependencies between players:
 
 ### Download & Installation
 
-The previous version remains available on the [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3846346247).
+Subscribe on the [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3846346247) or install manually from GitHub. Workshop updates are subject to Steam review.
 
 Currently supported game versions: **Windows 0.115.x**
 
-1. Download the latest version of CoopSolver from [Releases](https://github.com/SiyeW/sts2-coop-solver/releases/latest).
+1. Download [CoopSolver](https://github.com/SiyeW/sts2-coop-solver/releases/latest) and [RitsuLib](https://github.com/BAKAOLC/STS2-RitsuLib/releases) for game version 0.115.
 2. Right-click Slay the Spire 2 in your Steam library and select **Manage → Browse local files** to open the game installation directory.
-3. Extract CoopSolver into the `mods/` directory inside the game installation folder.
-4. Launch the game and enable CoopSolver in the mod list.
+3. Extract both mods into the `mods/` directory inside the game installation folder.
+4. Launch the game and enable RitsuLib and CoopSolver in the mod list.
 
 After installation, the mod manifest should be at `mods/CoopSolver/CoopSolver.json`.
 

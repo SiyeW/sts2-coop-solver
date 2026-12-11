@@ -1,0 +1,396 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/PackedStateArena.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/PackedStateArena.cs
+@@ -11,8 +11,9 @@
+ internal sealed class PackedStateArena : IDisposable
+ {
+     private readonly int _blockPayloadBytes;
+-    private readonly List<byte[]> _blocks = [];
+-    private int _currentBlock;
++    private readonly record struct Block(byte[]? Data, int ClosedBytes);
++    private readonly List<Block> _blocks = [];
++    private int _currentBlock = -1;
+     private int _tailOffset;
+     private int _reservedLength;
+ 
+@@ -27,11 +28,11 @@
+     public Span<byte> Reserve(int maxBytes)
+     {
+         int stride = Align8(maxBytes);
+-        byte[] block = _blocks[_currentBlock];
++        byte[] block = _blocks[_currentBlock].Data!;
+         if (_tailOffset + stride > block.Length)
+         {
+             AllocateBlock();
+-            block = _blocks[_currentBlock];
++            block = _blocks[_currentBlock].Data!;
+         }
+         _reservedLength = stride;
+         return block.AsSpan(_tailOffset, maxBytes);
+@@ -52,16 +53,43 @@
+     public void DiscardReserved() => _reservedLength = 0;
+ 
+     public ReadOnlySpan<byte> GetSpan(HotStateHandle handle)
+-        => _blocks[handle.BlockIndex].AsSpan(handle.Offset, handle.Length);
++        => (_blocks[handle.BlockIndex].Data ??
++            throw new InvalidOperationException("A search snapshot refers to a released slab."))
++            .AsSpan(handle.Offset, handle.Length);
++
++    internal bool TryNextClosedBlock(ref int cursor, out int block, out int bytes)
++    {
++        for (int i = 0; i < _blocks.Count; i++)
++        {
++            if (cursor >= _blocks.Count) cursor = 0;
++            int id = cursor++;
++            if (id == _currentBlock || _blocks[id].Data == null) continue;
++            block = id;
++            bytes = _blocks[id].ClosedBytes;
++            return true;
++        }
++        block = -1;
++        bytes = 0;
++        return false;
++    }
++
++    internal void ReleaseClosedBlock(int index)
++    {
++        if (index == _currentBlock || _blocks[index].Data is not {} data)
++            throw new InvalidOperationException("Only a live closed slab can be released.");
++        TotalCommittedBytes -= _blocks[index].ClosedBytes;
++        _blocks[index] = default;
++        ArrayPool<byte>.Shared.Return(data);
++    }
+ 
+     public void Reset()
+     {
+-        while (_blocks.Count > 1)
+-        {
+-            byte[] tail = _blocks[^1];
+-            _blocks.RemoveAt(_blocks.Count - 1);
+-            ArrayPool<byte>.Shared.Return(tail);
+-        }
++        var first = (_blocks[0].Data ?? _blocks[_currentBlock].Data)!;
++        foreach (var block in _blocks)
++            if (block.Data != null && !ReferenceEquals(block.Data, first))
++                ArrayPool<byte>.Shared.Return(block.Data);
++        _blocks.Clear();
++        _blocks.Add(new(first, 0));
+         _currentBlock = 0;
+         _tailOffset = 0;
+         _reservedLength = 0;
+@@ -70,16 +98,19 @@
+ 
+     public void Dispose()
+     {
+-        for (int i = 0; i < _blocks.Count; i++)
+-            ArrayPool<byte>.Shared.Return(_blocks[i]);
++        foreach (var block in _blocks)
++            if (block.Data != null) ArrayPool<byte>.Shared.Return(block.Data);
+         _blocks.Clear();
+     }
+ 
+     private void AllocateBlock()
+     {
+-        int totalSize = _blockPayloadBytes + HotLimits.MaxPackedStateBytes;
+-        byte[] rented = ArrayPool<byte>.Shared.Rent(totalSize);
+-        _blocks.Add(rented);
++        byte[] rented = ArrayPool<byte>.Shared.Rent(_blockPayloadBytes + HotLimits.MaxPackedStateBytes);
++        if (_currentBlock >= 0)
++            _blocks[_currentBlock] = _blocks[_currentBlock] with { ClosedBytes = _tailOffset };
++        // Reuse the byte buffer through ArrayPool, never the retired
++        // handle index while this arena generation is still active.
++        _blocks.Add(new(rented, 0));
+         _currentBlock = _blocks.Count - 1;
+         _tailOffset = 0;
+     }
+--- /dev/null
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotPackedStateRelocation.cs
+@@ -0,0 +1,83 @@
++namespace CoopBots.Kernel.ReferenceHot;
++
++// One closed slab per checkpoint. Handles into other slabs remain valid.
++internal sealed class HotPackedStateRelocation
++{
++    internal static long ThresholdBytes { get; set; } = long.MaxValue;
++    internal static Action<long, long, int>? Compacted { get; set; }
++    internal static Action<long>? PassPeak { get; set; }
++
++    private readonly Dictionary<HotStateHandle, HotStateHandle> _forward = [];
++    private readonly List<HotStateHandle> _live = [];
++    private readonly Dictionary<HotHash128, HotStateHandle> _images = [];
++    private int _block;
++    private int _liveBytes;
++    private bool _committed;
++    internal int Block => _block;
++
++    internal void Start(int block)
++    {
++        _block = block;
++        _liveBytes = 0;
++        _committed = false;
++        _forward.Clear();
++        _live.Clear();
++        _images.Clear();
++    }
++
++    internal void Add(HotStateHandle handle)
++    {
++        if (handle.Length == 0 || handle.BlockIndex != _block || !_forward.TryAdd(handle, default)) return;
++        _live.Add(handle);
++        _liveBytes += Align8(handle.Length);
++    }
++
++    internal bool TryCopy(PackedStateArena arena, int beforeBytes, int minimumReclaim, CancellationToken token)
++    {
++        token.ThrowIfCancellationRequested();
++        int bytes = _liveBytes;
++        foreach (var handle in _live)
++        {
++            var source = arena.GetSpan(handle);
++            var hash = HotHash.ComputeHash(source, cold: null);
++            if (_images.TryGetValue(hash, out var earlier) && source.SequenceEqual(arena.GetSpan(earlier)))
++            {
++                _forward[handle] = earlier;
++                bytes -= Align8(handle.Length);
++            }
++            else
++            {
++                _images.TryAdd(hash, handle);
++                _forward[handle] = handle;
++            }
++        }
++        if (beforeBytes - bytes < minimumReclaim) return false;
++
++        // Only the selected slab is copied. Append its surviving images to
++        // the arena; the original addresses remain valid until publication.
++        foreach (var handle in _live)
++        {
++            token.ThrowIfCancellationRequested();
++            var previous = _forward[handle];
++            if (previous != handle)
++            {
++                _forward[handle] = _forward[previous];
++                continue;
++            }
++            arena.GetSpan(handle).CopyTo(arena.Reserve(handle.Length));
++            _forward[handle] = arena.CommitReserved(handle.Length);
++        }
++        token.ThrowIfCancellationRequested();
++        _committed = true;
++        return true;
++    }
++
++    internal HotStateHandle Remap(HotStateHandle original)
++    {
++        if (original.Length == 0 || original.BlockIndex != _block) return original;
++        if (!_committed) throw new InvalidOperationException("Packed slab relocation was not completed.");
++        return _forward[original];
++    }
++
++    private static int Align8(int bytes) => (bytes + 7) & ~7;
++}
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs
+@@ -1486,6 +1486,12 @@
+ 
+         bool prevAllowDeathSaveRescue = retention.AllowDeathSaveRescue;
+         retention.AllowDeathSaveRescue = allowDeathSaveRescue;
++        long nextPackedCheck = HotPackedStateRelocation.ThresholdBytes;
++        long peakPackedBytes = 0;
++        HotPackedStateRelocation? relocation = null;
++        int packedSlabCursor = 0;
++        long nextPackedReclaimAt = 0;
++        HashSet<int>? packedFrontier = null;
+ 
+         try
+         {
+@@ -1764,6 +1770,22 @@
+                         var remaining=System.Runtime.InteropServices.CollectionsMarshal.AsSpan(activeFrontier)[waveCount..];
+                         deferred?.Park(nodeArena,remaining);
+                         proof?.Record(nodeArena,remaining);
++                    }
++
++                    if (HotPackedStateRelocation.PassPeak != null)
++                        peakPackedBytes = Math.Max(peakPackedBytes, mainStateArena.TotalCommittedBytes);
++                    if (mainStateArena.TotalCommittedBytes >= nextPackedCheck &&
++                        Stopwatch.GetTimestamp() >= nextPackedReclaimAt)
++                    {
++                        relocation ??= new HotPackedStateRelocation();
++                        packedFrontier ??= [];
++                        bool reclaimed = ReclaimClosedPackedSlab(nodeArena, mainStateArena, tt, expander,
++                            currentTurnFrontier, activeFrontier, nextTurnCandidates, relocation, packedFrontier,
++                            ref packedSlabCursor, budget.CancellationToken);
++                        long threshold = HotPackedStateRelocation.ThresholdBytes;
++                        long interval = reclaimed ? 1024L * 1024 : Math.Max(2L * 1024 * 1024, threshold / 16);
++                        nextPackedCheck = Math.Max(threshold, mainStateArena.TotalCommittedBytes + interval);
++                        nextPackedReclaimAt = Stopwatch.GetTimestamp() + Stopwatch.Frequency / 20;
+                     }
+ 
+                     nextStepCandidates.Clear();
+@@ -2278,6 +2300,8 @@
+                         peakStandPatCacheCount = expander.StandPatCacheCount;
+ 
+                     CompactFrontierStateArena(currentTurnFrontier, nodeArena, ref mainStateArena, ref compactStateArena);
++                    nextPackedCheck = HotPackedStateRelocation.ThresholdBytes;
++                    packedSlabCursor = 0;
+                     tt.ResetForNextPass();
+                     expander.ClearStandPatCache();
+                 }
+@@ -2290,6 +2314,7 @@
+             deferred?.Park(nodeArena,System.Runtime.InteropServices.CollectionsMarshal.AsSpan(nextStepCandidates));
+             deferred?.Park(nodeArena,System.Runtime.InteropServices.CollectionsMarshal.AsSpan(nextTurnCandidates));
+             if(sawCompleteTurn && proof!=null)deferred?.AcceptPassCut(proof);
++            if (peakPackedBytes > 0) HotPackedStateRelocation.PassPeak?.Invoke(peakPackedBytes);
+             retention.AllowDeathSaveRescue = prevAllowDeathSaveRescue;
+             ArrayPool<int>.Shared.Return(pruneOutBuf, clearArray: false);
+             ArrayPool<int>.Shared.Return(shortlistBuf, clearArray: false);
+@@ -2890,6 +2915,37 @@
+             policy.Diagnostics.Info(line);
+         else
+             policy.Diagnostics.Debug(line);
++    }
++
++    private static bool ReclaimClosedPackedSlab(
++        HotNodeArena nodes, PackedStateArena arena, HotTranspositionTable tt,
++        HotParallelExpander expander, List<int> turnFrontier, List<int> active, List<int> nextTurn,
++        HotPackedStateRelocation relocation, HashSet<int> live, ref int cursor, CancellationToken token)
++    {
++        if (!arena.TryNextClosedBlock(ref cursor, out int block, out int beforeBlockBytes)) return false;
++        long before = arena.TotalCommittedBytes;
++        relocation.Start(block);
++        live.Clear();
++        live.UnionWith(turnFrontier);
++        live.UnionWith(active);
++        live.UnionWith(nextTurn);
++        foreach (int id in live) relocation.Add(nodes.GetRef(id).StateHandle);
++        tt.MarkPackedStates(relocation, expander.PackedReclaimCheckpoint, token);
++        expander.MarkPackedStates(relocation);
++        if (!relocation.TryCopy(arena, beforeBlockBytes, Math.Max(16 * 1024, beforeBlockBytes / 8), token))
++            return false;
++
++        // Publish together while every expansion lane is idle.
++        foreach (int id in live)
++        {
++            ref var node = ref nodes.GetRef(id);
++            node.StateHandle = relocation.Remap(node.StateHandle);
++        }
++        tt.RelocatePackedStates(relocation);
++        expander.RelocatePackedStates(relocation);
++        arena.ReleaseClosedBlock(block);
++        HotPackedStateRelocation.Compacted?.Invoke(before, arena.TotalCommittedBytes, beforeBlockBytes);
++        return true;
+     }
+ 
+     private static void CompactFrontierStateArena(
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotTranspositionTable.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotTranspositionTable.cs
+@@ -71,6 +71,9 @@
+ 
+     private HotTtEntry[] _entries;
+     private HotTtLabel[] _labels;
++    // Only the opt-in slab experiment needs this index. Old entries can be
++    // stale after replacement, so always check the live label before use.
++    private readonly Dictionary<int, List<int>>? _labelsByPackedBlock;
+     private int _mask;
+     private int _activeEntries;
+     private int _labelCount;
+@@ -85,6 +88,8 @@
+     public HotTranspositionTable(int entryLimit = SearchPolicySnapshot.DefaultTranspositionEntryLimit)
+     {
+         _entryLimit = entryLimit;
++        if (HotPackedStateRelocation.ThresholdBytes != long.MaxValue)
++            _labelsByPackedBlock = [];
+         _entries = RentZeroedEntries(DefaultInitialCapacity);
+         _mask = DefaultInitialCapacity - 1;
+         _labels = ArrayPool<HotTtLabel>.Shared.Rent(DefaultInitialLabelCapacity);
+@@ -97,6 +102,42 @@
+     public int LimitBypasses { get; private set; }
+     public int HashCollisionGuards { get; private set; }
+ 
++    internal void MarkPackedStates(HotPackedStateRelocation relocation, Action checkpoint, CancellationToken token)
++    {
++        if (_labelsByPackedBlock is not {} blocks || !blocks.TryGetValue(relocation.Block, out var indices)) return;
++        for (int i = 0; i < indices.Count; i++)
++        {
++            if ((i & 4095) == 0)
++            {
++                token.ThrowIfCancellationRequested();
++                checkpoint();
++            }
++            ref readonly var label = ref _labels[indices[i]];
++            if (label.Active != 0 && label.StateHandle.BlockIndex == relocation.Block)
++                relocation.Add(label.StateHandle);
++        }
++    }
++
++    internal void RelocatePackedStates(HotPackedStateRelocation relocation)
++    {
++        if (_labelsByPackedBlock is not {} blocks || !blocks.Remove(relocation.Block, out var indices)) return;
++        foreach (int index in indices)
++        {
++            ref var label = ref _labels[index];
++            if (label.Active == 0 || label.StateHandle.BlockIndex != relocation.Block) continue;
++            label.StateHandle = relocation.Remap(label.StateHandle);
++            RecordPackedLabel(index, label.StateHandle);
++        }
++    }
++
++    private void RecordPackedLabel(int index, HotStateHandle handle)
++    {
++        if (_labelsByPackedBlock == null || handle.Length == 0) return;
++        if (!_labelsByPackedBlock.TryGetValue(handle.BlockIndex, out var indices))
++            _labelsByPackedBlock.Add(handle.BlockIndex, indices = []);
++        indices.Add(index);
++    }
++
+     /// <summary>
+     /// O(1) reset between search passes by bumping the generation counter (zero allocation, zero GC).
+     /// </summary>
+@@ -105,6 +146,7 @@
+         if (_disposed)
+             return;
+ 
++        _labelsByPackedBlock?.Clear();
+         if (_labelCount > 0)
+         {
+             // Clear managed Cold references inside active label range.
+@@ -507,6 +549,7 @@
+         HotColdSidecar? cold)
+     {
+         ref HotTtLabel slot = ref _labels[labelIdx];
++        RecordPackedLabel(labelIdx, handle);
+         int preservedNext = slot.NextLabelIdx;
+         slot = new HotTtLabel
+         {
+@@ -538,6 +581,7 @@
+             GrowLabels();
+ 
+         int idx = _labelCount++;
++        RecordPackedLabel(idx, handle);
+         _labels[idx] = new HotTtLabel
+         {
+             StateHandle = handle,
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotParallelExpander.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotParallelExpander.cs
+@@ -305,6 +305,22 @@
+     public int StandPatCacheCount => _standPatCache.Count;
+ 
+     public void ClearStandPatCache() => _standPatCache.Clear();
++
++    internal void PackedReclaimCheckpoint() => _yieldIfDue?.Invoke("reclaim packed slab");
++
++    internal void MarkPackedStates(HotPackedStateRelocation relocation)
++    {
++        foreach (var result in _standPatCache.Values) relocation.Add(result.CommittedHandle);
++    }
++
++    internal void RelocatePackedStates(HotPackedStateRelocation relocation)
++    {
++        foreach (var key in _standPatCache.Keys)
++        {
++            ref var result = ref CollectionsMarshal.GetValueRefOrNullRef(_standPatCache, key);
++            result = result with { CommittedHandle = relocation.Remap(result.CommittedHandle) };
++        }
++    }
+ 
+     /// <summary>
+     /// Expands <paramref name="parentIds"/> across <c>1..DOP</c> lock-free workspaces, then commits all

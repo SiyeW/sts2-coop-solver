@@ -23,7 +23,6 @@ $BuildDir = (New-Item -ItemType Directory -Force $BuildDir).FullName
 $buildInfo = Join-Path $BuildDir 'build-info.json'
 [IO.File]::Delete($buildInfo)
 
-$series = '0.115'
 # RitsuLib ships its v0.115 runtime under this directory.
 $ritsuSeries = '0.114'
 if (!$RitsuLibRoot) {
@@ -38,13 +37,13 @@ if (!$RitsuLibRoot) {
 $RitsuLibRoot = (Resolve-Path -LiteralPath $RitsuLibRoot).Path
 $bundledRuntime = Join-Path $RitsuLibRoot "compat/$ritsuSeries.0/STS2-RitsuLib.Runtime.dll"
 if ([Reflection.AssemblyName]::GetAssemblyName($bundledRuntime).Version -ne [version]'0.6.19.0') {
-    throw 'This v0.115 package embeds RitsuLib 0.6.19. Pass its directory with -RitsuLibRoot.'
+    throw 'This build requires RitsuLib 0.6.19. Pass its directory with -RitsuLibRoot.'
 }
 if (!$RitsuLibReference) { $RitsuLibReference = $bundledRuntime }
 $ritsu = (Resolve-Path -LiteralPath $RitsuLibReference).Path
 if (!$RitsuLibSharedDir) { $RitsuLibSharedDir = Join-Path $RitsuLibRoot 'shared' }
 if ((Get-FileHash -LiteralPath $ritsu).Hash -ne (Get-FileHash -LiteralPath $bundledRuntime).Hash) {
-    throw "The RitsuLib reference does not match the bundled runtime for $series."
+    throw 'The RitsuLib reference does not match the runtime selected by RitsuLibRoot.'
 }
 if (!$KernelDll) {
     $ritsuDirectory = Split-Path -Parent $ritsu
@@ -61,7 +60,6 @@ $KernelDll = (Resolve-Path -LiteralPath $KernelDll).Path
 
 . "$PSScriptRoot/game-compiler.ps1"
 . "$PSScriptRoot/kernel-reference.ps1"
-. "$PSScriptRoot/build-search-host.ps1"
 $compiler = Get-GameCSharpCompiler
 $kernelReference = Join-Path $BuildDir 'references/CoopBots.Kernel.dll'
 New-KernelReference $KernelDll $data $kernelReference
@@ -80,8 +78,8 @@ function Build-Library([string]$Name, [string]$SourceDir, [string[]]$References 
     if (Test-Path -LiteralPath $manifest) { Copy-Item -LiteralPath $manifest -Destination $out -Force }
 }
 
-Build-Library 'CoopSolver' "$project/src"
 Build-Library 'CoopSolver.Planning' "$project/src/Planning" @($kernelReference, $ritsu)
+Build-Library 'CoopSolver' "$project/src" @("$BuildDir/CoopSolver.Planning/CoopSolver.Planning.dll")
 $out = Join-Path $BuildDir 'CoopSolver'
 . "$PSScriptRoot/check-game-members.ps1"
 Test-GameMembers -GameData $data -Assemblies @(
@@ -89,6 +87,7 @@ Test-GameMembers -GameData $data -Assemblies @(
 ) -Report "$BuildDir/game-member-audit.json"
 Copy-Item -LiteralPath "$BuildDir/CoopSolver.Planning/CoopSolver.Planning.dll" -Destination $out -Force
 Copy-Item -LiteralPath $KernelDll -Destination "$out/CoopBots.Kernel.dll" -Force
+& "$PSScriptRoot/check-workshop-package.ps1" -BuildDir $BuildDir -GameData $data
 
 $notices = Join-Path $project 'third-party/CoopBots'
 Copy-Item -LiteralPath "$project/LICENSE" -Destination "$out/CoopSolver-LICENSE.txt" -Force
@@ -99,21 +98,6 @@ Copy-Item -LiteralPath "$project/vendor/notices/combat-solver-fool" -Destination
 Copy-Item -LiteralPath "$project/vendor/notices/combat-solver-1.0.6" -Destination "$out/licenses" -Recurse -Force
 Copy-Item -LiteralPath "$project/third-party/RitsuLib/LICENSE" -Destination "$out/licenses/RitsuLib-0.6.19-MIT.txt" -Force
 Copy-Item -LiteralPath "$project/THIRD_PARTY_NOTICES.md" -Destination "$out/CoopSolver-THIRD-PARTY-NOTICES.md" -Force
-$shared = Join-Path $out 'embedded'
-$variantRuntime = Join-Path $out "compat/$series/embedded"
-[void][IO.Directory]::CreateDirectory($shared)
-[void][IO.Directory]::CreateDirectory($variantRuntime)
-foreach ($file in @('STS2-RitsuLib.Shared.dll','STS2-RitsuLib.Ui.dll','STS2-RitsuLib.Settings.dll')) {
-    Copy-Item -LiteralPath (Join-Path $RitsuLibSharedDir $file) -Destination $shared -Force
-}
-Copy-Item -LiteralPath $bundledRuntime -Destination $variantRuntime -Force
-foreach ($file in @('CoopBots.Kernel.dll','CoopSolver.Planning.dll')) {
-    Copy-Item -LiteralPath "$out/$file" -Destination (Split-Path -Parent $variantRuntime) -Force
-}
-$payload = Split-Path -Parent $variantRuntime
-Compile-GameLibrary $compiler $data "$payload/CoopSolver.Worker.dll" @("$project/src/Worker/WorkerProgram.cs") -Target exe
-Build-SearchHost "$project/src/Worker/SearchHost.c" "$BuildDir/search-host/CoopSolver.SearchHost.exe"
-Copy-Item -LiteralPath "$BuildDir/search-host/CoopSolver.SearchHost.exe" -Destination $payload -Force
 if (Test-Path -LiteralPath "$project/tests/CaseDriver") {
     Build-Library 'CaseDriver' "$project/tests/CaseDriver" @($kernelReference, "$out/CoopSolver.Planning.dll") @("$project/src/Planning/KernelAccess.cs")
 }

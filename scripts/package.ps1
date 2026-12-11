@@ -16,9 +16,7 @@ if ($manifest.id -ne 'CoopSolver' -or $manifest.min_game_version -ne '0.115.0') 
 }
 $entries = [ordered]@{}
 foreach ($file in @('CoopSolver.dll','CoopSolver.json','CoopSolver-LICENSE.txt','LICENSE',
-                    'THIRD_PARTY_NOTICES.md','CoopSolver-THIRD-PARTY-NOTICES.md',
-                    'embedded/STS2-RitsuLib.Shared.dll','embedded/STS2-RitsuLib.Ui.dll',
-                    'embedded/STS2-RitsuLib.Settings.dll')) {
+                    'THIRD_PARTY_NOTICES.md','CoopSolver-THIRD-PARTY-NOTICES.md') + $manifest.extra_dlls) {
     $entries[$file] = Join-Path $root $file
 }
 foreach ($file in Get-ChildItem -LiteralPath "$root/licenses" -File -Recurse | Where-Object {
@@ -26,10 +24,6 @@ foreach ($file in Get-ChildItem -LiteralPath "$root/licenses" -File -Recurse | W
 }) {
     $name = [IO.Path]::GetRelativePath($root, $file.FullName).Replace('\','/')
     $entries[$name] = $file.FullName
-}
-foreach ($file in @('CoopBots.Kernel.dll','CoopSolver.Planning.dll','CoopSolver.Worker.dll',
-                    'CoopSolver.SearchHost.exe','embedded/STS2-RitsuLib.Runtime.dll')) {
-    $entries["compat/0.115/$file"] = Join-Path $root "compat/0.115/$file"
 }
 
 $target = Join-Path $output "CoopSolver-$($manifest.version).zip"

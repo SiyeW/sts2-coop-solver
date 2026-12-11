@@ -9,6 +9,10 @@ namespace CoopSolver;
 // With one CPU its weighted queue alternates waves between the two searches.
 internal sealed class PackedWorkLease(bool follow, Func<bool,bool> canRun, SearchTreeMemory memory)
 {
+    private static readonly int measuredRate=int.TryParse(
+        Environment.GetEnvironmentVariable("COOP_BATCH_TRANSITIONS_PER_SECOND"),out int rate)?Math.Max(0,rate):6500;
+    private static readonly object measuredRateGate=new();
+    private static long measuredNext;
     private sealed class Slice(string? checkpoint)
     {
         internal readonly string? Checkpoint=checkpoint;
@@ -23,6 +27,7 @@ internal sealed class PackedWorkLease(bool follow, Func<bool,bool> canRun, Searc
     private Slice? waiting;
     private Slice? current;
     private long queuedTicks;
+    private long measuredWork;
     private int grants;
     internal (string State,long ElapsedMs,int WaveCount) Snapshot()
     {
@@ -37,11 +42,12 @@ internal sealed class PackedWorkLease(bool follow, Func<bool,bool> canRun, Searc
     private int workers=1;
     internal int Workers=>Volatile.Read(ref workers);
 
-    internal void EnterWave(Stopwatch activeTime,CancellationToken token,string? checkpoint=null)
+    internal void EnterWave(Stopwatch activeTime,CancellationToken token,string? checkpoint=null,long newTransitions=0)
     {
         activeTime.Stop();
         Release(checkpoint);
         token.ThrowIfCancellationRequested();
+        WaitForMeasuredRate(newTransitions,token);
 
         var slice=new Slice(checkpoint);
         lock(gate)
@@ -57,6 +63,25 @@ internal sealed class PackedWorkLease(bool follow, Func<bool,bool> canRun, Searc
         if(waited>=Stopwatch.Frequency)
             RouteTrace.Write("search_wave_wait",new {live=follow,waitMs=waited*1000d/Stopwatch.Frequency,workers=slice.Workers});
         activeTime.Start();
+    }
+
+    private void WaitForMeasuredRate(long transitions,CancellationToken token)
+    {
+        long delta=transitions-measuredWork;
+        if(measuredRate==0 || delta<=0)return;
+        measuredWork=transitions;
+        long now=Stopwatch.GetTimestamp(),next;
+        lock(measuredRateGate)
+        {
+            // Charge the work already done. A new wave can use up to 30 ms
+            // worth of unused budget before it waits for the next grant.
+            measuredNext=Math.Max(measuredNext,now-Stopwatch.Frequency*30/1000)
+                +(long)(delta*(double)Stopwatch.Frequency/measuredRate);
+            next=measuredNext;
+        }
+        if(next<=now)return;
+        int delayMs=(int)Math.Min(int.MaxValue,Math.Ceiling((next-now)*1000d/Stopwatch.Frequency));
+        if(token.WaitHandle.WaitOne(delayMs))token.ThrowIfCancellationRequested();
     }
 
     internal void Wake()

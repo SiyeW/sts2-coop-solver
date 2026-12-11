@@ -1,26 +1,16 @@
 using System;
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 
 namespace CoopSolver;
 
 internal static class SearchPerformanceMonitor
 {
-    [StructLayout(LayoutKind.Sequential)]
-    private struct MemoryStatus
-    {
-        internal uint Size,Load;
-        internal ulong Total,Available,Pagefile,AvailablePagefile,Virtual,AvailableVirtual,ExtendedVirtual;
-    }
-
-    [DllImport("kernel32.dll")]
-    private static extern int GlobalMemoryStatusEx(ref MemoryStatus status);
-
     private static long lastFrame,lastPauseTicks;
     private static bool active;
 
     internal static void ObserveFrame(bool searching)
     {
+        if(!RouteTrace.Detailed)return;
         long now=Stopwatch.GetTimestamp();
         long elapsed=now-lastFrame;
         lastFrame=now;
@@ -33,7 +23,7 @@ internal static class SearchPerformanceMonitor
             RouteTrace.Write("search_long_frame",new {
                 frameMs=elapsed*1000d/Stopwatch.Frequency,
                 gcPauseMs=(pauseTicks-lastPauseTicks)/(double)TimeSpan.TicksPerMillisecond,
-                availableBytes=AvailablePhysicalBytes(),
+                memoryLoadBytes=heap.MemoryLoadBytes,
                 heapBytes=heap.HeapSizeBytes,committedBytes=heap.TotalCommittedBytes
             });
         }
@@ -41,10 +31,4 @@ internal static class SearchPerformanceMonitor
         active=true;
     }
 
-    private static long? AvailablePhysicalBytes()
-    {
-        if(!OperatingSystem.IsWindows())return null;
-        var status=new MemoryStatus{Size=(uint)Marshal.SizeOf<MemoryStatus>()};
-        return GlobalMemoryStatusEx(ref status)!=0?(long)status.Available:null;
-    }
 }

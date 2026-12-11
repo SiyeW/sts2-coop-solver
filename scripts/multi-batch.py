@@ -57,6 +57,8 @@ def create_seat(args, case, work, index, team, seed, port, probe, processes, log
         TMP=str(temp),
         COOP_BATCH_MODE=args.mode,
         COOP_BATCH_COMBAT_ONLY=str(int(args.combat_only)),
+        COOP_BATCH_FRAME_SAMPLES=str(int(args.benchmark_seconds>0 or args.render_host)),
+        COOP_BATCH_BENCH_IDLE=str(int(args.benchmark_idle)),
         COOP_BATCH_RESUME=str(int(bool(args.resume))),
         COOP_BATCH_EVENTS=str(trace),
         COOP_BATCH_TEAM=",".join(team),
@@ -81,7 +83,8 @@ def create_seat(args, case, work, index, team, seed, port, probe, processes, log
         )
     command = [
         str(game / "SlayTheSpire2.exe"),
-        "--headless",
+        *(["--rendering-method", "gl_compatibility", "--resolution", "960x540"]
+          if args.render_host and index == 0 else ["--headless"]),
         "--audio-driver",
         "Dummy",
         "--force-steam",
@@ -198,6 +201,7 @@ class Coordinator:
         self.role_results = [None] * len(team)
         self.unmatched_since = None
         self.battle_health = {}
+        self.benchmark_started = None
         self.seat_counts = [{"decisions": 0, "moves": 0, "picks": 0} for _ in team]
 
     def error(self, kind, detail, seat=None):
@@ -398,6 +402,11 @@ class Coordinator:
         host = states[0]
         battle = self.battles[-1]
         now = time.monotonic()
+        if self.args.benchmark_seconds:
+            ready = all(state["idle"] and state["phase"] == "Play" for state in states) if self.args.benchmark_idle else host["work"] > 0
+            if self.benchmark_started is None and ready:
+                self.benchmark_started = now
+            return
         opening_menu = any(state["openingChoice"] and state["menu"] for state in states)
         if "work" not in battle:
             if host["work"] >= battle["target"] or host["exhausted"] or host["memory"]:
@@ -540,6 +549,10 @@ class Coordinator:
                 return self.outcomes[0]
             if self.args.max_battles and min(self.finished) >= self.args.max_battles:
                 return "battle-limit"
+            if self.benchmark_started is not None:
+                if time.monotonic() - self.benchmark_started >= self.args.benchmark_seconds:
+                    self.battles[-1]["work"] = self.states[0]["detail"]["work"]
+                    return "benchmark"
             if time.monotonic() - self.changed > self.args.stall_seconds:
                 self.error("stalled", self.states)
                 return "stalled"
@@ -565,6 +578,9 @@ def play(args, batch, probe, team, seed, number):
             "resume": str(args.resume) if args.resume else None,
             "cores": args.cores,
             "memory": args.memory,
+            "benchmarkSeconds": args.benchmark_seconds,
+            "benchmarkIdle": args.benchmark_idle,
+            "renderHost": args.render_host,
         },
     )
     parent = batch
@@ -722,6 +738,11 @@ def main():
     parser.add_argument("--max-search", type=int, default=3_000_000)
     parser.add_argument("--memory", type=int, default=1000)
     parser.add_argument("--cores", type=int, default=4)
+    parser.add_argument("--benchmark-seconds", type=int, default=0,
+                        help="Measure continuous search on the first board, with no scripted combat inputs")
+    parser.add_argument("--benchmark-idle", action="store_true",
+                        help="Measure the first board with search disabled")
+    parser.add_argument("--render-host", action="store_true", help="Render the host window instead of running it headless")
     parser.add_argument("--max-battles", type=int, default=0)
     parser.add_argument("--stall-seconds", type=int, default=100)
     parser.add_argument("--run-seconds", type=int, default=7200)
@@ -732,6 +753,10 @@ def main():
         "--inference-python", type=Path, default=Path.home() / ".spireadvisor/venv/Scripts/python.exe"
     )
     args = parser.parse_args()
+    if args.benchmark_seconds and (not args.combat_only or args.mode != "serial"):
+        parser.error("Performance sampling requires --combat-only and serial mode")
+    if args.benchmark_idle and args.benchmark_seconds <= 0:
+        parser.error("--benchmark-idle requires --benchmark-seconds")
     if args.combat_only:
         if not args.resume:
             parser.error("--combat-only requires --resume")

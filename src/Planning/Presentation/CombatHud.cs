@@ -389,7 +389,7 @@ internal sealed class CombatHud
             link.AddThemeColorOverride("font_"+state+"_color",TextColor);
             link.AddThemeColorOverride("icon_"+state+"_color",TextColor);
         }
-        link.Pressed+=()=>OS.ShellOpen(uri);
+        link.Pressed+=()=>MegaCrit.Sts2.Core.Modding.ModHelper.OpenLink(uri);
         return link;
     }
     private static void AlignFooter(HBoxContainer row)

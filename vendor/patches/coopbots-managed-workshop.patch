@@ -1,0 +1,455 @@
+--- a/src/CoopBots.Kernel/CoopBots.Kernel.csproj
++++ b/src/CoopBots.Kernel/CoopBots.Kernel.csproj
+@@ -57,6 +57,11 @@
+     <Compile Remove="Vendor/Diagnostics/PerformanceRecording.cs" />
+     <Compile Remove="Vendor/Runtime/SystemMemoryReleaseService.cs" />
+     <Compile Remove="Vendor/Diagnostics/PerformanceLifecycle.cs" />
++    <Compile Remove="CombatSolver41.cs" />
++    <Compile Remove="Vendor/Diagnostics/PerformanceSession.cs" />
++    <Compile Remove="Vendor/Runtime/PhysicalMemoryUsage.cs" />
++    <Compile Remove="Vendor/Runtime/ProcessWorkingSetTrimmer.cs" />
++    <Compile Remove="Vendor/Runtime/SearchCompletionNotifier.cs" />
+     <!-- The rest of that layer: the overlay UI and the progress/diagnostic mirrors it
+          renders from. Same reasoning as the runtime exclusions above. -->
+   </ItemGroup>
+--- a/src/CoopBots.Kernel/Vendor/Engine/Common/CardInstanceState.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/Common/CardInstanceState.cs
+@@ -1,5 +1,4 @@
+-using System.Reflection;
+-using System.Reflection.Emit;
++using System.Runtime.CompilerServices;
+ using System.Text;
+ using MegaCrit.Sts2.Core.Entities.Cards;
+ using MegaCrit.Sts2.Core.Models;
+@@ -11,10 +10,10 @@
+     private static readonly Func<CardModel, int> ExtraReplayGetter =
+         typeof(CardModel).GetProperty("ExtraReplayThisTurn")?.GetGetMethod()
+             ?.CreateDelegate<Func<CardModel, int>>() ?? (static _ => 0);
+-    private static readonly Func<CardModel, IReadOnlyCollection<CardKeyword>?> AddedKeywords =
+-        BindKeywords("_keywordsAddedFromOutside");
+-    private static readonly Func<CardModel, IReadOnlyCollection<CardKeyword>?> RemovedKeywords =
+-        BindKeywords("_keywordsRemovedFromOutside");
++    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_keywordsAddedFromOutside")]
++    private static extern ref HashSet<CardKeyword> AddedKeywords(CardModel card);
++    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_keywordsRemovedFromOutside")]
++    private static extern ref HashSet<CardKeyword> RemovedKeywords(CardModel card);
+ 
+     internal static int ExtraReplay(CardModel card) => ExtraReplayGetter(card);
+ 
+@@ -57,20 +56,4 @@
+             text.Append("|keywordsRemoved=[").AppendJoin(',', removed.Order()).Append(']');
+         return text.ToString();
+     }
+-
+-    private static Func<CardModel, IReadOnlyCollection<CardKeyword>?> BindKeywords(string name)
+-    {
+-        var field = typeof(CardModel).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic);
+-        if (field is null) return static _ => null;
+-        var returnType = typeof(IReadOnlyCollection<CardKeyword>);
+-        if (!returnType.IsAssignableFrom(field.FieldType))
+-            throw new InvalidOperationException($"Unexpected keyword state type for {name}: {field.FieldType}.");
+-        var method = new DynamicMethod("CoopSolver_Get" + name, returnType,
+-            [typeof(CardModel)], typeof(CardInstanceState).Module, skipVisibility: true);
+-        var il = method.GetILGenerator();
+-        il.Emit(OpCodes.Ldarg_0);
+-        il.Emit(OpCodes.Ldfld, field);
+-        il.Emit(OpCodes.Ret);
+-        return method.CreateDelegate<Func<CardModel, IReadOnlyCollection<CardKeyword>?>>();
+-    }
+ }
+--- a/src/CoopBots.Kernel/Vendor/Engine/Common/PredictionUtils.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/Common/PredictionUtils.cs
+@@ -1,5 +1,5 @@
+ using System.Reflection;
+-using System.Reflection.Emit;
++using System.Runtime.CompilerServices;
+ using MegaCrit.Sts2.Core.Commands;
+ using MegaCrit.Sts2.Core.Entities.Cards;
+ using MegaCrit.Sts2.Core.Entities.Players;
+@@ -13,13 +13,12 @@
+ {
+     private delegate object MemberwiseCloneInvoker(object source);
+     private delegate void ModelCloneStageInvoker(AbstractModel model);
+-    private delegate List<LocalCostModifier> LocalCostModifiersGetter(CardEnergyCost cost);
+ 
+     private static readonly MemberwiseCloneInvoker InvokeMemberwiseClone = BuildMemberwiseCloneInvoker();
+     private static readonly ModelCloneStageInvoker InvokeDeepCloneFields = BuildModelCloneStageInvoker("DeepCloneFields");
+     private static readonly ModelCloneStageInvoker InvokeAfterCloned = BuildModelCloneStageInvoker("AfterCloned");
+-    private static readonly LocalCostModifiersGetter GetLocalCostModifiers = BuildLocalCostModifiersGetter();
+-    private static readonly Action<CardModel> DetachCardObservers = BuildCardObserverDetacher();
++    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_localModifiers")]
++    private static extern ref List<LocalCostModifier> GetLocalCostModifiers(CardEnergyCost cost);
+ 
+     public static TModel CloneModelForSimulation<TModel>(TModel source)
+         where TModel : AbstractModel
+@@ -55,81 +54,48 @@
+         return clone;
+     }
+ 
+-    private static Action<CardModel> BuildCardObserverDetacher()
+-    {
+-        DynamicMethod method = new("CombatSolver_DetachCardObservers", typeof(void),
+-            [typeof(CardModel)], typeof(PredictionUtils).Module, skipVisibility: true);
+-        ILGenerator il = method.GetILGenerator();
+-        foreach (EventInfo observer in typeof(CardModel).GetEvents(
+-                     BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+-        {
+-            FieldInfo field = typeof(CardModel).GetField(observer.Name,
+-                BindingFlags.Instance | BindingFlags.NonPublic)
+-                ?? throw new MissingFieldException(typeof(CardModel).FullName, observer.Name);
+-            il.Emit(OpCodes.Ldarg_0);
+-            il.Emit(OpCodes.Ldnull);
+-            il.Emit(OpCodes.Stfld, field);
+-        }
+-        il.Emit(OpCodes.Ret);
+-        return method.CreateDelegate<Action<CardModel>>();
++    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "AfflictionChanged")]
++    private static extern ref Action? AfflictionChanged(CardModel card);
++    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "EnchantmentChanged")]
++    private static extern ref Action? EnchantmentChanged(CardModel card);
++    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "EnergyCostChanged")]
++    private static extern ref Action? EnergyCostChanged(CardModel card);
++    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "KeywordsChanged")]
++    private static extern ref Action? KeywordsChanged(CardModel card);
++    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "ReplayCountChanged")]
++    private static extern ref Action? ReplayCountChanged(CardModel card);
++    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "Played")]
++    private static extern ref Action? Played(CardModel card);
++    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "Drawn")]
++    private static extern ref Action? Drawn(CardModel card);
++    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "StarCostChanged")]
++    private static extern ref Action? StarCostChanged(CardModel card);
++    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "Upgraded")]
++    private static extern ref Action? Upgraded(CardModel card);
++    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "Forged")]
++    private static extern ref Action? Forged(CardModel card);
++
++    private static void DetachCardObservers(CardModel card)
++    {
++        AfflictionChanged(card) = null;
++        EnchantmentChanged(card) = null;
++        EnergyCostChanged(card) = null;
++        KeywordsChanged(card) = null;
++        ReplayCountChanged(card) = null;
++        Played(card) = null;
++        Drawn(card) = null;
++        StarCostChanged(card) = null;
++        Upgraded(card) = null;
++        Forged(card) = null;
+     }
+ 
+     private static MemberwiseCloneInvoker BuildMemberwiseCloneInvoker()
+-    {
+-        MethodInfo method = typeof(object).GetMethod(
+-            "MemberwiseClone",
+-            BindingFlags.Instance | BindingFlags.NonPublic)
+-            ?? throw new MissingMethodException(typeof(object).FullName, "MemberwiseClone");
+-        DynamicMethod dynamicMethod = new(
+-            "CombatSolver_MemberwiseClone",
+-            typeof(object),
+-            [typeof(object)],
+-            typeof(PredictionUtils).Module,
+-            skipVisibility: true);
+-        ILGenerator il = dynamicMethod.GetILGenerator();
+-        il.Emit(OpCodes.Ldarg_0);
+-        il.Emit(OpCodes.Call, method);
+-        il.Emit(OpCodes.Ret);
+-        return dynamicMethod.CreateDelegate<MemberwiseCloneInvoker>();
+-    }
++        => typeof(object).GetMethod("MemberwiseClone", BindingFlags.Instance | BindingFlags.NonPublic)!
++            .CreateDelegate<MemberwiseCloneInvoker>();
+ 
+     private static ModelCloneStageInvoker BuildModelCloneStageInvoker(string methodName)
+-    {
+-        MethodInfo method = typeof(AbstractModel).GetMethod(
+-            methodName,
+-            BindingFlags.Instance | BindingFlags.NonPublic)
+-            ?? throw new MissingMethodException(typeof(AbstractModel).FullName, methodName);
+-        DynamicMethod dynamicMethod = new(
+-            $"CombatSolver_{methodName}",
+-            typeof(void),
+-            [typeof(AbstractModel)],
+-            typeof(PredictionUtils).Module,
+-            skipVisibility: true);
+-        ILGenerator il = dynamicMethod.GetILGenerator();
+-        il.Emit(OpCodes.Ldarg_0);
+-        il.Emit(OpCodes.Callvirt, method);
+-        il.Emit(OpCodes.Ret);
+-        return dynamicMethod.CreateDelegate<ModelCloneStageInvoker>();
+-    }
+-
+-    private static LocalCostModifiersGetter BuildLocalCostModifiersGetter()
+-    {
+-        FieldInfo field = typeof(CardEnergyCost).GetField(
+-            "_localModifiers",
+-            BindingFlags.Instance | BindingFlags.NonPublic)
+-            ?? throw new MissingFieldException(typeof(CardEnergyCost).FullName, "_localModifiers");
+-        DynamicMethod dynamicMethod = new(
+-            "CombatSolver_GetLocalCostModifiers",
+-            typeof(List<LocalCostModifier>),
+-            [typeof(CardEnergyCost)],
+-            typeof(PredictionUtils).Module,
+-            skipVisibility: true);
+-        ILGenerator il = dynamicMethod.GetILGenerator();
+-        il.Emit(OpCodes.Ldarg_0);
+-        il.Emit(OpCodes.Ldfld, field);
+-        il.Emit(OpCodes.Ret);
+-        return dynamicMethod.CreateDelegate<LocalCostModifiersGetter>();
+-    }
++        => typeof(AbstractModel).GetMethod(methodName, BindingFlags.Instance | BindingFlags.NonPublic)!
++            .CreateDelegate<ModelCloneStageInvoker>();
+ 
+     public static bool NeedsEndOfTurnCleanup(CardModel card)
+     {
+--- a/src/CoopBots.Kernel/Vendor/Runtime/PowerDynamicVarMaterializationGuardPatch.cs
++++ b/src/CoopBots.Kernel/Vendor/Runtime/PowerDynamicVarMaterializationGuardPatch.cs
+@@ -1,3 +1,4 @@
++using System.Runtime.CompilerServices;
+ using HarmonyLib;
+ using MegaCrit.Sts2.Core.Localization.DynamicVars;
+ using MegaCrit.Sts2.Core.Models;
+@@ -7,8 +8,8 @@
+ 
+ internal sealed class PowerDynamicVarMaterializationGuardPatch : IPatchMethod
+ {
+-    private static readonly AccessTools.FieldRef<PowerModel, DynamicVarSet?> DynamicVarsField =
+-        AccessTools.FieldRefAccess<PowerModel, DynamicVarSet?>("_dynamicVars");
++    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_dynamicVars")]
++    private static extern ref DynamicVarSet? DynamicVarsField(PowerModel power);
+ 
+     public static string PatchId => "combat_solver_power_dynamic_var_materialization_guard";
+     public static string Description => "禁止后台模拟惰性创建 Power 显示变量";
+--- a/src/CoopBots.Kernel/Vendor/Prediction/MonsterValueReader.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/MonsterValueReader.cs
+@@ -1,11 +1,10 @@
+ using System.Collections.Concurrent;
+-using System.Linq.Expressions;
+ using System.Reflection;
+ using MegaCrit.Sts2.Core.Models;
+ 
+ namespace CoopBots.Kernel.Vendor;
+ 
+-/// <summary>怪物模型数值成员的编译访问器；每个类型/成员只解析并编译一次。</summary>
++/// <summary>怪物模型数值成员；每个类型和成员只解析一次。</summary>
+ internal static class MonsterValueReader
+ {
+     private static readonly ConcurrentDictionary<(Type Type, string Name), Func<MonsterModel, int>> Accessors = new();
+@@ -21,54 +20,29 @@
+     public static object? ReadObject(MonsterModel monster, string name)
+         => ObjectAccessors.GetOrAdd((monster.GetType(), name), static key => BuildObject(key.Type, key.Name))(monster);
+ 
++    private const BindingFlags InstanceMembers = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
++
+     private static Func<MonsterModel, int> Build(Type type, string name)
+     {
+-        const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+-        ParameterExpression input = Expression.Parameter(typeof(MonsterModel), "monster");
+-        UnaryExpression typed = Expression.Convert(input, type);
+-        MemberExpression? member = type.GetProperty(name, flags) is PropertyInfo property
+-            ? Expression.Property(typed, property)
+-            : type.GetField(name, flags) is FieldInfo field
+-                ? Expression.Field(typed, field)
+-                : null;
+-        if (member == null)
+-        {
+-            // A game update can turn the same integer field into a constant.
+-            const BindingFlags staticFlags = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+-            if (type.GetField(name, staticFlags) is { IsLiteral: true } constant
+-                && constant.GetRawConstantValue() is int literal)
+-                return _ => literal;
+-            throw new MissingMemberException(type.FullName, name);
+-        }
+-
+-        Expression value = member.Type == typeof(int) ? member : Expression.Convert(member, typeof(int));
+-        return Expression.Lambda<Func<MonsterModel, int>>(value, input).Compile();
++        if (type.GetField(name, BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic) is { IsLiteral: true } constant
++            && constant.GetRawConstantValue() is int literal)
++            return _ => literal;
++        var get = BuildObject(type, name);
++        return monster => Convert.ToInt32(get(monster));
+     }
+ 
+     private static Func<MonsterModel, bool> BuildBool(Type type, string name)
+     {
+-        const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+-        ParameterExpression input = Expression.Parameter(typeof(MonsterModel), "monster");
+-        UnaryExpression typed = Expression.Convert(input, type);
+-        MemberExpression member = type.GetProperty(name, flags) is PropertyInfo property
+-            ? Expression.Property(typed, property)
+-            : type.GetField(name, flags) is FieldInfo field
+-                ? Expression.Field(typed, field)
+-                : throw new MissingMemberException(type.FullName, name);
+-        return Expression.Lambda<Func<MonsterModel, bool>>(member, input).Compile();
++        var get = BuildObject(type, name);
++        return monster => (bool)get(monster)!;
+     }
+ 
+     private static Func<MonsterModel, object?> BuildObject(Type type, string name)
+     {
+-        const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+-        ParameterExpression input = Expression.Parameter(typeof(MonsterModel), "monster");
+-        UnaryExpression typed = Expression.Convert(input, type);
+-        MemberExpression member = type.GetProperty(name, flags) is PropertyInfo property
+-            ? Expression.Property(typed, property)
+-            : type.GetField(name, flags) is FieldInfo field
+-                ? Expression.Field(typed, field)
+-                : throw new MissingMemberException(type.FullName, name);
+-        UnaryExpression boxed = Expression.Convert(member, typeof(object));
+-        return Expression.Lambda<Func<MonsterModel, object?>>(boxed, input).Compile();
++        if (type.GetProperty(name, InstanceMembers) is {} property)
++            return monster => property.GetValue(monster);
++        if (type.GetField(name, InstanceMembers) is {} field)
++            return monster => field.GetValue(monster);
++        throw new MissingMemberException(type.FullName, name);
+     }
+ }
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotImportSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotImportSupport.cs
+@@ -1,5 +1,4 @@
+ using System.Collections.Concurrent;
+-using System.Linq.Expressions;
+ using System.Reflection;
+ using System.Text;
+ using CoopBots.Kernel.Vendor.Engine.Common;
+@@ -115,9 +114,6 @@
+ #endif
+         };
+ 
+-    private static readonly ConcurrentDictionary<(Type Type, string Name), Func<MonsterModel, int>> IntAccessors = new();
+-    private static readonly ConcurrentDictionary<(Type Type, string Name), Func<MonsterModel, bool>> BoolAccessors = new();
+-    private static readonly ConcurrentDictionary<(Type Type, string Name), Func<MonsterModel, object?>> ObjectAccessors = new();
+ 
+     public static HotRngState CaptureRng(Rng rng) => new()
+     {
+@@ -229,13 +225,13 @@
+     }
+ 
+     public static int ReadMonsterInt(MonsterModel monster, string name)
+-        => IntAccessors.GetOrAdd((monster.GetType(), name), static key => BuildIntAccessor(key.Type, key.Name))(monster);
++        => global::CoopBots.Kernel.Vendor.MonsterValueReader.ReadInt(monster, name);
+ 
+     public static bool ReadMonsterBool(MonsterModel monster, string name)
+-        => BoolAccessors.GetOrAdd((monster.GetType(), name), static key => BuildBoolAccessor(key.Type, key.Name))(monster);
++        => global::CoopBots.Kernel.Vendor.MonsterValueReader.ReadBool(monster, name);
+ 
+     public static object? ReadMonsterObject(MonsterModel monster, string name)
+-        => ObjectAccessors.GetOrAdd((monster.GetType(), name), static key => BuildObjectAccessor(key.Type, key.Name))(monster);
++        => global::CoopBots.Kernel.Vendor.MonsterValueReader.ReadObject(monster, name);
+ 
+     /// <summary>
+     /// Formats a live vanilla <see cref="CardModel"/> into the exact choice-card key grammar
+@@ -318,36 +314,4 @@
+ 
+         return key.ToString();
+     }
+-
+-    private static MemberExpression ResolveMember(Type type, string name, UnaryExpression typed)
+-    {
+-        const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+-        return type.GetProperty(name, flags) is PropertyInfo prop
+-            ? Expression.Property(typed, prop)
+-            : type.GetField(name, flags) is FieldInfo field
+-                ? Expression.Field(typed, field)
+-                : throw new MissingMemberException(type.FullName, name);
+-    }
+-
+-    private static Func<MonsterModel, int> BuildIntAccessor(Type type, string name)
+-    {
+-        ParameterExpression input = Expression.Parameter(typeof(MonsterModel), "monster");
+-        MemberExpression member = ResolveMember(type, name, Expression.Convert(input, type));
+-        Expression value = member.Type == typeof(int) ? member : Expression.Convert(member, typeof(int));
+-        return Expression.Lambda<Func<MonsterModel, int>>(value, input).Compile();
+-    }
+-
+-    private static Func<MonsterModel, bool> BuildBoolAccessor(Type type, string name)
+-    {
+-        ParameterExpression input = Expression.Parameter(typeof(MonsterModel), "monster");
+-        MemberExpression member = ResolveMember(type, name, Expression.Convert(input, type));
+-        return Expression.Lambda<Func<MonsterModel, bool>>(member, input).Compile();
+-    }
+-
+-    private static Func<MonsterModel, object?> BuildObjectAccessor(Type type, string name)
+-    {
+-        ParameterExpression input = Expression.Parameter(typeof(MonsterModel), "monster");
+-        MemberExpression member = ResolveMember(type, name, Expression.Convert(input, type));
+-        return Expression.Lambda<Func<MonsterModel, object?>>(Expression.Convert(member, typeof(object)), input).Compile();
+-    }
+ }
+--- a/src/CoopBots.Kernel/Vendor/Engine/Common/PredictionModModelSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/Common/PredictionModModelSupport.cs
+@@ -1,5 +1,4 @@
+ using System.Collections;
+-using System.Linq.Expressions;
+ using System.Reflection;
+ using System.Runtime.CompilerServices;
+ using System.Text;
+@@ -280,22 +279,13 @@
+         MethodInfo afterClonedOnCard)
+     {
+         private readonly Func<CardModel, IList> _directModifiers =
+-            CompileDirectModifiers(directModifiers);
++            card => (IList)directModifiers.Invoke(null, [card])!;
+ 
+         public Type ModifierType => modifierType;
+ 
+         public IList DirectModifiers(CardModel card)
+             => _directModifiers(card)
+                 ?? throw new InvalidOperationException("BaseLib DirectModifiers did not return a list.");
+-
+-        private static Func<CardModel, IList> CompileDirectModifiers(MethodInfo method)
+-        {
+-            ParameterExpression card = Expression.Parameter(typeof(CardModel), "card");
+-            UnaryExpression result = Expression.Convert(
+-                Expression.Call(method, card),
+-                typeof(IList));
+-            return Expression.Lambda<Func<CardModel, IList>>(result, card).Compile();
+-        }
+ 
+         public CardModel? GetOwner(AbstractModel modifier)
+             => getOwner.Invoke(modifier, null) as CardModel;
+--- a/src/CoopBots.Kernel/Vendor/Prediction/AdaptedCardOnPlayMirrors.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/AdaptedCardOnPlayMirrors.cs
+@@ -1,5 +1,4 @@
+ using System.Reflection;
+-using System.Reflection.Emit;
+ using System.Runtime.CompilerServices;
+ using System.Security.Cryptography;
+ using System.Text;
+@@ -195,7 +194,7 @@
+     {
+         // Harmony's sorter calls Patch.GetMethod, which invokes static factory methods.
+         // Reject before sorting so an observation cannot execute third-party factory code.
+-        if (method.ReturnType == typeof(MethodInfo) || method.ReturnType == typeof(DynamicMethod))
++        if (typeof(MethodInfo).IsAssignableFrom(method.ReturnType))
+             throw new PredictionUnsupportedException("OnPlay patch factories are unsupported.");
+     }
+ 
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotExecutionGraph.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotExecutionGraph.cs
+@@ -4,7 +4,7 @@
+ /// Retains the completed transitions accepted into search nodes. A later
+ /// search still chooses, evaluates and admits its own candidates.
+ /// </summary>
+-internal sealed class HotExecutionGraph(HotRules rules, Func<long> byteLimit)
++internal sealed class HotExecutionGraph(HotRules rules, Func<long> byteLimit, Func<long>? retentionLimit = null)
+ {
+     private readonly object gate = new();
+     private readonly Dictionary<HotHash128, List<Parent>> parents = [];
+@@ -17,6 +17,7 @@
+ 
+     internal long PackedBytes => Interlocked.Read(ref bytes)+Interlocked.Read(ref activeFrontierBytes);
+ 
++    internal long RetainedBytes => Interlocked.Read(ref bytes);
+     private long ByteLimit => byteLimit();
+     internal Reader Open(bool record = true) => Open([],record);
+     internal Reader Open(long[] retainedRootWork, bool record = true)
+@@ -383,7 +384,8 @@
+             long charge=childPacked.Length+144+choices.Length*16L+EstimateColdBytes(childCold,teamBeforeCosts);
+             if (parent==null)
+                 charge+=parentPacked.Length+264+EstimateColdBytes(parentCold);
+-            if (charge>ByteLimit-bytes)
++            long cacheLimit = retentionLimit?.Invoke() ?? ByteLimit;
++            if (charge>cacheLimit-bytes)
+                 return;
+ 
+             if (parent==null)

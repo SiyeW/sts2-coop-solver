@@ -164,10 +164,16 @@ def check_package(game: Path, package: Path):
     with zipfile.ZipFile(package) as archive:
         payload = f"CoopSolver/compat/{series}/"
         required = ["CoopSolver/CoopSolver.dll", "CoopSolver/CoopSolver.json"]
-        required.extend(payload + name for name in (
-            "CoopBots.Kernel.dll", "CoopSolver.Planning.dll", "CoopSolver.Worker.dll",
-            "CoopSolver.SearchHost.exe", "embedded/STS2-RitsuLib.Runtime.dll",
-        ))
+        manifest = json.loads(archive.read("CoopSolver/CoopSolver.json"))
+        if manifest.get("extra_dlls"):
+            required.extend("CoopSolver/" + name for name in manifest["extra_dlls"])
+            if any(item.filename.lower().endswith(".exe") for item in archive.infolist()):
+                raise ValueError("The managed CoopSolver package contains a native executable")
+        else:
+            required.extend(payload + name for name in (
+                "CoopBots.Kernel.dll", "CoopSolver.Planning.dll", "CoopSolver.Worker.dll",
+                "CoopSolver.SearchHost.exe", "embedded/STS2-RitsuLib.Runtime.dll",
+            ))
         missing = [name for name in required if name not in archive.namelist() or not archive.getinfo(name).file_size]
         if missing:
             raise ValueError(f"Package does not support this game ({release['version']}): missing {missing[0]}")
@@ -211,9 +217,12 @@ def stage_game(args, scratch, port, probe, account_id=1):
             within(mods, mods / item.filename)
         package.extractall(mods)
     framework = getattr(args, "ritsu", None)
-    if not framework and not args.combat_only:
+    solver_manifest = json.loads((mods / "CoopSolver/CoopSolver.json").read_bytes())
+    needs_framework = any(dependency.get("id") == "STS2-RitsuLib"
+                          for dependency in solver_manifest.get("dependencies", []))
+    if not framework and (needs_framework or not args.combat_only):
         framework = installed_framework(args.game)
-    if framework or not args.combat_only:
+    if framework or needs_framework or not args.combat_only:
         shutil.copytree(framework or args.game / "mods/STS2-RitsuLib", mods / "STS2-RitsuLib")
     if not args.combat_only:
         shutil.copytree(args.game / "mods/SpireAdvisor", mods / "SpireAdvisor")
