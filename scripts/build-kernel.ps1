@@ -3,7 +3,6 @@ param(
     [Parameter(Mandatory, ParameterSetName = 'Build')][string]$GameData,
     [Parameter(Mandatory, ParameterSetName = 'Build')][string]$RitsuLibDir,
     [Parameter(Mandatory, ParameterSetName = 'Source')][switch]$StageOnly,
-    [ValidateSet('stable', 'beta')][string]$Profile = 'stable',
     [string]$RitsuLibSharedDir,
     [string]$UpstreamSource,
     [string]$CompatibilityPatch,
@@ -22,22 +21,10 @@ function Invoke-KernelGit([string]$Repository, [string[]]$CommandArgs) {
 }
 
 $patchDirectory = Join-Path $project 'vendor/patches'
-$betaPatch = Join-Path $patchDirectory 'coopbots-beta-0.114.patch'
-$extraPatch = $null
-if ($CompatibilityPatch) {
-    $compatibility = (Resolve-Path -LiteralPath $CompatibilityPatch).Path
-    if ($compatibility -eq $betaPatch) {
-        if ($PSBoundParameters.ContainsKey('Profile') -and $Profile -ne 'beta') {
-            throw 'The beta compatibility patch requires the beta profile.'
-        }
-        $Profile = 'beta'
-    } else {
-        $extraPatch = $compatibility
-    }
-}
-
+$Profile = 'beta'
+$extraPatch = if ($CompatibilityPatch) { (Resolve-Path -LiteralPath $CompatibilityPatch).Path }
 $patches = @(Join-Path $patchDirectory 'coopbots-common.patch')
-if ($Profile -eq 'beta') { $patches += $betaPatch }
+$patches += Join-Path $patchDirectory 'coopbots-beta-0.114.patch'
 $patches += Join-Path $patchDirectory 'coopbots-compact-only.patch'
 $patches += Join-Path $patchDirectory 'coopbots-progressive-preview.patch'
 $patches += Join-Path $patchDirectory 'coopbots-combat-equivalence.patch'
@@ -55,7 +42,7 @@ $patches += Join-Path $patchDirectory 'coopbots-observed-opening-choice.patch'
 $patches += Join-Path $patchDirectory 'coopbots-party-reflection-hit.patch'
 $patches += Join-Path $patchDirectory 'coopbots-search-process.patch'
 $patches += Join-Path $patchDirectory 'coopbots-bowlbug-stun.patch'
-if ($Profile -eq 'beta') { $patches += Join-Path $patchDirectory 'coopbots-bowlbug-stun-beta.patch' }
+$patches += Join-Path $patchDirectory 'coopbots-bowlbug-stun-beta.patch'
 $patches += Join-Path $patchDirectory 'coopbots-required-choice-identity.patch'
 $patches += Join-Path $patchDirectory 'coopbots-frozen-turn-modifiers.patch'
 $patches += Join-Path $patchDirectory 'coopbots-draw-orb-replay.patch'
@@ -84,8 +71,32 @@ $patches += Join-Path $patchDirectory 'coopbots-bone-shards-live-block.patch'
 $patches += Join-Path $patchDirectory 'coopbots-late-card-listener-order.patch'
 $patches += Join-Path $patchDirectory 'coopbots-finish-acting-enemy-death.patch'
 $patches += Join-Path $patchDirectory 'coopbots-dampen-all-upgrade-levels.patch'
-if ($Profile -eq 'beta') { $patches += Join-Path $patchDirectory 'coopbots-captured-party-evidence.patch' }
-else { $patches += Join-Path $patchDirectory 'coopbots-captured-party-evidence-stable.patch' }
+$patches += Join-Path $patchDirectory 'coopbots-pending-party-defeat.patch'
+$patches += Join-Path $patchDirectory 'coopbots-music-box-keyword-source.patch'
+$patches += Join-Path $patchDirectory 'coopbots-refund-possessed-stats-on-death.patch'
+$patches += Join-Path $patchDirectory 'coopbots-post-hit-card-values.patch'
+$patches += Join-Path $patchDirectory 'coopbots-predicted-back-attack-powers.patch'
+$patches += Join-Path $patchDirectory 'coopbots-before-hand-draw-returning-cards.patch'
+$patches += Join-Path $patchDirectory "coopbots-returning-card-history-$Profile.patch"
+$patches += Join-Path $patchDirectory 'coopbots-replay-combat-predicates.patch'
+$patches += Join-Path $patchDirectory 'coopbots-captured-party-evidence.patch'
+$patches += Join-Path $patchDirectory 'coopbots-departed-slow-counter.patch'
+$patches += Join-Path $patchDirectory 'coopbots-rally-party-block.patch'
+$patches += Join-Path $patchDirectory 'coopbots-cacophony-draw-reset.patch'
+$patches += Join-Path $patchDirectory 'coopbots-team-cacophony.patch'
+$patches += Join-Path $patchDirectory 'coopbots-beta-0.115.patch'
+$patches += Join-Path $patchDirectory 'coopbots-batch-transform-order.patch'
+$patches += Join-Path $patchDirectory 'coopbots-foul-potion-combat.patch'
+$patches += Join-Path $patchDirectory 'coopbots-one-for-all-downed.patch'
+$patches += Join-Path $patchDirectory 'coopbots-inactive-player-powers.patch'
+$patches += Join-Path $patchDirectory 'coopbots-party-vital-spark.patch'
+$patches += Join-Path $patchDirectory 'coopbots-reattach-batch-death.patch'
+$patches += Join-Path $patchDirectory 'coopbots-calamity-card-state.patch'
+$patches += Join-Path $patchDirectory 'coopbots-115-mechanics.patch'
+$patches += Join-Path $patchDirectory 'coopbots-115-storm-state.patch'
+$patches += Join-Path $patchDirectory 'coopbots-search-time-slices.patch'
+$patches += Join-Path $patchDirectory 'coopbots-115-turn-selections.patch'
+$patches += Join-Path $patchDirectory 'coopbots-115-opening-menu.patch'
 if ($extraPatch) { $patches += $extraPatch }
 
 $kernelProject = 'src/CoopBots.Kernel/CoopBots.Kernel.csproj'
@@ -140,7 +151,6 @@ if (!$OutputDir) { $OutputDir = Join-Path $project 'work/build/kernel' }
 $GameData = (Resolve-Path -LiteralPath $GameData).Path
 $RitsuLibDir = (Resolve-Path -LiteralPath $RitsuLibDir).Path
 $properties = @("-p:STS2DataDir=$GameData", "-p:RitsuLibDir=$RitsuLibDir", '-p:NuGetAudit=false')
-if ($Profile -eq 'stable') { $properties += '-p:DefineConstants=COOPSOLVER_GAME_STABLE' }
 if ($RitsuLibSharedDir) {
     $properties += "-p:RitsuLibSharedDir=$((Resolve-Path -LiteralPath $RitsuLibSharedDir).Path)"
 }

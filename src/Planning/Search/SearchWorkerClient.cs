@@ -138,7 +138,14 @@ internal static class SearchWorkerClient
             try
             {
                 started.Task.GetAwaiter().GetResult();
-                foreach(var message in outgoing.GetConsumingEnumerable())SearchWorkerProtocol.Send(pipe,message);
+                foreach(var message in outgoing.GetConsumingEnumerable())
+                {
+
+
+
+                    if(message.Kind=="start" && !jobs.ContainsKey(message.Job))continue;
+                    SearchWorkerProtocol.Send(pipe,message);
+                }
             }
             catch(Exception error){Fail(error.GetBaseException().Message);}
         }

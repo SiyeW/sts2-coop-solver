@@ -4,6 +4,7 @@
   "route.battle_record": "บันทึกการต่อสู้",
   "route.best_recommendation": "คำแนะนำที่ดีที่สุด",
   "route.original_recommendation": "การกระทำที่แนะนำเดิม",
+  "route.actual_action": "การกระทำที่เกิดขึ้นจริง",
   "compact.error.title": "ข้อผิดพลาดในการคำนวณ: {0}",
   "compact.error.position": "อ่านสถานะการต่อสู้ไม่ได้",
   "compact.error.capacity": "เกินความจุของการจำลอง",

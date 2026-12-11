@@ -4,6 +4,7 @@
   "route.battle_record": "Registro del combattimento",
   "route.best_recommendation": "Migliore raccomandazione",
   "route.original_recommendation": "Azione consigliata in origine",
+  "route.actual_action": "Azione eseguita",
   "compact.error.title": "Errore di calcolo: {0}",
   "compact.error.position": "Impossibile leggere la posizione",
   "compact.error.capacity": "Capacità di simulazione superata",

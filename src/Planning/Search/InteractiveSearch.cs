@@ -15,8 +15,8 @@ internal sealed class InteractiveSearch
 {
     internal static class Dispatcher
     {
-        private static readonly Queue<Action> utility=new(),opening=new(),graphs=new();
-        private static readonly Queue<(Action Work,long QueuedAt)> live=new();
+        private static readonly Queue<Action> utility=new(),graphs=new();
+        private static readonly Queue<(Action Work,long QueuedAt)> opening=new(),live=new();
         private static readonly AutoResetEvent wake=new(false);
         private static long balance,openingTicks,liveTicks;
         internal static (long Opening,long Live) Times=>(Interlocked.Read(ref openingTicks),Interlocked.Read(ref liveTicks));
@@ -38,8 +38,8 @@ internal sealed class InteractiveSearch
         {
             lock(utility)
             {
-                if(follow==true)live.Enqueue((work,queuedSince??Stopwatch.GetTimestamp()));
-                else (follow==null?utility:opening).Enqueue(work);
+                if(!follow.HasValue)utility.Enqueue(work);
+                else (follow.Value?live:opening).Enqueue((work,queuedSince??Stopwatch.GetTimestamp()));
             }
             wake.Set();
         }
@@ -67,13 +67,13 @@ internal sealed class InteractiveSearch
                         {
 
 
-
-                            bool liveDelayed=split && live.TryPeek(out var pending) &&
-                                Stopwatch.GetElapsedTime(pending.QueuedAt).TotalMilliseconds>=SimulationMeter.RateWindowMs;
-                            bool takeLive=live.Count!=0 && (opening.Count==0 || (split?balance>0 || liveDelayed:preferLive));
+                            bool takeLive=live.Count!=0 && (opening.Count==0 || (split?balance>0:preferLive));
+                            if(split && opening.TryPeek(out var first) && live.TryPeek(out var second) &&
+                                Stopwatch.GetElapsedTime(Math.Min(first.QueuedAt,second.QueuedAt)).TotalMilliseconds>=200)
+                                takeLive=second.QueuedAt<first.QueuedAt;
                             follow=takeLive;
                             if(takeLive)work=live.Dequeue().Work;
-                            else opening.TryDequeue(out work);
+                            else if(opening.TryDequeue(out var queued))work=queued.Work;
                             preferLive=!takeLive;
                             preferGraph=true;
                         }
@@ -161,6 +161,14 @@ internal sealed class InteractiveSearch
 
     internal bool IsExhausted=>Volatile.Read(ref wanted) is {} request && ReferenceEquals(request,Volatile.Read(ref exhausted));
     internal Output? Latest=>Volatile.Read(ref output);
+    internal object WorkerStatus()
+    {
+        var request=Volatile.Read(ref wanted);
+        var snapshot=Volatile.Read(ref packed)?.WaveSnapshot()??("unbound",0L,0);
+        return new {generation=request?.Generation,paused,exhausted=IsExhausted,
+            parked=request!=null && ReferenceEquals(request,Volatile.Read(ref memoryParked)),
+            state=snapshot.Item1,elapsedMs=snapshot.Item2,waves=snapshot.Item3};
+    }
     internal bool HasRequestedSuffix(KernelSession root)
         => Volatile.Read(ref wanted) is {Suffix:not null} request && ReferenceEquals(request.Root,root);
     internal PackedGameplaySearch.Input? InputFor(KernelSession root)
@@ -274,8 +282,11 @@ internal sealed class InteractiveSearch
                 if (retained.PackedResult!=null && requestedSuffixVerified && line.PackedResult == request.Suffix?.PackedResult)
                     line = line with { PackedResult = continuation };
             }
+
+
             var lease=new PackedWorkLease(request.Follow,
-                ()=>!paused && ReferenceEquals(request,Volatile.Read(ref wanted)) && !request.Memory.Waiting(active:true),request.Memory.Trees);
+                resume=>!paused && ReferenceEquals(request,Volatile.Read(ref wanted)) &&
+                    (resume || !request.Memory.Waiting(active:true)),request.Memory.Trees);
             packed=new PackedGameplaySearch(input,request.Root,request.Meter,captureAlternatives:true,lease:lease);
             if(continuationError!=null)packed.ReportBranchError(PackedGameplaySearch.ReplayError(continuationError));
         }

@@ -581,6 +581,11 @@ internal sealed partial class Advisor
             var a=Selected;
             if(localSolver)
             {
+                if(System.Threading.Volatile.Read(ref restarting)==0)
+                {
+                    SyncPotionRoutes();
+                    if(!sharedOpening)liveAdvisor!.SyncPotionRoutes();
+                }
                 var choice=ChoiceFor(net.NetId);
                 var liveSide=sharedOpening?this:liveAdvisor!;
                 var choiceOpeningPlan=openingMenuIds.Count!=0?openingMenuPlan:null;
@@ -606,6 +611,12 @@ internal sealed partial class Advisor
                 }
                 if (ReferenceEquals(board, room)) openingPlan ??= VerifiedPreviewPlan();
                 if(currentLive)livePlan ??= sharedOpening?openingPlan:liveSide.VerifiedPreviewPlan();
+                if(currentLive && livePlan!=null)
+                {
+                    liveSide.routeDiverged=false;
+                    if(ReferenceEquals(recordRoom,room))earlyEndSeats.Clear();
+                }
+                bool earlyEndDeparture=ReferenceEquals(recordRoom,room) && earlyEndSeats.Count!=0;
                 if(!currentLive)realtime=realtime.WithoutRoute();
                 object? liveScope=sharedOpening?root:liveAdvisor!.root;
                 opening=opening with {LossRevision=openingChanges.Observe(root,openingEnd)};
@@ -630,16 +641,12 @@ internal sealed partial class Advisor
                 long treeBytes=TreeBytes;
                 hudFrame=hudFrame with {TreeBytes=treeBytes,MemoryBlocked=Memory.ReclamationBlocked,
                     SearchError=sharedOpening?CurrentWorkerError:a.CurrentWorkerError};
-                if(System.Threading.Volatile.Read(ref restarting)==0)
-                {
-                    SyncPotionRoutes();
-                    if(!sharedOpening)liveAdvisor!.SyncPotionRoutes();
-                }
                 if(!sharedOpening && (ReferenceEquals(a,this)?liveAdvisor!.CurrentWorkerError:CurrentWorkerError) is {} other)
                     hudFrame=AddWarnings(hudFrame,new[]{(ReferenceEquals(a,this)?"实战搜索出错：":"开局搜索出错：")+other});
                 hudFrame=AddWarnings(hudFrame,captureWarnings,tickError,playbackNotice);
                 string? shareBoard=net is NetHostGameService?ShareBoard(room):null;
-                var raw=resultsHidden?hudFrame:hudFrame with {PotionMenu=ChoiceMenu(room),LiveBoard=shareBoard};
+                var raw=resultsHidden?hudFrame:hudFrame with {PotionMenu=ChoiceMenu(room),LiveBoard=shareBoard,
+                    BattleDeviations=net is NetHostGameService?BattleDeviations(room):null};
                 bool liveGraphSettled=currentLive;
                 HudPlan? openingRoute=null;
                 if(turnOpening && livePlan==null && captureWarnings.Length==0 && tickError==null)
@@ -676,7 +683,7 @@ internal sealed partial class Advisor
                 HudFrame ForViewer(ulong viewer,bool live,PotionSelection first,PotionSelection second,bool local,int[]? requestedRounds,bool history)
                 {
                     var pending=ChoiceFor(viewer);
-                    bool showOpeningChoice=!raw.Hidden && pending==null && !currentLive && choiceOpeningPlan!=null &&
+                    bool showOpeningChoice=!earlyEndDeparture && !raw.Hidden && pending==null && !currentLive && choiceOpeningPlan!=null &&
                         !liveSide.routeDiverged && captureWarnings.Length==0 && tickError==null;
                     var viewerLivePlan=pending!=null?pending.Display:showOpeningChoice?choiceOpeningPlan:livePlan;
                     var frame=raw.Hidden?raw:raw with {Live=live,Plan=live?viewerLivePlan:openingPlan,ChoiceStatus=ChoiceStatusFor(viewer)};
@@ -711,7 +718,7 @@ internal sealed partial class Advisor
                         bool captureRejected=captureWarnings.Length!=0 || tickError!=null;
                         frame=frame.HoldLive(captureRejected?LiveRouteHold.Unverified:LiveRouteHold.Settling);
                     }
-                    bool showTurnOpening=live && !frame.Hidden && pending==null && openingRoute!=null &&
+                    bool showTurnOpening=!earlyEndDeparture && live && !frame.Hidden && pending==null && openingRoute!=null &&
                         Equals(second.Manual,livePotion.Manual);
                     if(showTurnOpening)frame=frame with {Plan=openingRoute,LiveBoard=null,TurnOpeningRoute=true};
                     if(live && pending?.Root is {} choiceRoot && frame.Plan is {} menuPlan)
@@ -720,7 +727,9 @@ internal sealed partial class Advisor
                             pending.PotionRows.FirstOrDefault(option=>ReferenceEquals(option.Value.Result.Hud,menuPlan))?.Value.Line;
                         if(line is {Ending.Verified:true})dependencyGraphs.Track(menuPlan,choiceRoot,line);
                     }
-                    bool diverged=liveSide.routeDiverged && livePlan==null && pending==null;
+                    bool diverged=earlyEndDeparture || liveSide.routeDiverged && livePlan==null && pending==null;
+                    if(earlyEndDeparture && !frame.Hidden)
+                        frame=frame.HoldLive(LiveRouteHold.Settling) with {EarlyEndDeparture=true};
                     if(diverged && frame.Realtime is {} departed)
                         frame=frame with {Plan=live?null:frame.Plan,Realtime=departed.WithoutRoute()};
                     var rounds=frame.Hidden?Array.Empty<int>():requestedRounds??Array.Empty<int>();
@@ -823,7 +832,7 @@ internal sealed partial class Advisor
         if(NativeUi)
         {
             UpdateCombatHighlights(room,net.NetId,routeTurn,nativeSettled);
-            var record=BattleRecord(room,routeTurn,nativeSettled);
+            var record=BattleRecord(room,routeTurn,nativeSettled,FollowingHost?hudFrame.BattleDeviations:null);
             bool solo=net.Type==NetGameType.Singleplayer;
             bool available=solo && canSolve && PlaybackSelection()!=null;
             if(window is {IsShown:true,Panel:{} detached})

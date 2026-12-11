@@ -4,6 +4,7 @@
   "route.battle_record": "Savaş kaydı",
   "route.best_recommendation": "En iyi öneri",
   "route.original_recommendation": "İlk önerilen hamle",
+  "route.actual_action": "Yapılan hamle",
   "compact.error.title": "Hesaplama hatası: {0}",
   "compact.error.position": "Mevcut durum okunamadı",
   "compact.error.capacity": "Simülasyon kapasitesi aşıldı",

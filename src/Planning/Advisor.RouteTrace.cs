@@ -17,10 +17,11 @@ internal sealed partial class Advisor
     private int nextTracePlan;
     private TracedRecommendation? tracedOpening,tracedLive;
     private (int Round,bool Live,bool Hidden,int? SelectedRound,int? Start,int? End,LiveRouteHold Hold,bool Pending,
-        bool Diverged,bool Running,int OpeningShare,bool OpeningChoiceWork,bool OpeningChoiceFinished,string? Error)? lastRouteTrace;
+        bool Diverged,bool EarlyEndDeparture,bool Running,int OpeningShare,bool OpeningChoiceWork,bool OpeningChoiceFinished,string? Error)? lastRouteTrace;
 
     private void TraceRoute(CombatState? room,string kind,object detail)
     {
+        if(!RouteTrace.Records(kind))return;
         var controller=owner??this;
         if(room!=null && !ReferenceEquals(room,controller.traceBoard))
         {
@@ -28,7 +29,7 @@ internal sealed partial class Advisor
             controller.traceBattle=Guid.NewGuid().ToString("N");
             controller.lastRouteTrace=null;
             controller.tracedOpening=controller.tracedLive=null;
-            RouteTrace.Write("battle_start",new {
+            if(RouteTrace.Detailed)RouteTrace.Write("battle_start",new {
                 battle=controller.traceBattle,role=RunManager.Instance.NetService.Type.ToString(),
                 seed=RunManager.Instance.DebugOnlyGetState()?.Rng.StringSeed,
                 encounter=room.Encounter?.Id.Entry,round=room.RoundNumber
@@ -40,7 +41,7 @@ internal sealed partial class Advisor
 
     private void TraceRecommendation(CombatState? room,bool live,HudPlan? plan,HudBest? summary)
     {
-        if(room==null)return;
+        if(!RouteTrace.Detailed || room==null)return;
         ref var previous=ref (live?ref tracedLive:ref tracedOpening);
         string mode=live?"live":"opening";
         int? previousId=ReferenceEquals(room,traceBoard)?previous?.Id:null;
@@ -100,19 +101,40 @@ internal sealed partial class Advisor
         }).ToArray()
     };
 
+    private long traceLastProgressAt,traceLastVisitCount,traceLastStallAt;
+    private int? traceLastLiveRoot;
     private void TraceHud(CombatState room,HudFrame frame)
     {
+        if(!RouteTrace.Detailed)return;
         var side=sharedOpening?this:liveAdvisor!;
+        long now=Environment.TickCount64;
+        var liveRoot=RouteTrace.RootId(side.root);
+        long liveCount=frame.Realtime?.Visits??0;
+        if(sharedOpening || !searchEnabled || SearchCapacity.OpeningPercent==100 ||
+           room.CurrentSide!=CombatSide.Player || liveRoot==null || liveRoot!=traceLastLiveRoot ||
+           liveCount!=traceLastVisitCount || frame.Hidden || frame.Realtime?.MinimumLossProven==true)
+        {
+            traceLastProgressAt=now;traceLastLiveRoot=liveRoot;traceLastVisitCount=liveCount;
+        }
+        else if(now-traceLastProgressAt>=3000 && now-traceLastStallAt>=5000)
+        {
+            traceLastStallAt=now;
+            TraceRoute(room,"live_progress_wait",new {liveRoot,liveCount,elapsedMs=now-traceLastProgressAt,
+                openingVisits=frame.Opening?.Visits,SearchCapacity.Limit,SearchCapacity.OpeningPercent,
+                frame.LiveHold,frame.MemoryWaiting,side.running,side.waitingForStable,
+                live=side.engine?.WorkerStatus(),opening=engine?.WorkerStatus()});
+        }
         int? selectedRound=(window is {IsShown:true,Panel:{} detached}?detached:hud)?.SelectedRouteRound;
         bool openingChoiceWork=frame.Opening?.Visits>0 &&
             frame.PotionMenu?.Prompts.Any(prompt=>prompt.BeforeCombatActions)==true;
         bool openingChoiceFinished=frame.State=="本次搜索已结束";
         var state=(frame.Round,frame.Live,frame.Hidden,selectedRound,frame.Plan?.Start,frame.Plan?.End,frame.LiveHold,
-            side.pendingCheckVisible,frame.RouteDiverged,frame.Running,SearchCapacity.OpeningPercent,openingChoiceWork,openingChoiceFinished,frame.SearchError);
+            side.pendingCheckVisible,frame.RouteDiverged,frame.EarlyEndDeparture,frame.Running,SearchCapacity.OpeningPercent,openingChoiceWork,openingChoiceFinished,frame.SearchError);
         if(lastRouteTrace==state && ReferenceEquals(room,traceBoard))return;
         TraceRoute(room,"live_display",new {
             frameRound=frame.Round,selectedRound,start=frame.Plan?.Start,end=frame.Plan?.End,hold=frame.LiveHold.ToString(),
-            mode=frame.Live?"live":"opening",frame.Hidden,pending=side.pendingCheckVisible,diverged=frame.RouteDiverged,frame.Running,
+            mode=frame.Live?"live":"opening",frame.Hidden,pending=side.pendingCheckVisible,diverged=frame.RouteDiverged,frame.EarlyEndDeparture,frame.Running,
+            battleDeviations=frame.EarlyEndDeparture?frame.BattleDeviations:null,
             openingPercent=SearchCapacity.OpeningPercent,openingChoiceWork,openingChoiceFinished,frame.OpeningChoiceRoute,frame.SearchError,
             liveRoot=RouteTrace.RootId(side.root),liveRootRound=side.root?.TurnNumber,
             liveVisits=frame.Realtime?.Visits,openingVisits=frame.Opening?.Visits,

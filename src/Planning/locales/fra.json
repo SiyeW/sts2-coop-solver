@@ -4,6 +4,7 @@
   "route.battle_record": "Historique du combat",
   "route.best_recommendation": "Meilleure recommandation",
   "route.original_recommendation": "Action recommandée à l’origine",
+  "route.actual_action": "Action effectuée",
   "compact.error.title": "Erreur de calcul : {0}",
   "compact.error.position": "Position illisible",
   "compact.error.capacity": "Capacité de simulation dépassée",

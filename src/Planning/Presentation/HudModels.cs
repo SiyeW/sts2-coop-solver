@@ -137,7 +137,10 @@ internal sealed record HudFrame(long Visits,long? Pv,int Round,string State,stri
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     bool TurnOpeningRoute=false,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    HudBattleCue? BattleCue=null)
+    HudBattleCue? BattleCue=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    bool EarlyEndDeparture=false,
+    HudRecordedDeviation[]? BattleDeviations=null)
 {
     internal bool CanCarryRoute=>Live && !Hidden && !RouteDiverged && !OpeningChoiceRoute && LiveHold!=LiveRouteHold.Unverified &&
         State is not ("主机已关闭广播" or "等待房主共享" or "共享路线过大");
@@ -208,8 +211,8 @@ internal sealed record HudFrame(long Visits,long? Pv,int Round,string State,stri
             if(Plan==null && PotionMenu==null && Realtime?.End==null && ChoiceStatus==ChoiceAdvice.Unknown && !RouteDiverged)return this;
             if(Round==round && (LiveBoard==null || LiveBoard==board))return this;
         }
-        return HoldLive(LiveRouteHold.WaitingForHost) with {
-            PotionMenu=null,ChoiceStatus=ChoiceAdvice.Unknown,Warnings=null,SearchError=null,RouteDiverged=false
+        return HoldLive(EarlyEndDeparture?LiveRouteHold.Settling:LiveRouteHold.WaitingForHost) with {
+            PotionMenu=null,ChoiceStatus=ChoiceAdvice.Unknown,Warnings=null,SearchError=null,RouteDiverged=EarlyEndDeparture
         };
     }
 }

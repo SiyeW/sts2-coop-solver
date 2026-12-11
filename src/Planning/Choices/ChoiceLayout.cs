@@ -27,9 +27,10 @@ internal sealed record ChoiceLayout(int[] Source,int[] Runs)
 
     internal static void Record(CardChoiceSpec spec,IReadOnlyList<KernelChoiceCard> __result)
     {
-        if(ReplayCoverage.Tracked is not {} simulator || __result.Count<2 || spec.IsImplicitAllSelection ||
+        if(ReplayCoverage.Tracked is not {} simulator || __result.Count==0 || spec.IsImplicitAllSelection ||
             spec.Effect is PlanChoiceEffect.GenerateToHand or PlanChoiceEffect.Duplicate ||
-            !__result.GroupBy(c=>(c.Id,c.Upgrade)).Any(g=>g.Count()>1))return;
+            (spec.Options.Count==spec.SourceCards.Count &&
+             !__result.GroupBy(c=>(c.Id,c.Upgrade)).Any(g=>g.Count()>1)))return;
         var pos=spec.Options.Select(option=>{
             for(int i=0;i<spec.SourceCards.Count;i++)if(ReferenceEquals(spec.SourceCards[i],option))return i;
             return -1;

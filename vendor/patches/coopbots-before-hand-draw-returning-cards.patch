@@ -1,0 +1,84 @@
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionHistoryEntry.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionHistoryEntry.cs
+@@ -104,6 +104,7 @@
+     public required CombatPredictionCardSnapshot Card { get; init; }
+     public required CardPlay CardPlay { get; init; }
+     public required bool WasEthereal { get; init; }
++    public required int OwnerTurn { get; init; }
+ }
+ 
+ internal sealed class CombatPredictionDamageReceivedEntry : CombatPredictionHistoryEntry
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionHistory.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionHistory.cs
+@@ -336,13 +336,14 @@
+         return false;
+     }
+ 
+-    public void CardPlayFinished(PredictedCard card, CardPlay cardPlay, bool wasEthereal)
++    public void CardPlayFinished(PredictedCard card, CardPlay cardPlay, bool wasEthereal, int ownerTurn)
+     {
+         Record(new CombatPredictionCardPlayFinishedEntry
+         {
+             Card = CombatPredictionCardSnapshot.Capture(card),
+             CardPlay = cardPlay,
+-            WasEthereal = wasEthereal
++            WasEthereal = wasEthereal,
++            OwnerTurn = ownerTurn
+         });
+     }
+ 
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionHistory.ExecutionContinuation.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionHistory.ExecutionContinuation.cs
+@@ -61,7 +61,7 @@
+                 CombatPredictionCardPlayStartedEntry e => new CombatPredictionCardPlayStartedEntry
+                     { Card = e.Card, CardPlay = context.RemapOrSelf(e.CardPlay) },
+                 CombatPredictionCardPlayFinishedEntry e => new CombatPredictionCardPlayFinishedEntry
+-                    { Card = e.Card, CardPlay = context.RemapOrSelf(e.CardPlay), WasEthereal = e.WasEthereal },
++                    { Card = e.Card, CardPlay = context.RemapOrSelf(e.CardPlay), WasEthereal = e.WasEthereal, OwnerTurn = e.OwnerTurn },
+                 CombatPredictionAutoPlayFromDrawPileEntry e => new CombatPredictionAutoPlayFromDrawPileEntry { Card = e.Card },
+                 CombatPredictionDamageReceivedEntry e => new CombatPredictionDamageReceivedEntry
+                     { Receiver = e.Receiver, Dealer = e.Dealer, Result = CopyDamage(e.Result), CardSource = e.CardSource, Source = e.Source },
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.CardPowerHistory.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.CardPowerHistory.cs
+@@ -46,6 +46,17 @@
+         }
+         else if (play.Card.Type == CardType.Skill)
+             RecordSkillPlayed(owner);
++    }
++
++    internal bool WasPlayedLastPlayerTurn(CombatPredictionSimulator simulator, PredictedCard card)
++    {
++        var owner = card.Preview.Owner;
++        int previousTurn = GetPlayerTurnNumber(owner) - 1;
++        return simulator.History.Entries.OfType<CombatPredictionCardPlayFinishedEntry>()
++            .Any(entry => ReferenceEquals(entry.Card.Original, card.Original) && entry.OwnerTurn == previousTurn)
++            || _rootHistory.CardPlaysFinished.Any(entry => ReferenceEquals(entry.CardPlay.Card, card.Original)
++                && HistoryPlayerTurns.GetValue(entry) is IReadOnlyDictionary<ulong, int> turns
++                && turns.TryGetValue(owner.NetId, out int turn) && turn == previousTurn);
+     }
+ 
+     public int GetFinishedCardPlaysThisTurn(Creature owner)
+--- a/src/CoopBots.Kernel/Vendor/Prediction/TurnStartPowerSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/TurnStartPowerSupport.cs
+@@ -299,6 +299,21 @@
+                 return true;
+             }
+         }
++        var playerState = simulator.State.GetPlayerCombatState(player);
++        List<PredictedCard>? returning = null;
++        foreach (var card in playerState.AllCards)
++        {
++            if (card.Preview is not (ThrummingHatchet or Bolas
++#if !COOPSOLVER_GAME_STABLE
++                or Bounce
++#endif
++                ) || card.GetPile(playerState)?.Type == PileType.Hand || !combat.WasPlayedLastPlayerTurn(simulator, card))
++                continue;
++            (returning ??= []).Add(card);
++        }
++        if (returning != null)
++            foreach (var card in returning)
++                simulator.AddToPile(card, PileType.Hand);
+         return false;
+     }
+ 

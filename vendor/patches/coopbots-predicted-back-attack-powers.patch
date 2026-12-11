@@ -1,0 +1,47 @@
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Damage/ModifyDamageMirrors.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Damage/ModifyDamageMirrors.cs
+@@ -212,10 +212,11 @@
+         }
+ 
+         var facing = context.StateStore.Get(power, () => new SurroundedPredictionState(power)).Facing;
++        var combat = Combat(context);
+         return facing switch
+         {
+-            SurroundedPower.Direction.Right when context.Dealer.HasPower<BackAttackLeftPower>() => 1.5m,
+-            SurroundedPower.Direction.Left when context.Dealer.HasPower<BackAttackRightPower>() => 1.5m,
++            SurroundedPower.Direction.Right when combat.GetAmount<BackAttackLeftPower>(context.Dealer) > 0 => 1.5m,
++            SurroundedPower.Direction.Left when combat.GetAmount<BackAttackRightPower>(context.Dealer) > 0 => 1.5m,
+             _ => 1
+         };
+     }
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Card/BeforeCardPlayedMirrors.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Card/BeforeCardPlayedMirrors.cs
+@@ -271,11 +271,12 @@
+         }
+ 
+         var state = context.StateStore.Get(power, () => new SurroundedPredictionState(power));
+-        if (target.HasPower<BackAttackLeftPower>())
++        var combat = (SimulatedCombatState)context.CombatState;
++        if (combat.GetAmount<BackAttackLeftPower>(target) > 0)
+         {
+             state.Facing = SurroundedPower.Direction.Left;
+         }
+-        else if (target.HasPower<BackAttackRightPower>())
++        else if (combat.GetAmount<BackAttackRightPower>(target) > 0)
+         {
+             state.Facing = SurroundedPower.Direction.Right;
+         }
+--- a/src/CoopBots.Kernel/Vendor/Prediction/PowerLifecycleSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/PowerLifecycleSupport.cs
+@@ -42,9 +42,9 @@
+                 continue;
+             SurroundedPredictionState state = simulator.StateStore
+                 .Get(power, () => new SurroundedPredictionState(power));
+-            if (target.HasPower<BackAttackLeftPower>())
++            if (combat.GetAmount<BackAttackLeftPower>(target) > 0)
+                 state.Facing = SurroundedPower.Direction.Left;
+-            else if (target.HasPower<BackAttackRightPower>())
++            else if (combat.GetAmount<BackAttackRightPower>(target) > 0)
+                 state.Facing = SurroundedPower.Direction.Right;
+         }
+     }

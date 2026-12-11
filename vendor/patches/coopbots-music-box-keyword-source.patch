@@ -1,0 +1,11 @@
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Card/AfterCardPlayedMirrors.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Card/AfterCardPlayedMirrors.cs
+@@ -402,7 +402,7 @@
+         }
+ 
+         var clone = context.Card.CreateClone(context.State);
+-        clone.MutablePreview.LocalKeywords.Add(CardKeyword.Ethereal);
++        clone.MutablePreview.AddKeyword(CardKeyword.Ethereal);
+         context.Simulator.AddGeneratedCardToCombat(
+             clone,
+             PileType.Hand,

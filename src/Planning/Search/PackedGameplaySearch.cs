@@ -454,6 +454,9 @@ internal sealed class PackedGameplaySearch
                     case "wave":
                         lease?.EnterWave(clock,token);
                         return new("reply",Workers:lease?.Workers??1);
+                    case string kind when kind.StartsWith("yield/",StringComparison.Ordinal):
+                        lease?.EnterWave(clock,token,kind[6..]);
+                        return new("reply",Workers:lease?.Workers??1);
                     case "validate" when message.Result is {} terminal:
                         return new("reply",Accepted:ValidateTerminal(origin,meter,terminal,acceptOpening));
                     case "choice" when message.Choice is {} choice && input.Policy.RootChoiceFilter is {} filter:
@@ -505,6 +508,8 @@ internal sealed class PackedGameplaySearch
     internal Work CountWork(Hot.SolverResult result)
         => publishedWork.TryGetValue(result,out var work) ? work : new(result.TotalTransitionCount,0,0);
 
+    internal (string State,long ElapsedMs,int WaveCount) WaveSnapshot()
+        => task.IsCompleted?("completed",0,workLease?.Grants??0):workLease?.Snapshot()??("no-lease",0,0);
     internal void Wake() => workLease?.Wake();
 
     internal bool Read(out Hot.SolverResult? result)

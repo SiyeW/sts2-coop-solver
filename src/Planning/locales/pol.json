@@ -4,6 +4,7 @@
   "route.battle_record": "Przebieg walki",
   "route.best_recommendation": "Najlepsza rekomendacja",
   "route.original_recommendation": "Pierwotnie zalecana akcja",
+  "route.actual_action": "Wykonany ruch",
   "compact.error.title": "Błąd obliczeń: {0}",
   "compact.error.position": "Nie odczytano stanu walki",
   "compact.error.capacity": "Przekroczono pojemność symulacji",

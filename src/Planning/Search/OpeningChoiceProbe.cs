@@ -19,9 +19,13 @@ internal sealed class OpeningChoiceProbe
         => id is Dominion or GamblingChip or ChoicesParadox or Toolbox or ToastyMittens;
     internal static string? Source(AbstractModel? model)
         => IsOpeningSource(model?.Id.Entry) ? model!.Id.Entry : null;
+    internal static string? Source(AbstractModel? model,MegaCrit.Sts2.Core.Entities.Players.Player player)
+        => Source(model)??(player.PlayerCombatState?.Phase==MegaCrit.Sts2.Core.Combat.PlayerTurnPhase.AutoPrePlay &&
+            model is MegaCrit.Sts2.Core.Models.Cards.Prepared?"PREPARED":null);
+    internal static string ChoiceSource(KernelChoice choice)=>choice.MenuSource??choice.Source;
     internal sealed record Resolved(ulong Owner,string Source,NativeAutoMenu.ConfirmedAnswer Answer)
     {
-        internal bool Matches(KernelChoice choice)=>choice.Owner==Owner && choice.Source==Source && Answer.Matches(choice);
+        internal bool Matches(KernelChoice choice)=>choice.Owner==Owner && ChoiceSource(choice)==Source && Answer.Matches(choice);
     }
     internal readonly SimulationMeter Meter=new();
     private readonly SearchMemoryBudget memory;
@@ -95,13 +99,13 @@ internal sealed class OpeningChoiceProbe
     }
 
     private static KernelChoice[] OpeningMenus(IReadOnlyList<KernelChoice> choices)
-        => choices.Where(choice=>IsOpeningSource(choice.Source)).ToArray();
+        => choices.Where(choice=>IsOpeningSource(ChoiceSource(choice)) || ChoiceSource(choice)=="PREPARED").ToArray();
 
     private static bool Accepts(IReadOnlyList<KernelChoice> openings,IReadOnlyList<Resolved> alreadyChosen,
         ((ulong Owner,string Source) Key,NativeAutoMenu.Offer Offer)? localOffer)
         => openings.Count>0 && alreadyChosen.All(answer=>openings.Any(answer.Matches))
             && (localOffer is not {} menu || openings.Any(choice=>
-                (choice.Owner,choice.Source)==menu.Key && menu.Offer.Matches(choice)));
+                (choice.Owner,ChoiceSource(choice))==menu.Key && menu.Offer.Matches(choice)));
 
     private bool Publish(InteractiveSearch.Line line,KernelSession? prepared,
         IReadOnlySet<CardModel> priorCards,KernelChoice[] choices,ulong[] players,TerminalRecord? openingQuality=null)
@@ -173,7 +177,7 @@ internal sealed class OpeningChoiceProbe
 
         Meter.BeginRoot(root);
         var search = new PackedGameplaySearch(input,root,Meter,lease:new PackedWorkLease(true,
-            ()=>enabled && !cancelled && !memory.Waiting(active:true),memory.Trees),
+            resume=>enabled && !cancelled && (resume || !memory.Waiting(active:true)),memory.Trees),
             acceptOpening:choices=>Accepts(OpeningMenus(choices),alreadyChosen,localOffer));
         var players=root.Party.Select(player=>player.NetId).ToArray();
         var priorCards=root.PlanningState(players).CardIdentities();

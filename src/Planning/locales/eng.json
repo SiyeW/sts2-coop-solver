@@ -4,6 +4,7 @@
   "route.battle_record": "Combat log",
   "route.best_recommendation": "Best recommendation",
   "route.original_recommendation": "Originally recommended action",
+  "route.actual_action": "Action played",
   "compact.error.title": "Calculation error: {0}",
   "compact.error.position": "Could not read the position",
   "compact.error.capacity": "Simulation capacity exceeded",

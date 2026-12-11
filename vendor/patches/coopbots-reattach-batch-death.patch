@@ -1,0 +1,16 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs
+@@ -3838,7 +3838,12 @@
+         for (int r = 0; r < s.RosterCount; r++)
+         {
+             byte eSlot = s.ActiveEnemyRoster[r];
+-            if (HotCombatEngine.GetPowerAmount(in s, (byte)(3 + eSlot), reattachDefId) > 0)
++
++
++
++
++            if ((s.Enemies[eSlot].Vital.Flags & HotCreatureFlags.Alive) == 0 &&
++                HotCombatEngine.GetPowerAmount(in s, (byte)(3 + eSlot), reattachDefId) > 0)
+                 s.Enemies[eSlot].DeathPhase = HotDeathPhase.PermanentlyDead;
+         }
+     }

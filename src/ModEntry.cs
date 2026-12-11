@@ -43,13 +43,11 @@ public static class ModEntry
         var gameContext = AssemblyLoadContext.GetLoadContext(assembly)!;
         string root = Path.GetDirectoryName(assembly.Location)!;
         string release = ReleaseInfoManager.Instance.ReleaseInfo?.Version ?? "unknown";
-        string series = Version.TryParse(release.TrimStart('v', 'V'), out var version) && version.Major == 0
-            ? version.Minor switch { 111 => "0.111", 114 => "0.114", _ => "" }
-            : "";
-        if (series.Length == 0)
+        if (!Version.TryParse(release.TrimStart('v', 'V'), out var version) ||
+            version.Major != 0 || version.Minor != 115)
             throw new NotSupportedException("Unsupported game version: " + release);
 
-        string payload = Path.Combine(root, "compat", series);
+        string payload = Path.Combine(root, "compat", "0.115");
         if (gameContext.Assemblies.Any(a => a.GetName().Name == "CoopBots.Kernel"))
             throw new InvalidOperationException("A different CoopBots.Kernel is already loaded.");
 
@@ -65,15 +63,13 @@ public static class ModEntry
         else
         {
             var framework = external?.GetType("STS2RitsuLib.RitsuLibFramework");
-            if (!externalModLoaded || external?.GetName().Version < new Version(0, 6, 16, 0) ||
+            if (!externalModLoaded || external?.GetName().Version < new Version(0, 6, 18, 0) ||
                 framework?.GetProperty("IsActive")?.GetValue(null) is not true)
                 throw new InvalidOperationException("The active RitsuLib installation is incomplete or too old.");
         }
 
         string kernelPath = Path.Combine(payload, "CoopBots.Kernel.dll");
         string planningPath = Path.Combine(payload, "CoopSolver.Planning.dll");
-        if (!File.Exists(planningPath))
-            planningPath = Path.Combine(root, "CoopSolver.Planning.dll");
         if (!File.Exists(kernelPath) || !File.Exists(planningPath))
             throw new FileNotFoundException($"CoopSolver payload for {release} is incomplete: {payload}");
 
