@@ -1,5 +1,23 @@
 # 更新记录
 
+## 0.10.53
+
+<div lang="zh-CN">
+
+### 简体中文
+
+- 修复了在 public-beta 0.115.x 中同时启用 CoopSolver 和 BaseLib 可能导致游戏无法启动的问题。
+
+</div>
+
+<div lang="en">
+
+### English
+
+- Fixed an issue that could prevent the game from starting on public-beta 0.115.x when both CoopSolver and BaseLib were enabled.
+
+</div>
+
 ## 0.10.52
 
 <div lang="zh-CN">

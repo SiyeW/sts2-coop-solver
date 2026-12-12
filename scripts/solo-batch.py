@@ -227,6 +227,9 @@ def stage_game(args, scratch, port, probe, account_id=1):
         framework = installed_framework(args.game)
     if framework or needs_framework or not args.combat_only:
         shutil.copytree(framework or args.game / "mods/STS2-RitsuLib", mods / "STS2-RitsuLib")
+    # Optional compatibility test. BaseLib inspects properties before the main menu.
+    if baselib := getattr(args, "baselib", None):
+        shutil.copytree(baselib, mods / "BaseLib")
     if not args.combat_only:
         shutil.copytree(args.game / "mods/SpireAdvisor", mods / "SpireAdvisor")
         if args.sample_advisor:
@@ -461,6 +464,7 @@ def main():
     parser.add_argument("--game", type=Path, required=True)
     parser.add_argument("--package", type=Path, required=True)
     parser.add_argument("--ritsu", type=Path, help="Use an explicit external RitsuLib directory with an isolated game")
+    parser.add_argument("--baselib", type=Path, help="Also test with the directory containing BaseLib.json")
     parser.add_argument("--models", type=Path, default=Path(os.environ["LOCALAPPDATA"]) / "SpireAdvisor" / "models")
     parser.add_argument("--inference-python", type=Path, default=Path.home() / ".spireadvisor/venv/Scripts/python.exe")
     parser.add_argument("--output", type=Path, default=ROOT / "work" / "solo-batch")
@@ -494,6 +498,13 @@ def main():
         parser.error(str(exc))
     if args.ritsu:
         args.ritsu = args.ritsu.resolve(strict=True)
+    if args.baselib:
+        args.baselib = args.baselib.resolve()
+        if not all((args.baselib / name).is_file() for name in ("BaseLib.json", "BaseLib.dll")):
+            parser.error("--baselib requires BaseLib.json and BaseLib.dll")
+        manifest = json.loads((args.baselib / "BaseLib.json").read_bytes())
+        if manifest.get("id") != "BaseLib" or not manifest.get("version"):
+            parser.error("Invalid BaseLib manifest")
     if args.resume:
         if len(args.characters) != 1 or args.runs_per_character != 1:
             parser.error("--resume requires exactly one character and run")
@@ -518,7 +529,10 @@ def main():
     probe = compile_probe(args, batch, ROOT / "tests/SoloBatch/ResearchProbe.cs")
     with args.package.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    write_json(batch / "build.json", {"package": str(args.package), "sha256": digest, "game": str(args.game)})
+    build = {"package": str(args.package), "sha256": digest, "game": str(args.game)}
+    if args.baselib:
+        build["baselib"] = manifest["version"]
+    write_json(batch / "build.json", build)
     print(f"Batch directory: {batch}", flush=True)
     results = []
     for index, role in enumerate(args.characters * args.runs_per_character, start=1):

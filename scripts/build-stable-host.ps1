@@ -56,6 +56,14 @@ try {
     $legacy = $state.Methods | Where-Object Name -eq 'get_MultiplayerScalingModel'
     if (!$legacy -or $getter.ReturnType.FullName -cne 'System.Collections.Generic.IReadOnlyList`1<MegaCrit.Sts2.Core.Models.RunModel>' -or
         $state.Methods.Name -contains 'get_RunModels') { throw 'Unexpected ICombatState contract. Check both game profiles.' }
+    # BaseLib reflects over every property of the entry assembly before startup.
+    # On beta even reading its attributes resolves the stable-only return type.
+    # Keep the getter (stable ICombatState dispatch and compiled calls use it),
+    # but omit its Property row from the shared entry assembly.
+    $scaling = $state.Properties | Where-Object Name -eq 'MultiplayerScalingModel'
+    if (!$scaling -or $scaling.GetMethod -ne $legacy -or $scaling.SetMethod -or
+        $scaling.PropertyType.FullName -cne 'MegaCrit.Sts2.Core.Models.Singleton.MultiplayerScalingModel' -or
+        !$state.Properties.Remove($scaling)) { throw 'Unexpected stable scaling property.' }
     $type = $hostAssembly.ImportReference($getter.ReturnType)
     $method = [Activator]::CreateInstance($cecil.GetType('Mono.Cecil.MethodDefinition'), @($getter.Name, $legacy.Attributes, $type))
     $state.Methods.Add($method)
