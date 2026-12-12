@@ -142,6 +142,7 @@ internal sealed record HudFrame(long Visits,long? Pv,int Round,string State,stri
     bool EarlyEndDeparture=false,
     HudRecordedDeviation[]? BattleDeviations=null)
 {
+    internal bool VerifiedPlayback {get;init;}
     internal bool CanCarryRoute=>Live && !Hidden && !RouteDiverged && !OpeningChoiceRoute && LiveHold!=LiveRouteHold.Unverified &&
         State is not ("主机已关闭广播" or "等待房主共享" or "共享路线过大");
 
@@ -220,10 +221,17 @@ internal sealed record HudFrame(long Visits,long? Pv,int Round,string State,stri
 internal sealed record HudPotionPrompt(ulong Actor,ulong Chooser,HudName? Potion,int Slot,HudCardLabel[]? Cards,bool Discard,
     bool UseCompleted=false,KernelChoice? Contract=null,string? CardId=null,ChoiceLayout? Layout=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
-    bool BeforeCombatActions=false,uint? NativeChoiceId=null)
+    bool BeforeCombatActions=false,uint? NativeChoiceId=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    HudPick[]? FollowingPicks=null)
 {
-    internal string? Text()=>Cards==null?null:HudPick.Selection(Cards,
-        Discard?HudChoiceIntent.Discard:HudPick.Describe(Contract));
+    internal string? Text()
+    {
+        if(Cards==null)return null;
+        var current=HudPick.Selection(Cards,Discard?HudChoiceIntent.Discard:HudPick.Describe(Contract));
+        if(FollowingPicks is not {Length:>0})return current;
+        return string.Join(Ui.Text("ui.086"),FollowingPicks.Select(pick=>pick.Text(pick.Seat)).Prepend(current));
+    }
 
     internal bool Matches(HudMove? move,HudSeat[] party)=>move!=null &&
         (Potion!=null?move.IsPotion && move.Potion==Potion && (move.PotionSlot==null || move.PotionSlot==Slot+1):
@@ -252,7 +260,9 @@ internal sealed record HudPotionMenu(int Round,HudSeat[] Party,HudPotionPrompt[]
     internal static bool Same(HudPotionMenu? left,HudPotionMenu? right)=>ReferenceEquals(left,right) ||
         left!=null && right!=null && left.Round==right.Round && left.Party.SequenceEqual(right.Party) &&
         left.Prompts.Length==right.Prompts.Length && left.Prompts.Zip(right.Prompts).All(pair=>
-            (pair.First with {Cards=null,Contract=null,Layout=null})==(pair.Second with {Cards=null,Contract=null,Layout=null}) && pair.First.Text()==pair.Second.Text());
+            (pair.First with {Cards=null,Contract=null,Layout=null,FollowingPicks=null})==
+            (pair.Second with {Cards=null,Contract=null,Layout=null,FollowingPicks=null}) &&
+            pair.First.Contract?.Timing==pair.Second.Contract?.Timing && pair.First.Text()==pair.Second.Text());
 
     internal Dictionary<int,int> StartedSteps(IEnumerable<(int Step,HudMove? Move)> moves,HudSeat[] seats,
         HudExecuted? progress)
@@ -282,10 +292,12 @@ internal sealed record HudExecuted(int Round,int[] Steps,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     int[]? PendingChoiceSteps=null)
 {
+    internal bool TurnStartAnswered {get;init;}
+    internal bool AnsweredFor(int round)=>TurnStartAnswered && Round==round;
     internal bool Includes(int round,int step)=>Round==round && Array.IndexOf(Steps,step)>=0 &&
         PendingChoiceSteps?.Contains(step)!=true;
     internal static bool Same(HudExecuted? a,HudExecuted? b)=>ReferenceEquals(a,b) ||
-        a!=null && b!=null && a.Round==b.Round && a.Steps.SequenceEqual(b.Steps) &&
+        a!=null && b!=null && a.Round==b.Round && a.TurnStartAnswered==b.TurnStartAnswered && a.Steps.SequenceEqual(b.Steps) &&
         (a.PendingChoiceSteps??Array.Empty<int>()).SequenceEqual(b.PendingChoiceSteps??Array.Empty<int>());
 }
 internal sealed record HudGraphAction(int Step,int Seat,string Name,string? Target=null,string? Choices=null,

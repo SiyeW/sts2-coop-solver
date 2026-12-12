@@ -41,8 +41,14 @@ internal sealed class RoundOverview
     private static string Number(int? value)=>value?.ToString()??Ui.Missing;
     private static float TextWidth(string text)=>Mathf.Ceil(HudTypography.Face().GetStringSize(text,fontSize:HudTypography.Body).X);
 
+    private static string? UnassignedText(HudRoundHp? hp)=>
+        hp is {IncludesBlockDamage:true,UnassignedDamage:{Count:>0} hits} && hits.Values.Sum() is int other && other>0
+            ?Ui.Text("ui.098",other):null;
+
     private sealed class Layout(HudPlan? plan,bool turns,IReadOnlyDictionary<int,string?[]>? roundDamage)
     {
+        internal readonly float UnassignedWidth=(plan?.Rounds??Array.Empty<HudRoundHp>())
+            .Select(hp=>UnassignedText(hp) is {} text?TextWidth(text)+6:0f).DefaultIfEmpty().Max();
         internal readonly HudSeat[] Party=plan?.Party??Array.Empty<HudSeat>();
         internal readonly bool Turns=turns;
         internal readonly int Seats=Math.Max(1,plan?.Party.Length??0);
@@ -56,7 +62,7 @@ internal sealed class RoundOverview
         internal float TurnWidth=>Math.Max(TextWidth(Ui.Text("ui.092")),(plan?.Rounds??Array.Empty<HudRoundHp>())
             .Select(hp=>TextWidth(Ui.Turn(hp.Round))).DefaultIfEmpty(0).Max())+10;
         internal float Width(int field,string title)=>Math.Max(TextWidth(title)+8,field<3
-            ?Cells[field].Sum()+Math.Max(0,Seats-1)*4
+            ?Cells[field].Sum()+Math.Max(0,Seats-1)*4+(field==2 && UnassignedWidth>0?UnassignedWidth+4:0)
             :(plan?.Rounds??Array.Empty<HudRoundHp>()).Select(row=>TextWidth(Number(row.EnemyHp))+8).DefaultIfEmpty(0).Max());
     }
 
@@ -144,6 +150,12 @@ internal sealed class RoundOverview
                 box.AddChild(label);band.AddChild(box);
                 CombatHud.SeatUnderline(box,seat+1==local,ink);
             }
+            if(i==2 && layout.UnassignedWidth>0)
+            {
+                var extra=Text(UnassignedText(hp)??"",HudTypography.Damage,layout.UnassignedWidth);
+                extra.SizeFlagsHorizontal=Control.SizeFlags.Fill;
+                band.AddChild(extra);
+            }
         }
         return row;
     }
@@ -205,9 +217,8 @@ internal sealed class RoundOverview
                 group.AddChild(badge);
                 CombatHud.SeatUnderline(badge,party.Length>=2 && seat+1==localSeat,ink);
             }
-            if(field==2 && hp is {IncludesBlockDamage:true,UnassignedDamage:{} unassigned} &&
-                unassigned.Values.Sum() is int other && other>0)
-                group.AddChild(CombatHud.Caption(Ui.Text("ui.098",other),HudTypography.Damage,true));
+            if(field==2 && UnassignedText(hp) is {} other)
+                group.AddChild(CombatHud.Caption(other,HudTypography.Damage,true));
         }
     }
 

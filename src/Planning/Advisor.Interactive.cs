@@ -347,7 +347,11 @@ internal sealed partial class Advisor
 
 
             var afterChoice=confirmed.Trail.FirstOrDefault();
-            if(afterChoice?.Matches(actual)==true)
+
+
+
+            if(afterChoice!=null && (afterChoice.Matches(actual) || previousRoot!=null &&
+                afterChoice.Matches(actual,previousRoot.PlanningState(fresh.Party.Select(p=>p.NetId)).CardIdentities())))
             {
                 ClearRecommendations();
                 pendingSuffix=shownLine=confirmed with {
