@@ -1,0 +1,12 @@
+<Project>
+  
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)../src/ModEntry.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../src/Planning/**/*.cs"
+             Exclude="$(MSBuildThisFileDirectory)../src/Planning/KernelAccess.cs" />
+    <EmbeddedResource Include="$(MSBuildThisFileDirectory)../src/Planning/locales/*.json">
+      <LogicalName>CoopSolver.Locales.%(Filename)%(Extension)</LogicalName>
+      <WithCulture>false</WithCulture>
+    </EmbeddedResource>
+  </ItemGroup>
+</Project>

@@ -1,6 +1,7 @@
 param(
     [string]$KernelDll,
     [string]$GameData,
+    [string]$StableGameData,
     [string]$RitsuLibReference,
     [string]$RitsuLibRoot,
     [string]$BuildDir,
@@ -87,6 +88,16 @@ Test-GameMembers -GameData $data -Assemblies @(
 ) -Report "$BuildDir/game-member-audit.json"
 Copy-Item -LiteralPath "$BuildDir/CoopSolver.Planning/CoopSolver.Planning.dll" -Destination $out -Force
 Copy-Item -LiteralPath $KernelDll -Destination "$out/CoopBots.Kernel.dll" -Force
+$stableVersion = $null
+if ($StableGameData) {
+    $stableVersion = & "$PSScriptRoot/build-stable-host.ps1" -StableGameData $StableGameData -BetaGameData $data `
+        -BuildDir $BuildDir -RitsuLibRoot $RitsuLibRoot -UpstreamSource $UpstreamSource -Dotnet $Dotnet
+} else {
+
+    $manifest = Get-Content -Raw -LiteralPath "$out/CoopSolver.json" | ConvertFrom-Json
+    $manifest.min_game_version = '0.115.0'
+    $manifest | ConvertTo-Json -Depth 5 | Set-Content "$out/CoopSolver.json" -Encoding utf8
+}
 & "$PSScriptRoot/check-workshop-package.ps1" -BuildDir $BuildDir -GameData $data
 
 $notices = Join-Path $project 'third-party/CoopBots'
@@ -98,4 +109,4 @@ Copy-Item -LiteralPath "$project/vendor/notices/combat-solver-fool" -Destination
 Copy-Item -LiteralPath "$project/vendor/notices/combat-solver-1.0.6" -Destination "$out/licenses" -Recurse -Force
 Copy-Item -LiteralPath "$project/third-party/RitsuLib/LICENSE" -Destination "$out/licenses/RitsuLib-0.6.19-MIT.txt" -Force
 Copy-Item -LiteralPath "$project/THIRD_PARTY_NOTICES.md" -Destination "$out/CoopSolver-THIRD-PARTY-NOTICES.md" -Force
-@{gameVersion=$version} | ConvertTo-Json | Set-Content -LiteralPath $buildInfo -Encoding utf8
+@{gameVersion=$version; stableVersion=$stableVersion; entryHash=(Get-FileHash "$out/CoopSolver.dll").Hash} | ConvertTo-Json | Set-Content -LiteralPath $buildInfo -Encoding utf8

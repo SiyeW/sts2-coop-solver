@@ -21,6 +21,10 @@ function Compile-GameLibrary(
     )
     $flags = @('/noconfig', '/nostdlib+', "/target:$Target", '/langversion:preview', '/nullable:enable',
         '/utf8output', '/optimize+', "/out:$Destination")
+    $release = Join-Path (Split-Path -Parent $GameData) 'release_info.json'
+    if ((Test-Path -LiteralPath $release) -and (Get-Content -Raw -LiteralPath $release | ConvertFrom-Json).version -match '^v?0\.111\.') {
+        $flags += '/define:COOPSOLVER_GAME_STABLE'
+    }
     $flags += $gameReferences | ForEach-Object { "/reference:$GameData/$_.dll" }
     if ($References.Count) { $flags += $References | ForEach-Object { "/reference:$_" } }
     if ($Locales.Count) {

@@ -288,7 +288,9 @@ internal static class PackedRouteReplay
                                         $"{entry.Card.Id}+{entry.Card.UpgradeLevel}({entry.CardPlay.Resources.EnergyValue})"))+
                                 "; drawn for autoplay: "+string.Join(", ",child.Simulator.History.Entries.Skip(parent.Simulator.History.Entries.Count)
                                     .OfType<CombatPredictionAutoPlayFromDrawPileEntry>().Take(16).Select(entry=>entry.Card.Id))+
+#if !COOPSOLVER_GAME_STABLE
                                 "; skipped: "+(child.Simulator.LastAutoSkip ?? "-")+
+#endif
                                 "; replay damage: "+string.Join(", ",child.Simulator.History.Entries.Skip(parent.Simulator.History.Entries.Count)
                                     .OfType<CombatPredictionDamageReceivedEntry>().Take(16).Select(hit=>
                                         $"{hit.Dealer?.Monster?.Id.Entry??hit.Source.Id??"-"}→{hit.Receiver.Monster?.Id.Entry??"player"} "+
@@ -428,7 +430,11 @@ internal static class PackedRouteReplay
                 throw new InvalidOperationException($"Selection {source}: expected {choice.SourceId}/{choice.Effect}/{choice.SourcePile}/{choice.Timing}, "
                     + $"observed {request.SourceId}/{request.Effect}/{request.SourcePile}/{request.Timing}.");
             pending.Dequeue();
+#if COOPSOLVER_GAME_STABLE
+            return Select(options, choice, null, request.Spec?.SourceCards);
+#else
             return Select(options, choice, request.PausedOptionKeys, request.Spec?.SourceCards);
+#endif
         });
 
     private static Move Bind(KernelSession board, Hot.PlanAction action)

@@ -7,12 +7,14 @@ $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
 $info = Get-Content -Raw -LiteralPath (Join-Path $BuildDir 'build-info.json') | ConvertFrom-Json
 if ($info.gameVersion -notmatch '^v?0\.115\.') { throw "Expected a v0.115 build at $BuildDir." }
+if ($info.stableVersion -notmatch '^v?0\.111\.1$') { throw 'Rebuild with -StableGameData before packaging.' }
 if (!$OutputDir) { $OutputDir = Join-Path $project 'work/dist' }
 $output = (New-Item -ItemType Directory -Force $OutputDir).FullName
 $root = (Resolve-Path -LiteralPath (Join-Path $BuildDir 'CoopSolver')).Path
 $manifest = Get-Content -LiteralPath "$root/CoopSolver.json" -Raw | ConvertFrom-Json
-if ($manifest.id -ne 'CoopSolver' -or $manifest.min_game_version -ne '0.115.0') {
-    throw 'Expected a CoopSolver manifest for game 0.115.'
+if ($manifest.id -ne 'CoopSolver' -or $manifest.min_game_version -ne '0.111.1' -or
+    $info.entryHash -ne (Get-FileHash "$root/CoopSolver.dll").Hash) {
+    throw 'Expected a verified dual-profile CoopSolver build.'
 }
 $entries = [ordered]@{}
 foreach ($file in @('CoopSolver.dll','CoopSolver.json','CoopSolver-LICENSE.txt','LICENSE',

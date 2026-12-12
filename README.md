@@ -40,10 +40,10 @@
 
 可从 [Steam 创意工坊](https://steamcommunity.com/sharedfiles/filedetails/?id=3846346247)订阅，或通过 GitHub 手动安装。工坊更新需经过 Steam 审核。
 
-当前支持的游戏版本：**Windows 0.115.x**
+当前支持的游戏版本：**Windows 0.111.1 / public-beta 0.115.x**
 
 1. 在 Steam 库中右键点击《杀戮尖塔 2》，选择［管理］→［浏览本地文件］，打开游戏安装目录。
-2. **先安装 [RitsuLib 0.6.19 或更高版本](https://github.com/BAKAOLC/STS2-RitsuLib/releases)**。选择支持游戏 0.115.x 的安装包，解压到游戏目录下的 `mods/` 文件夹。
+2. **先安装 [RitsuLib 0.6.19 或更高版本](https://github.com/BAKAOLC/STS2-RitsuLib/releases)**。选择与当前游戏版本对应的安装包，解压到游戏目录下的 `mods/` 文件夹。
 3. 下载 [CoopSolver](https://github.com/SiyeW/sts2-coop-solver/releases/latest)，同样解压到 `mods/` 文件夹。
 4. 启动游戏，确认模组列表中的 RitsuLib 已启用，再启用 CoopSolver。
 
@@ -111,10 +111,10 @@ The resulting plan shows action dependencies between players:
 
 Subscribe on the [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3846346247) or install manually from GitHub. Workshop updates are subject to Steam review.
 
-Currently supported game versions: **Windows 0.115.x**
+Currently supported game versions: **Windows 0.111.1 / public-beta 0.115.x**
 
 1. Right-click Slay the Spire 2 in your Steam library and select **Manage → Browse local files** to open the game installation directory.
-2. **Install [RitsuLib 0.6.19 or later](https://github.com/BAKAOLC/STS2-RitsuLib/releases) first.** Choose a package for game version 0.115.x and extract it into the game's `mods/` folder.
+2. **Install [RitsuLib 0.6.19 or later](https://github.com/BAKAOLC/STS2-RitsuLib/releases) first.** Choose a package for your game version and extract it into the game's `mods/` folder.
 3. Download [CoopSolver](https://github.com/SiyeW/sts2-coop-solver/releases/latest) and extract it into the same `mods/` folder.
 4. Launch the game. Make sure RitsuLib is enabled in the mod list before enabling CoopSolver.
 
