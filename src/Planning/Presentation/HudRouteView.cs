@@ -351,6 +351,12 @@ internal sealed class HudRouteView
     internal void SetReadyEnds(int round,ulong[] seats,HudExecuted? progress=null)
     {
         if(round==readyRound && ready.SequenceEqual(seats) && HudExecuted.Same(executed,progress))return;
+        // A replacement list can take multiple frames to build. Retire the
+        // acknowledged prompt immediately, leaving history and future turns alone.
+        if(progress is {TurnStartAnswered:true} && executed?.AnsweredFor(progress.Round)!=true)
+            foreach(var child in rows.GetChildren())
+                if(child is Control row && row.HasMeta("turnStartRound") &&
+                    row.GetMeta("turnStartRound").AsInt32()==progress.Round)row.Hide();
         readyRound=round;ready=seats;executed=progress;
         if(RoundIndex>=0)Show(RoundIndex);
     }
@@ -436,17 +442,9 @@ internal sealed class HudRouteView
                 if(hint.Text.Length==0 || (uint)hint.Seat>=(uint)menu.Party.Length ||
                     OwnOnly && menu.Party[hint.Seat].Id!=potionViewer)continue;
                 var (row,badge)=AddSeatRow(menu.Party,hint.Seat+1,stripe++%2==0);
-                var label=HudTypography.ChoiceCaption(hint.Text);
-                label.Name="HudPotionChoice";
-                label.SizeFlagsHorizontal=Control.SizeFlags.ExpandFill;
-                var fields=new HBoxContainer{MouseFilter=Control.MouseFilterEnum.Ignore,SizeFlagsHorizontal=Control.SizeFlags.ExpandFill};
-                fields.AddThemeConstantOverride("separation",ActionGap);
-                var divider=HudTypography.ActionMetricRule(continuous:true);
-                divider.Name="HudListMetricRule";divider.Hide();
-                var metrics=new Control{MouseFilter=Control.MouseFilterEnum.Ignore,Visible=false};
-                fields.AddChild(label);fields.AddChild(divider);fields.AddChild(metrics);
-                row.AddChild(fields);
-                visibleChoices.Add((row,badge,label,hint.Text,divider,metrics));
+                if(menu.Party.Length==1 && menu.Prompts.Any(p=>p.Contract?.Timing=="PlayerTurnStart"))
+                    row.GetParent().SetMeta("turnStartRound",menu.Round);
+                AddChoice(row,badge,hint.Text,"HudPotionChoice");
                 yield return false;
             }
         }
@@ -492,7 +490,19 @@ internal sealed class HudRouteView
             }
             string? reading=OwnOnly && !originalOrderOnly && waitRound==page.Number &&
                 graphDamage.TryGetValue(line.Step-firstStep,out var amount)?amount??"":null;
-            AddRow(line,reading,stripe++%2==0);
+            // NextPicks belongs to the preceding turn boundary and has no action
+            // step. The active prompt already includes this chooser's remaining picks.
+            var shown=line;
+            if(line is {Step:<0,Picks:{Length:>0}} && executed?.AnsweredFor(page.Number)==true)continue;
+            if(line is {Step:<0,Picks:{Length:>0} picks} && menu?.Round==page.Number)
+            {
+                var rest=picks.Where(pick=>pick.Seat<=0 || pick.Seat>seats.Length ||
+                    !menu.Prompts.Any(prompt=>prompt.Chooser==seats[pick.Seat-1].Id &&
+                        prompt.Cards!=null && prompt.Contract?.Timing=="PlayerTurnStart")).ToArray();
+                if(rest.Length==0)continue;
+                if(rest.Length!=picks.Length)shown=line with {Picks=rest};
+            }
+            AddRow(shown,reading,stripe++%2==0);
             yield return false;
         }
         var report=lastPlan?.Rounds?.FirstOrDefault(r=>r.Round==selected);
@@ -503,6 +513,23 @@ internal sealed class HudRouteView
         }
         FitActionColumns();
         Scroll.ScrollVertical=same?oldScroll:0;
+    }
+
+    // A new label has no allocated width until Godot sorts its containers.
+    // Measure every standalone pick against the route columns before sizing the panel.
+    private void AddChoice(HBoxContainer row,PanelContainer? badge,string text,string name)
+    {
+        var label=HudTypography.ChoiceCaption(text);
+        label.Name=name;
+        label.SizeFlagsHorizontal=Control.SizeFlags.ExpandFill;
+        var fields=new HBoxContainer{MouseFilter=Control.MouseFilterEnum.Ignore,SizeFlagsHorizontal=Control.SizeFlags.ExpandFill};
+        fields.AddThemeConstantOverride("separation",ActionGap);
+        var divider=HudTypography.ActionMetricRule(continuous:true);
+        divider.Name="HudListMetricRule";divider.Hide();
+        var metrics=new Control{MouseFilter=Control.MouseFilterEnum.Ignore,Visible=false};
+        fields.AddChild(label);fields.AddChild(divider);fields.AddChild(metrics);
+        row.AddChild(fields);
+        visibleChoices.Add((row,badge,label,text,divider,metrics));
     }
 
     private void AddIndentedCaption(string text)
@@ -660,7 +687,7 @@ internal sealed class HudRouteView
             choice.Divider.Visible=choice.Metrics.Visible=hasMetrics;
             choice.Label.SizeFlagsHorizontal=hasMetrics?Control.SizeFlags.Fill:Control.SizeFlags.ExpandFill;
             if(choice.Badge!=null)choice.Badge.CustomMinimumSize=new(badge,0);
-            choice.Label.CustomMinimumSize=new(hasMetrics?rendered:0,0);
+            choice.Label.CustomMinimumSize=new(hasMetrics?rendered:0,choice.Label.CustomMinimumSize.Y);
             choice.Divider.CustomMinimumSize=new(1+rightGap,0);
             choice.Metrics.CustomMinimumSize=new(Math.Max(0,numbers-1-rightGap-2*ActionGap),0);
         }
@@ -689,7 +716,7 @@ internal sealed class HudRouteView
         string detail="",name="";
         string? legacyTarget=null;
         bool potion=typed?.IsPotion??false;
-        if(typed!=null)name=typed.Text();
+        if(typed!=null)name=typed is {Kind:HudMoveKind.Choice,Picks.Length:>0}?"":typed.Text();
         else
         {
             string body=row.LegacyBody;
@@ -717,6 +744,8 @@ internal sealed class HudRouteView
         }
         else firstDefeated=null;
         var (line,badge)=AddSeatRow(seats,seat,alternate);
+        if(!ReviewingHistory && solo && step<0 && row.Picks is {Length:>0})
+            line.GetParent().SetMeta("turnStartRound",selected);
         if(row.Crossed!=null)
         {
             var strike=new Control{Name="HudRecordedStrike",MouseFilter=Control.MouseFilterEnum.Ignore};
@@ -835,9 +864,14 @@ internal sealed class HudRouteView
         string pickTextDisplay=recordedPicks!=null?string.Join(Ui.Text("ui.086"),recordedPicks.Select(pick=>pick.Text(picker))):
             Ui.Route(string.Join(Ui.Text("ui.086"),picks),lastPlan,cardCaption:true);
         if(pickTextDisplay.Length==0)return;
+        if(columns==null)
+        {
+            AddChoice(line,badge,pickTextDisplay,"HudListChoice");
+            return;
+        }
         var pick=HudTypography.ChoiceCaption(pickTextDisplay);
         pick.Name="HudListChoice";
-        if(columns==null)pick.AutowrapMode=TextServer.AutowrapMode.WordSmart;
+
         AddDetail(pick,pick);
     }
 }

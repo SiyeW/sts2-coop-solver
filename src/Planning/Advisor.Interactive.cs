@@ -347,7 +347,11 @@ internal sealed partial class Advisor
             // A selection receipt identifies the chosen option. A teammate
             // can still have acted since this route's menu was evaluated.
             var afterChoice=confirmed.Trail.FirstOrDefault();
-            if(afterChoice?.Matches(actual)==true)
+            // A potion or discovery creates new native card objects. Check the
+            // identities of pre-existing cards and all card states, then replay
+            // the continuation on the real board with its newly created cards.
+            if(afterChoice!=null && (afterChoice.Matches(actual) || previousRoot!=null &&
+                afterChoice.Matches(actual,previousRoot.PlanningState(fresh.Party.Select(p=>p.NetId)).CardIdentities())))
             {
                 ClearRecommendations();
                 pendingSuffix=shownLine=confirmed with {

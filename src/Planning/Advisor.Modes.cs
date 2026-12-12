@@ -148,9 +148,13 @@ internal sealed partial class Advisor
                 if(disk.Hud is {} archivedPlan)dependencyGraphs.Restore(archivedPlan,disk.RoundGraphs);
                 if(disk.Seed!=null)
                 {
-                    if(root!.Party.Count>1 && disk.Hud!=null)
-                        archivedRoute=new(disk,root,new PausedRoute(root,null,null,null,null,openingWitness,localSeed:disk.Seed));
-                    else archiveChoices=RecoverArchivedChoices(disk,root!).GetEnumerator();
+                    // A restored solo plan needs the same verified action bindings
+                    // as a fresh search for highlights and continuation after a play.
+                    var origin=root!;
+                    if(origin.Party.Count==1 && disk.Seed.Steps.Any(NeedsArchivedChoiceRepair))
+                        archiveChoices=RecoverArchivedChoices(disk,origin).GetEnumerator();
+                    else if(disk.Hud!=null)
+                        archivedRoute=new(disk,origin,new PausedRoute(origin,null,null,null,null,openingWitness,localSeed:disk.Seed));
                 }
             }
         }
@@ -247,6 +251,11 @@ internal sealed partial class Advisor
                     recovered.Hp.SequenceEqual(seed.Hp) && recovered.Steps.Length==seed.Steps.Length)
                 {
                     shownLine=recovered;
+                    if(pending.Root.Party.Count==1)
+                    {
+                        RememberRecommendation(recovered);
+                        RememberOpeningGuide(recovered);
+                    }
                     dependencyGraphs.Track(pending.Saved.Hud!,pending.Root,recovered);
                     if(openingWitness is {} witness)QueueRouteArchive(pending.Saved,witness,true);
                 }
@@ -258,10 +267,13 @@ internal sealed partial class Advisor
         catch(Exception e){GD.PrintErr("[CoopSolver] Cached choice layout: "+e.Message);}
         archiveChoices.Dispose();archiveChoices=null;
     }
+    private static bool NeedsArchivedChoiceRepair(SavedStep step)=>
+        step.Fee==null && step.Slot<0 && step.Id!="end" || step.ChoiceLayouts==null && step.Menus.Any(ChoiceLayout.Ambiguous);
+
     private IEnumerable<bool> RecoverArchivedChoices(OpeningResult original,KernelSession origin)
     {
         var seed=original.Seed!;
-        int last=Array.FindLastIndex(seed.Steps,s=>s.Fee==null && s.Slot<0 && s.Id!="end" || s.ChoiceLayouts==null && s.Menus.Any(ChoiceLayout.Ambiguous));
+        int last=Array.FindLastIndex(seed.Steps,NeedsArchivedChoiceRepair);
         if(last<0)yield break;
         var state=origin.ForkForReplay();
         var steps=(SavedStep[])seed.Steps.Clone();bool changed=false;
@@ -286,6 +298,8 @@ internal sealed partial class Advisor
         if(!changed)yield break;
         savedResult=RefreshArchivedDisplay(original with {Seed=seed with {Steps=steps}});
         var replacement=savedResult;
+        if(replacement.Hud!=null && openingWitness!=null)
+            archivedRoute=new(replacement,origin,new PausedRoute(origin,null,null,null,null,openingWitness,localSeed:replacement.Seed));
         potions.ReplaceDisplay(d=>ReferenceEquals(d.Result,original)?d with {Result=replacement}:d);
         nextHud=0;
     }
@@ -333,6 +347,7 @@ internal sealed partial class Advisor
                 PrepareNextRound();
                 return;
             }
+            ForecastMenu?.Probe?.SetPaused(true);
             activeTime.Stop();engine?.Pump(false);
             return;
         }

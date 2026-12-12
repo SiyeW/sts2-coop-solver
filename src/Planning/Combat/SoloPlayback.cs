@@ -39,6 +39,9 @@ internal sealed partial class Advisor
         internal GameAction? Pending;
         internal readonly Queue<KernelChoice> Choices=new();
         internal NativeAutoMenu? Menu;
+        internal int AnsweredRound;
+        internal PendingHand? Joining;
+        internal object? JoiningMenu;
         internal long SentAt,PausedAt;
         internal readonly HashSet<SeedRoute> Tried=new(ReferenceEqualityComparer.Instance);
     }
@@ -77,10 +80,34 @@ internal sealed partial class Advisor
     {
         if(playback!=null)StopPlayback("自动打牌已停止：实战偏离原路线");
     }
+    private PendingHand? PlaybackMenu()
+    {
+        if(resultsHidden || !showLive || playback!=null || hudRoom==null || !ReferenceEquals(hudRoom,turnStartRoom) ||
+            turnStartPending is not {Waiting:true,Root:not null,Rendered:{HasVerifiedRoute:true} line,
+                Display:not null,Action:EndPlayerTurnAction} pending ||
+            !ReferenceEquals(hudFrame?.Plan,pending.Display) || pending.Display.Risks.Length!=0 ||
+            !line.Steps[0].EndTurn || !pending.Accepts(HandChoiceProbe.FirstChoices(line)) ||
+            !nativeChoices.Any(entry=>ReferenceEquals(entry.Value,pending) && !pending.EndMenus.Contains(entry.Key)) ||
+            NativeAutoMenu.Current()==null)return null;
+        return pending;
+    }
     private void TogglePlayback()
     {
         if(playback!=null){StopPlayback();return;}
         var room=hudRoom;var source=LiveSource;
+        if(hudNet?.Type==NetGameType.Singleplayer && room?.Players.Count==1 &&
+            PlaybackMenu() is {} pending && NativeAutoMenu.Current() is {} menu)
+        {
+            var line=pending.Rendered!;
+            var candidate=new OpeningResult(line.Ending,line.Steps.Length,line.Score,"","",line.Risks,
+                pending.Display,SeedRoute.FromLine(pending.Root!,line),ResourceScoreVersion:4);
+            if(!PlaybackCanUse(candidate))return;
+            playbackNotice=null;
+            playback=new(room,pending.LossAtStart+SavedCost(candidate).Loss){Joining=pending,JoiningMenu=menu.Identity};
+            BeginPlaybackCheck(playback,candidate,pending.Root!);
+            nextHud=0;
+            return;
+        }
         if(hudNet?.Type!=NetGameType.Singleplayer || room?.Players.Count!=1 || !canSolve ||
             PlaybackSelection() is not {} result || !ReferenceEquals(source.board,room) || source.root==null ||
             BoardStamp(room)!=source.stamp)return;
@@ -187,6 +214,13 @@ internal sealed partial class Advisor
         var row=(sameLoss?frame.Realtime:frame.Realtime.WithoutRoute()) with {
             Party=party,Outcome=plan.Outcome,End=plan.End,Goal=plan.BattleGoal??plan.Goal
         };
+        // The playback plan may still start several rounds ago. Already lost
+        // HP is a lower bound for this position, even when the search has moved on.
+        if(party is [{ToEnd:int total} seat] && total==PastLoss(seat.Id) && line.RemainingLoss==0 &&
+            plan.Party is [{ToEnd:int planned}] && line.Verified is {Ending:{Victory:true,Verified:true}} &&
+            ProvesHpLoss(line.Result.Ending,plan,planned))
+            row=row with {ZeroLossProven=true};
+        frame=frame with {VerifiedPlayback=line.Verified!=null};
         if(!frame.Live)return frame with {Realtime=row};
         int at=plan.Start,first=0,count=0;
         if(plan.Moves is {} moves)
@@ -198,7 +232,8 @@ internal sealed partial class Advisor
         int? pending=playback.Pending!=null && ChoiceFor(party[0].Id)?.Action==playback.Pending &&
             line.Index>first?line.Index-first-1:null;
         return frame with {Plan=plan,Realtime=row,TurnOpeningRoute=false,
-            Executed=new(round,Enumerable.Range(0,count).ToArray(),PendingChoiceSteps:pending is int index?[index]:null)};
+            Executed=new(round,Enumerable.Range(0,count).ToArray(),PendingChoiceSteps:pending is int index?[index]:null)
+                {TurnStartAnswered=playback.AnsweredRound==round || first>0 && playback.Pending is not EndPlayerTurnAction}};
     }
     private void AdvancePlayback()
     {
@@ -226,6 +261,36 @@ internal sealed partial class Advisor
         var room=run.Room;var actor=room.Players.Single();
         int paid=PastLoss(actor.NetId);
         if(paid>run.Ceiling){StopPlayback("自动打牌已停止：扣血超过起始路线");return;}
+        if(run.Joining is {} boundary)
+        {
+            // Replay from before EndTurn, then attach to its existing native menu.
+            // The next ordinary action still has to match the post-choice witness.
+            if(!ReferenceEquals(boundary,turnStartPending) || !boundary.Waiting ||
+                !ReferenceEquals(NativeAutoMenu.Current()?.Identity,run.JoiningMenu))
+            {StopPlayback("自动打牌已停止：选牌已变化");return;}
+            var started=Stopwatch.GetTimestamp();
+            while(run.Replay!.MoveNext())
+                if(Stopwatch.GetElapsedTime(started).TotalMilliseconds>=3)return;
+            run.Replay.Dispose();run.Replay=null;
+            var checkedLine=run.Checking!;
+            if(checkedLine.Verified==null || checkedLine.Steps.Count==0 || !checkedLine.Steps[0].Action.EndTurn ||
+                !boundary.Accepts(checkedLine.Steps[0].Input.Menus))
+            {StopPlayback("自动打牌已停止：无法复核起始路线");return;}
+            var menus=checkedLine.Steps[0].Input.Menus.ToArray();
+            foreach(var pick in menus.Where(p=>!IsEndChoice(p) && p.Options is {Count:>0})
+                .Skip(boundary.ObservedMenus.Count(key=>!boundary.EndMenus.Contains(key))-1))
+                run.Choices.Enqueue(pick);
+            if(run.Choices.Count==0){StopPlayback("自动打牌已停止：选牌已变化");return;}
+            checkedLine.Index=1;
+            var selected=checkedLine.Result.Hud!;
+            var party=BattleParty(selected.Party,LiveSource.livePosition?.PastRevives);
+            party[0]=party[0] with {ToEnd=selected.Party[0].ToEnd+boundary.LossAtStart};
+            checkedLine.Plan=selected with {BattleParty=party,TeamLoss=party[0].ToEnd??0};
+            run.Line=checkedLine;run.Checking=null;run.Joining=null;run.JoiningMenu=null;
+            run.Pending=boundary.Action;run.SentAt=now;
+            boundary.Probe?.SetPaused(true);boundary.AutoMenus=menus;boundary.ActiveRecommendations=menus;
+            nextHud=0;
+        }
         if(run.Pending is {} pending)
         {
             if(pending.Exception!=null || pending.State==GameActionState.Canceled){StopPlayback("自动打牌已停止：动作未完成");return;}

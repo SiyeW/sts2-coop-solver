@@ -773,7 +773,8 @@ internal sealed class CombatHud
             stableLiveHistoryRevision=f.LiveHistoryRevision;
             if(f.OpeningChoiceRoute)
                 realtime=SummaryForPlan(realtime,f.Live?presented:null);
-            else if(!f.RouteDiverged && (f.TurnOpeningRoute || f.LiveHold is LiveRouteHold.Settling or LiveRouteHold.WaitingForHost))
+            else if(!f.RouteDiverged && !f.VerifiedPlayback &&
+                (f.TurnOpeningRoute || f.LiveHold is LiveRouteHold.Settling or LiveRouteHold.WaitingForHost))
             {
                 // An animation-time plan can come from the next simulation root.
                 // Keep the last confirmed outcome and proof together until the board is verified.
@@ -827,13 +828,13 @@ internal sealed class CombatHud
         openingRow.CustomMinimumSize=liveRow.CustomMinimumSize=new(0,height);
         bar.ResetSize();
     }
-    internal void TrackHover(Vector2 mouse,bool choosing=false)
+    internal void TrackHover(Vector2 mouse)
     {
         var strip=bar.GetRect();var details=pop.GetRect();
         bool over=strip.HasPoint(mouse);
         if(!over)ignoreHover=false;
         bool within=over || pop.Visible && (details.HasPoint(mouse) || InlineMenus.InGap(mouse,strip,details) || menus.Contains(mouse));
-        bool expand=nativeWindow!=null || !dragging && (pinned || adjustingSlider || choosing || !ignoreHover && within);
+        bool expand=nativeWindow!=null || !dragging && (pinned || adjustingSlider || !ignoreHover && within);
         pop.Visible=expand;
         bool resized=false;
         for(int i=4;i<openingNumbers.Length;i++)
@@ -910,7 +911,7 @@ internal sealed class CombatHud
         var history=f.Live && !f.Hidden?battleRecord:null;
         if(choosing && !choiceActive && !route.HistorySelected)route.FollowCurrentRound();
         choiceActive=choosing;
-        TrackHover(mouse,choosing);
+        TrackHover(mouse);
         indicator.Modulate=(nativeWindow?.AlwaysOnTop??pinned)?Accent:new Color(.69f,.75f,.77f,.75f);
         if(!pop.Visible)menus.Close();
         if(!pop.Visible)
@@ -939,7 +940,7 @@ internal sealed class CombatHud
             if(history==null)route.CloseOverview();
             graph.Clear();
         }
-        bool showCharts=chartsOpen && !f.Hidden && !choosing;
+        bool showCharts=chartsOpen && !f.Hidden;
         head.CustomMinimumSize=new(0,showCharts?chartHeaderHeight:0);
         string? status=f.State=="主机已关闭广播"?Ui.Text("extra.host_disabled"):
             hostUnavailable || f.Live && (f.LiveHold is LiveRouteHold.WaitingForHost or LiveRouteHold.WaitingForPayload)
@@ -1083,6 +1084,7 @@ internal sealed class CombatHud
             if(!showCharts && nativeWindow.MinSize!=minimum)nativeWindow.MinSize=minimum;
             pop.Position=new(0,panelTop);
             route.SizeForWidth(root.Size.X-panelStyle.GetMinimumSize().X);
+            warnings.SizeForWidth(root.Size.X-panelStyle.GetMinimumSize().X);
             pop.Size=new(showCharts?Math.Min(root.Size.X,chartWidth):root.Size.X,Math.Max(0,root.Size.Y-pop.Position.Y));
         }
         else
@@ -1096,6 +1098,7 @@ internal sealed class CombatHud
             float width=Math.Min(root.Size.X,showCharts?chartWidth:overview?
                 Math.Max(overviewWidth,desiredWidth):Math.Min(desiredWidth,Math.Max(DetailsWidth,roomToRight)));
             route.SizeForWidth(width-panelStyle.GetMinimumSize().X);
+            warnings.SizeForWidth(width-panelStyle.GetMinimumSize().X);
             var items=col.GetChildren().OfType<Control>().Where(control=>control.Visible).ToArray();
             float desired=items.Sum(control=>ReferenceEquals(control,graph.Panel)?graph.ContentHeight:
                 ReferenceEquals(control,route.Scroll)?route.ContentHeight:ReferenceEquals(control,progress.Panel)?

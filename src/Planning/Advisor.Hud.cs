@@ -422,7 +422,7 @@ internal sealed partial class Advisor
         var party=plan?.Party??Array.Empty<HudSeat>();
         if(side.Follow && party.Length!=0)
             party=BattleParty(party,side.livePosition?.PastRevives);
-        bool advancing=side.Follow && side.roundAdvance?.Input!=null;
+        var forecast=side.Follow?side.ForecastMenu:null;
         long work=current?side.meter.Actions:0;
         if(side.Follow && ReferenceEquals(side.board,room) && side.root!=null)
             work=side.meter.Actions;
@@ -436,8 +436,19 @@ internal sealed partial class Advisor
             snapshot!.Result?.Ending is {Verified:true} evaluated && displayed.Victory==evaluated.Victory &&
             RouteComparison.Compare(displayed,evaluated)==0;
         bool supportedLoss=sameResult && plan is {Risks.Length:0};
-        long rate=side.meter.Rate(now,side.running && (current || advancing && side.followWanted && !SelectingHand) &&
+        bool advancing=side.Follow && side.followWanted && side.activeTime.IsRunning &&
+            ReferenceEquals(side.board,room) && !SelectingHand;
+        // Separation can leave the opening meter attached until the first live
+        // root is bound. A second, inactive sample would erase its rate window.
+        long rate=side.Follow && ReferenceEquals(side.meter,meter)?0:
+            side.meter.Rate(now,side.running && (current || advancing) &&
             side.engine?.IsExhausted!=true && !waiting);
+        if(forecast?.Probe is {} probe)
+        {
+            work=forecast.MenuMeter.Actions;
+            waiting=side.followWanted && Memory.Waiting();
+            rate=forecast.MenuMeter.Rate(now,side.followWanted && !probe.Finished && !waiting);
+        }
         var lossBounds=sameRoot?snapshot!.LossBounds:default;
         return new HudBest(work,pv,rate,
             RouteTurnClock.Current(room),plan?.End,party,
@@ -451,7 +462,7 @@ internal sealed partial class Advisor
             ProofCoverage:sameResult?snapshot!.ProofCoverage:null,Goal:plan?.BattleGoal??plan?.Goal)
             {AnyPotionLossFloor=lossBounds.AnyPotion,NoPotionLossFloor=lossBounds.NoPotion,
                 HpLossProven=lossBounds.AnyPotion>0 && ProvesHpLoss(ending,plan,lossBounds.AnyPotion),
-                WorkPending=side.Follow && searchEnabled && side.running && !waiting &&
+                WorkPending=forecast?.Probe!=null?forecast.MenuMeter.WorkPending:side.Follow && searchEnabled && side.running && !waiting &&
                 (side.meter.WorkPending || current && !ReferenceEquals(side.boundRoot,side.root)) &&
                 side.engine?.IsExhausted!=true};
     }
@@ -699,7 +710,8 @@ internal sealed partial class Advisor
                             Potions=seat.Potions+(exchange?.UsedPotions(seat.Id)??0)+DeathSaves.AutomaticBottles(liveAdvisor?.livePosition?.PastRevives,seat.Id)}).ToArray()
                             ??Array.Empty<HudSeat>();
                         liveRow=liveRow with {Visits=pending.MenuMeter.Actions,
-                            Rate=pending.MenuMeter.Rate(now,searchEnabled && pending.Probe!=null && !Memory.Waiting()),
+                            Rate=pending.MenuMeter.Rate(now,searchEnabled && SearchCapacity.OpeningPercent<100 &&
+                                pending.Probe is {Finished:false} && !Memory.Waiting()),
                             Party=party,Pv=null,Round=routeTurn,End=display?.End,Outcome=display?.Outcome??"",
                             Discovered=display!=null && pending.Rendered is {} line?Compact(line.FoundAt):null,
                             MemoryWaiting=searchEnabled && Memory.Waiting(),Checking=false,Exhausted=false,MinimumLossProven=false,ZeroLossProven=false,
@@ -727,8 +739,13 @@ internal sealed partial class Advisor
                             pending.PotionRows.FirstOrDefault(option=>ReferenceEquals(option.Value.Result.Hud,menuPlan))?.Value.Line;
                         if(line is {Ending.Verified:true})dependencyGraphs.Track(menuPlan,choiceRoot,line);
                     }
-                    bool diverged=earlyEndDeparture || liveSide.routeDiverged && livePlan==null && pending==null;
-                    if(earlyEndDeparture && !frame.Hidden)
+                    // The skipped action remains in the battle record. A verified
+                    // continuation through the actual end-turn menu is already new.
+                    bool awaitingReplacement=earlyEndDeparture &&
+                        pending is not {Action:MegaCrit.Sts2.Core.GameActions.EndPlayerTurnAction,
+                            Rendered.HasVerifiedRoute:true,Display:not null,ActiveRecommendations.Length:>0};
+                    bool diverged=awaitingReplacement || liveSide.routeDiverged && livePlan==null && pending==null;
+                    if(awaitingReplacement && !frame.Hidden)
                         frame=frame.HoldLive(LiveRouteHold.Settling) with {EarlyEndDeparture=true};
                     if(diverged && frame.Realtime is {} departed)
                         frame=frame with {Plan=live?null:frame.Plan,Realtime=departed.WithoutRoute()};
@@ -834,7 +851,7 @@ internal sealed partial class Advisor
             UpdateCombatHighlights(room,net.NetId,routeTurn,nativeSettled);
             var record=BattleRecord(room,routeTurn,nativeSettled,FollowingHost?hudFrame.BattleDeviations:null);
             bool solo=net.Type==NetGameType.Singleplayer;
-            bool available=solo && canSolve && PlaybackSelection()!=null;
+            bool available=solo && (canSolve && PlaybackSelection()!=null || PlaybackMenu()!=null);
             if(window is {IsShown:true,Panel:{} detached})
             {
                 detached.SetPlayback(solo,playback!=null,available);

@@ -22,6 +22,21 @@ internal sealed class SearchWarnings
 
     private void Fit()=>Panel.CustomMinimumSize=new(0,Math.Clamp(rows.GetCombinedMinimumSize().Y,21,104));
 
+    // Seed wrapping with the actual column width before the first container sort.
+    internal void SizeForWidth(float width)
+    {
+        if(!Panel.Visible)return;
+        float room=width-Panel.GetVScrollBar().GetCombinedMinimumSize().X-Panel.GetThemeStylebox("panel").GetMinimumSize().X;
+        foreach(var row in rows.GetChildren().OfType<HBoxContainer>())
+        {
+            var label=row.GetChild<Label>(-1);
+            float inset=row.GetChildCount()>1?row.GetChild<Control>(0).GetCombinedMinimumSize().X+row.GetThemeConstant("separation"):0;
+            float target=Math.Max(1,Mathf.Floor(room-inset));
+            if(!Mathf.IsEqualApprox(label.Size.X,target))label.Size=new(target,label.Size.Y);
+        }
+        Fit();
+    }
+
     internal void Set(HudFrame frame,string? status,string? graphStatus)
     {
         var input=(frame,status,graphStatus,Ui.Language);

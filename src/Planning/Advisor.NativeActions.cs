@@ -192,6 +192,7 @@ internal sealed partial class Advisor
     private sealed class PendingHand(GameAction action,KernelSession? root,Move? move,KernelChoice[] choices)
     {
         internal GameAction Action=action;
+        internal int LossAtStart;
         internal KernelSession? Root=root;
         internal Move? Move=move;
         internal KernelChoice[] Choices=choices;
@@ -199,6 +200,7 @@ internal sealed partial class Advisor
         internal string? CompactError;
         internal readonly SimulationMeter MenuMeter=new();
         internal HandChoiceProbe? Probe;
+        internal bool CheckingForecast;
         internal InteractiveSearch.Line? LastMenuLine;
         internal PotionRoute<DisplayedPotion>[] PotionRows=System.Array.Empty<PotionRoute<DisplayedPotion>>();
         internal object? LastOptions;
@@ -206,10 +208,11 @@ internal sealed partial class Advisor
             (NativeAutoMenu.Offer Offer,NativeAutoMenu.ConfirmedAnswer? Answer)> observedMenus=new();
         internal BattleExchange? Battle;
         internal BattleExchange.Position? Before;
-        internal void StartProbe(SearchMemoryBudget memory)
+        internal void UpdateProbe(bool enabled,SearchMemoryBudget memory)
         {
-            if(Probe==null && Root!=null && Move!=null)
+            if(enabled && Probe==null && Root!=null && Move!=null)
             {
+                Before=Battle?.Current(SlCache.Witness(Root));
                 var known=observedMenus.ToArray();
                 if(System.Environment.GetEnvironmentVariable("COOP_BATCH_EVENTS")!=null)
                     RouteTrace.Write("menu_search_root",new {
@@ -219,6 +222,7 @@ internal sealed partial class Advisor
                 Probe=new(Root,Move,MenuMeter,memory,Compact,CompactError,
                     known.Length==0?null:choices=>MatchesObservedMenus(known,choices),Battle,Before);
             }
+            else Probe?.SetPaused(!enabled);
         }
         internal InteractiveSearch.Line? Rendered;
         internal HudPlan? Display;
@@ -255,8 +259,9 @@ internal sealed partial class Advisor
         {
             var menu=MenuPosition(key);
             if(observedMenus.TryGetValue(menu,out var old) && (old.Answer!=null || old.Offer.Same(offer)))return;
+            bool firstForecast=Action is EndPlayerTurnAction && observedMenus.Count==0 && Probe!=null;
             observedMenus[menu]=(offer,null);
-            RefreshMenuSearch();
+            RefreshMenuSearch(firstForecast);
         }
 
         internal NativeAutoMenu.ConfirmedAnswer? ReadAnswer((ulong Owner,uint Id) key,NetPlayerChoiceResult result) =>
@@ -268,9 +273,10 @@ internal sealed partial class Advisor
             RefreshMenuSearch();
         }
 
-        private void RefreshMenuSearch()
+        internal void RefreshMenuSearch(bool keepForecast=false)
         {
-            Probe?.Cancel();Probe=null;
+            CheckingForecast=keepForecast;
+            if(!keepForecast){Probe?.Cancel();Probe=null;}
             PotionRows=System.Array.Empty<PotionRoute<DisplayedPotion>>();LastOptions=null;
             if(!Accepts(Choices))Choices=System.Array.Empty<KernelChoice>();
             if(Choices.Length==0)Inherited=null;
@@ -469,6 +475,7 @@ internal sealed partial class Advisor
                 Godot.GD.Print($"[ChoiceCheck] end capture round={room?.RoundNumber} seat={action.OwnerId} source={source?.TurnNumber} move={move?.Kind}");
             if(source!=null && move!=null && room!=null)
             {
+                pending.LossAtStart=PastLoss(action.OwnerId);
                 turnStartPending?.Probe?.Cancel();turnStartPending=pending;turnStartRoom=room;
                 if(previous is not {Ending.Verified:true} && view.shownLine is {Ending.Verified:true} verified)
                     previous=verified;
@@ -530,15 +537,19 @@ internal sealed partial class Advisor
                 continue;
             }
             bool wantProbe=!FollowingHost && searchEnabled && SearchCapacity.OpeningPercent<100 && !manuallyPaused;
-            if(wantProbe && s.Probe==null && s.Root!=null && s.Move!=null)
-            {
-                s.Before=s.Battle?.Current(SlCache.Witness(s.Root));
-                s.StartProbe(Memory);
-            }
-            s.Probe?.SetPaused(!wantProbe);
+            s.UpdateProbe(wantProbe,Memory);
             var answer=s.Probe?.Latest;
             var menuSide=sharedOpening?this:liveAdvisor!;
             var offers=s.Probe?.Options??System.Array.Empty<PotionRoute<InteractiveSearch.Line>>();
+            // A forecast has not seen the native offer yet. Check every publication,
+            // including potion alternatives, before it can replace a displayed route.
+            if(s.CheckingForecast && (answer!=null && !s.Accepts(answer.Choices) ||
+                !ReferenceEquals(s.LastOptions,offers) && offers.Any(o=>!s.Accepts(HandChoiceProbe.FirstChoices(o.Value)))))
+            {
+                s.RefreshMenuSearch();
+                s.UpdateProbe(wantProbe,Memory);
+                continue;
+            }
             if(s.Root!=null && (!ReferenceEquals(s.LastOptions,offers) || !ReferenceEquals(s.LastMenuLine,s.Rendered)) &&
                 CombatManager.Instance.DebugOnlyGetState() is {} choiceRoom)
             {

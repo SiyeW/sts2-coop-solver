@@ -226,14 +226,15 @@ internal sealed class PackedGameplaySearch
         {UnsupportedAction=team?.UnsupportedAction??coverage.UnsupportedReasons.FirstOrDefault()};
     }
 
-    internal static Hot.HotRootBundle? AdvanceRound(Input input,int seat)
+    internal static Hot.HotRootBundle? AdvanceRound(Input input,int seat,out bool needsChoice)
     {
         var before=input.Root.HotRoot;
         var state=before.RootState;
         var cold=before.RootCold;
         var result=Hot.HotCombatEngine.Step(ref state,ref cold,before.Rules,new Hot.HotExecScratch(),
             Hot.HotAction.EndTurn(checked((byte)seat)));
-        if(!result.Executed || result.NeedsChoice || result.Outcome!=Hot.HotCombatOutcome.Ongoing ||
+        needsChoice=result.NeedsChoice;
+        if(!result.Executed || needsChoice || result.Outcome!=Hot.HotCombatOutcome.Ongoing ||
             state.PlayerTurnNumber<=before.RootState.PlayerTurnNumber || Hot.HotCombatEngine.HasPendingTurnSetup(state))
             return null;
         if(cold?.Team is {} team && before.RootCold?.Team is {} original && team.HasPotionAccounting)

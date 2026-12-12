@@ -193,6 +193,7 @@ internal sealed partial class Advisor(SceneTree tree)
         if(root!=null && exchange?.TakeLine() is {} promoted)RenderLine(promoted with {FoundAt=meter.Actions+exchange.ConnectedWork});
         if(root!=null && ReferenceEquals(board,live))UpdateTree(playing,wantOpening!=running);
         wantLive &= searchEnabled;
+        if(!wantLive)liveSide.ForecastMenu?.Probe?.SetPaused(true);
         if(!wantLive && liveSide.running)
         {
             liveSide.running=false;liveSide.activeTime.Stop();liveSide.engine?.Pump(false);

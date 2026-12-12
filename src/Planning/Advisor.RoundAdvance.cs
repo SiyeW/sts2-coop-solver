@@ -16,6 +16,7 @@ internal sealed partial class Advisor
     {
         internal readonly PendingHand Boundary=boundary;
         internal volatile RoundPosition? Position;
+        internal volatile bool NeedsChoice;
         internal volatile bool Cancelled;
         internal PackedGameplaySearch.Input? Input;
         internal InteractiveSearch.Line? Displayed;
@@ -41,13 +42,24 @@ internal sealed partial class Advisor
             if(advance.Cancelled)return;
             try
             {
+                var packed=PackedGameplaySearch.AdvanceRound(input,move.Seat,out bool needsChoice);
+                if(needsChoice)
+                {
+                    advance.NeedsChoice=true;
+                    return;
+                }
+                if(packed==null || advance.Cancelled)return;
                 var next=source.ForkForReplay();
                 var end=new KernelTeamSearch.Action(source.Party[move.Seat],null,null,EndTurn:true);
-                if(!next.ForecastCausal(end,int.MaxValue,out _,out var resolved) ||
-                    resolved.TurnStartChoices is not {StartsPlayerPhase:true,Choices.Count:0} ||
+                if(!next.ForecastCausal(end,int.MaxValue,out _,out var resolved))return;
+                if(resolved.TurnStartChoices is {Choices.Count:>0})
+                {
+                    advance.NeedsChoice=true;
+                    return;
+                }
+                if(resolved.TurnStartChoices is not {StartsPlayerPhase:true} ||
                     next.TurnNumber<=source.TurnNumber || next.HasTerminal || !next.CanFork ||
                     RouteDependencies.HasReplayRisk(next) || next.ProjectionDifferences.Count!=0 ||
-                    PackedGameplaySearch.AdvanceRound(input,move.Seat) is not {} packed ||
                     packed.RootState.PlayerTurnNumber!=next.TurnNumber || source.ObservedBattleActivity==null ||
                     PackedGameplaySearch.AdvancedPositionDifference(packed,next)!=null)
                     return;
@@ -125,11 +137,19 @@ internal sealed partial class Advisor
             PotionsUsedSoFar=allPotions.Length,PotionIdsUsedSoFar=allPotions},seats);
     }
 
-    private void ClearRoundAdvance()
+    private PendingHand? ForecastMenu=>roundAdvance is {NeedsChoice:true,Boundary.AutoMenus:null} advance
+        ?advance.Boundary:null;
+
+    private void ClearRoundAdvance(bool handingOffMenu=false)
     {
         if(roundAdvance is not {} advance)return;
         roundAdvance=null;
         advance.Cancelled=true;
+        if(!handingOffMenu && advance.NeedsChoice)
+        {
+            advance.Boundary.Probe?.Cancel();
+            advance.Boundary.Probe=null;
+        }
         if(advance.Input!=null && ReferenceEquals(boundRoot,advance.Position?.Root))
         {
             engine?.Pump(false);
@@ -146,6 +166,15 @@ internal sealed partial class Advisor
         {
             ClearRoundAdvance();
             return false;
+        }
+        if(ForecastMenu is {} menu)
+        {
+            // Search only continuations of the committed end action. The actual
+            // offer is checked before any of these choices reach the player.
+            engine?.Pump(false);
+            activeTime.Stop();
+            menu.UpdateProbe(followWanted,controller.Memory);
+            return true;
         }
         if(!followWanted || controller.Memory.Waiting(active:true) || advance.Position is not {} next)return false;
 

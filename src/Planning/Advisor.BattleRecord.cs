@@ -21,6 +21,7 @@ internal sealed partial class Advisor
         internal readonly int Number=number;
         internal readonly List<RecordedEntry> Actions=new();
         internal readonly int[] Loss=new int[partySize],Damage=new int[partySize];
+        internal int UnassignedDamage;
         internal int[]? Hp;
         internal int EnemyHp;
     }
@@ -170,14 +171,32 @@ internal sealed partial class Advisor
         recordedInputs.Add(action,new(round,move,expected,followed,beforeReady));
     }
 
-    private void RecordBattlePick(GameAction action,Player player,NativeAutoMenu.ConfirmedAnswer answer,KernelChoice? choice)
+    private void RecordBattlePick(PendingHand source,uint id,Player player,NativeAutoMenu.ConfirmedAnswer answer,KernelChoice? choice)
     {
-        if(recordRoom==null || !recordedInputs.TryGetValue(action,out var pending))return;
+        if(recordRoom==null)return;
         int seat=recordRoom.Players.ToList().FindIndex(p=>p==player)+1;
         if(seat<=0)return;
         var cards=answer.Slots.Select(slot=>answer.Offered.Cards[slot]).Select(card=>
             CardPresentation.Capture(card,KernelSession.LiveCardStateKey(card))).ToArray();
-        pending.Picks.Add(new(seat,cards,HudPick.IsDiscard(choice),HudPick.Describe(choice)));
+        var pick=new HudPick(seat,cards,HudPick.IsDiscard(choice),HudPick.Describe(choice));
+        // Turn-start receipts arrive after EndTurn was removed from recordedInputs.
+        // nativeChoices.Remove consumes each receipt exactly once, even on autoplay.
+        if(ReferenceEquals(source,turnStartPending) && ReferenceEquals(recordRoom,turnStartRoom) &&
+            !source.EndMenus.Contains((player.NetId,id)) && source.Root is {} before)
+        {
+            int number=Math.Max(before.TurnNumber+1,RouteTurnClock.Current(recordRoom));
+            CloseRecordedRound(recordRoom,number);
+            var round=recordedRounds.LastOrDefault(r=>r.Number==number);
+            if(round==null)
+            {
+                round=new(number,recordRoom.Players.Count);
+                recordedRounds.Add(round);
+            }
+            round.Actions.Add(new(new(new(seat-1,HudMoveKind.Choice,Picks:[pick]),0,null,null,null)));
+            ReadRecordedHp(recordRoom,round);
+        }
+        else if(recordedInputs.TryGetValue(source.Action,out var pending))pending.Picks.Add(pick);
+        else return;
         battleRecord=null;
     }
 
@@ -275,15 +294,19 @@ internal sealed partial class Advisor
         int dealt=0;
         foreach(var hit in entries.Skip(recordHistory).OfType<DamageReceivedEntry>())
         {
+            var owner=hit.Dealer?.Player??hit.Dealer?.PetOwner??hit.CardSource?.Owner;
+            int damage=hit.Result.BlockedDamage+hit.Result.UnblockedDamage;
+            bool credited=false;
             for(int seat=0;seat<room.Players.Count;seat++)
             {
                 var player=room.Players[seat];
                 if(hit.Receiver==player.Creature)round.Loss[seat]+=hit.Result.UnblockedDamage;
-                if(hit.Receiver.Side!=CombatSide.Enemy || (hit.Dealer?.Player??hit.Dealer?.PetOwner??hit.CardSource?.Owner)!=player)continue;
-                int damage=hit.Result.BlockedDamage+hit.Result.UnblockedDamage;
+                if(hit.Receiver.Side!=CombatSide.Enemy || owner!=player)continue;
+                credited=true;
                 round.Damage[seat]+=damage;
                 if(seat==actor)dealt+=damage;
             }
+            if(!credited && hit.Receiver.Side==CombatSide.Enemy && damage>0)round.UnassignedDamage+=damage;
         }
         recordHistory=entries.Count();
         return dealt;
@@ -338,7 +361,8 @@ internal sealed partial class Advisor
             playerNames.ElementAtOrDefault(i)??$"P{i+1}",player.Character.Title.GetFormattedText(),null,null,false,false,null,
             Color:CharacterInk(player.Character))).ToArray();
         return battleRecord=new(party,rounds.OrderBy(r=>r.Number).Select(r=>new HudBattleRound(r.Number,
-            new(r.Number,r.Loss.ToArray(),r.Hp??Array.Empty<int>(),r.Damage.ToArray(),EnemyHp:r.EnemyHp,IncludesBlockDamage:true),
+            new(r.Number,r.Loss.ToArray(),r.Hp??Array.Empty<int>(),r.Damage.ToArray(),EnemyHp:r.EnemyHp,IncludesBlockDamage:true,
+                UnassignedDamage:r.UnassignedDamage>0?new Dictionary<int,int>{{-1,r.UnassignedDamage}}:null),
             r.Actions.Select(action=>FromHost(action.View)).Concat(awaitingChoice[r.Number].Select(input=>new HudRecordedAction(
                 input.Picks.Count==0?input.Move:input.Move with {Picks=input.Picks.ToArray()},
                 0,null,null,input.Followed?null:input.Expected))).ToArray())).ToArray());

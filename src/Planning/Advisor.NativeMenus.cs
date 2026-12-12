@@ -340,7 +340,7 @@ internal sealed partial class Advisor
             routeTurn==pending.Root?.TurnNumber)
             pending.EndMenus.Add(key);
         nativeChoices[key]=pending;
-        if(ReferenceEquals(pending,turnStartPending))liveAdvisor?.ClearRoundAdvance();
+        if(ReferenceEquals(pending,turnStartPending))liveAdvisor?.ClearRoundAdvance(handingOffMenu:true);
         if(!pending.ObservedMenus.Contains(key))pending.ObservedMenus.Add(key);
         if (reservingOffers.TryGetValue(player.NetId,out var observed))
             pending.ObserveOffer(key,observed);
@@ -374,6 +374,9 @@ internal sealed partial class Advisor
         }
         if(!nativeChoices.Remove(key,out var pending))return;
         var observedAnswer=pending.ReadAnswer(key,result);
+        if(playback is {Choices.Count:0} run && ReferenceEquals(run.Pending,pending.Action) &&
+            ReferenceEquals(pending,turnStartPending) && !pending.EndMenus.Contains(key) && hudRoom!=null)
+            run.AnsweredRound=RouteTurnClock.Current(hudRoom);
         CheckVisibleChoice(pending,player,id,result,observedAnswer);
         RecordConfirmedMenu(pending,key,player,result,observedAnswer);
         // Future prompts in this same action can only use the choices already made.
@@ -394,6 +397,7 @@ internal sealed partial class Advisor
             (prompt.NativeChoiceId==null || prompt.NativeChoiceId==id) && prompt.Actor==pending.Action.OwnerId && (pending.Action switch
             {
                 PlayCardAction card=>prompt.CardId==card.CardModelId.Entry,
+                EndPlayerTurnAction=>prompt.Contract?.Timing=="PlayerTurnStart",
                 UsePotionAction potion=>prompt.Potion==HudName.From(pending.Potion?.Title) &&
                     prompt.Slot==checked((int)potion.PotionIndex),
                 _=>false
@@ -412,7 +416,7 @@ internal sealed partial class Advisor
     {
         var expected=VisibleChoice(pending,player,id);
         if(answer!=null)
-            try{RecordBattlePick(pending.Action,player,answer,expected);}
+            try{RecordBattlePick(pending,id,player,answer,expected);}
             catch(System.Exception e) when(e is not System.OutOfMemoryException)
             {Godot.GD.PrintErr("[CoopSolver] Combat record choice: "+e);}
         if(expected==null)return;
@@ -668,16 +672,25 @@ internal sealed partial class Advisor
                 bool beforeNextTurn=pending.EndMenus.Contains(menu);
                 int ordinal=pending.ObservedMenus.TakeWhile(opened=>opened!=menu).Count(opened=>
                     opened.Owner==menu.Owner && pending.EndMenus.Contains(opened)==beforeNextTurn);
-                var choice=active.Length==0?null:pending.AutoMenus!=null?pending.AutoChoice(menu):pending.ActiveRecommendations.Where(pick=>
+                var remaining=(pending.AutoMenus??pending.ActiveRecommendations).Where(pick=>
                     pick.Owner==menu.Owner && IsEndChoice(pick)==beforeNextTurn && pick.Options is {Count:>0})
-                    .ElementAtOrDefault(ordinal);
+                    .Skip(ordinal).ToArray();
+                var choice=active.Length==0?null:remaining.FirstOrDefault();
                 if(choice!=null && !NativeAutoMenu.MatchesVisibleOffer(choice))choice=null;
                 if(choice==null && potionName==null && action is not PlayCardAction)continue;
+                // Only the first choice is actionable. Keep the rest of this player's
+                // sequence visible until the corresponding native menus are answered.
+                HudPick[]? following=null;
+                if(choice!=null && remaining.Length>1)
+                {
+                    int seat=room.Players.ToList().FindIndex(p=>p.NetId==menu.Owner)+1;
+                    following=remaining.Skip(1).Select(pick=>HudPick.From(seat,pick)).ToArray();
+                }
                 prompts.Add(new(action.OwnerId,menu.Owner,potionName,potion==null?-1:checked((int)potion.PotionIndex),
                     choice==null?null:ChoiceCards(choice,live:true),HudPick.IsDiscard(choice),
                     potion?.State==GameActionState.Finished || action is PlayCardAction && ReferenceEquals(routeInputInFlight,action),
                     choice,(action as PlayCardAction)?.CardModelId.Entry,
-                    choice==null?null:ChoiceLayout.For(choice),NativeChoiceId:menu.Id));
+                    choice==null?null:ChoiceLayout.For(choice),NativeChoiceId:menu.Id,FollowingPicks:following));
             }
         }
         if(openingMenuDisplay?.Menus is {} opening)
