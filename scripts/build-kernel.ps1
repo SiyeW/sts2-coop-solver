@@ -5,6 +5,7 @@ param(
     [Parameter(Mandatory, ParameterSetName = 'Source')][switch]$StageOnly,
     [string]$RitsuLibSharedDir,
     [string]$UpstreamSource,
+    [ValidateSet('stable', 'beta')][string]$Profile = 'beta',
     [string]$CompatibilityPatch,
     [string]$Dotnet = 'dotnet',
     [string]$OutputDir
@@ -21,10 +22,9 @@ function Invoke-KernelGit([string]$Repository, [string[]]$CommandArgs) {
 }
 
 $patchDirectory = Join-Path $project 'vendor/patches'
-$Profile = 'beta'
 $extraPatch = if ($CompatibilityPatch) { (Resolve-Path -LiteralPath $CompatibilityPatch).Path }
 $patches = @(Join-Path $patchDirectory 'coopbots-common.patch')
-$patches += Join-Path $patchDirectory 'coopbots-beta-0.114.patch'
+if ($Profile -eq 'beta') { $patches += Join-Path $patchDirectory 'coopbots-beta-0.114.patch' }
 $patches += Join-Path $patchDirectory 'coopbots-compact-only.patch'
 $patches += Join-Path $patchDirectory 'coopbots-progressive-preview.patch'
 $patches += Join-Path $patchDirectory 'coopbots-combat-equivalence.patch'
@@ -42,7 +42,7 @@ $patches += Join-Path $patchDirectory 'coopbots-observed-opening-choice.patch'
 $patches += Join-Path $patchDirectory 'coopbots-party-reflection-hit.patch'
 $patches += Join-Path $patchDirectory 'coopbots-search-process.patch'
 $patches += Join-Path $patchDirectory 'coopbots-bowlbug-stun.patch'
-$patches += Join-Path $patchDirectory 'coopbots-bowlbug-stun-beta.patch'
+if ($Profile -eq 'beta') { $patches += Join-Path $patchDirectory 'coopbots-bowlbug-stun-beta.patch' }
 $patches += Join-Path $patchDirectory 'coopbots-required-choice-identity.patch'
 $patches += Join-Path $patchDirectory 'coopbots-frozen-turn-modifiers.patch'
 $patches += Join-Path $patchDirectory 'coopbots-draw-orb-replay.patch'
@@ -79,26 +79,28 @@ $patches += Join-Path $patchDirectory 'coopbots-predicted-back-attack-powers.pat
 $patches += Join-Path $patchDirectory 'coopbots-before-hand-draw-returning-cards.patch'
 $patches += Join-Path $patchDirectory "coopbots-returning-card-history-$Profile.patch"
 $patches += Join-Path $patchDirectory 'coopbots-replay-combat-predicates.patch'
-$patches += Join-Path $patchDirectory 'coopbots-captured-party-evidence.patch'
+if ($Profile -eq 'beta') { $patches += Join-Path $patchDirectory 'coopbots-captured-party-evidence.patch' }
+else { $patches += Join-Path $patchDirectory 'coopbots-captured-party-evidence-stable.patch' }
 $patches += Join-Path $patchDirectory 'coopbots-departed-slow-counter.patch'
 $patches += Join-Path $patchDirectory 'coopbots-rally-party-block.patch'
 $patches += Join-Path $patchDirectory 'coopbots-cacophony-draw-reset.patch'
 $patches += Join-Path $patchDirectory 'coopbots-team-cacophony.patch'
-$patches += Join-Path $patchDirectory 'coopbots-beta-0.115.patch'
+if ($Profile -eq 'beta') { $patches += Join-Path $patchDirectory 'coopbots-beta-0.115.patch' }
 $patches += Join-Path $patchDirectory 'coopbots-batch-transform-order.patch'
 $patches += Join-Path $patchDirectory 'coopbots-foul-potion-combat.patch'
 $patches += Join-Path $patchDirectory 'coopbots-one-for-all-downed.patch'
 $patches += Join-Path $patchDirectory 'coopbots-inactive-player-powers.patch'
 $patches += Join-Path $patchDirectory 'coopbots-party-vital-spark.patch'
 $patches += Join-Path $patchDirectory 'coopbots-reattach-batch-death.patch'
-$patches += Join-Path $patchDirectory 'coopbots-calamity-card-state.patch'
-$patches += Join-Path $patchDirectory 'coopbots-115-mechanics.patch'
-$patches += Join-Path $patchDirectory 'coopbots-115-storm-state.patch'
+if ($Profile -eq 'beta') { $patches += Join-Path $patchDirectory 'coopbots-calamity-card-state.patch' }
+if ($Profile -eq 'beta') { $patches += Join-Path $patchDirectory 'coopbots-115-mechanics.patch' }
+if ($Profile -eq 'beta') { $patches += Join-Path $patchDirectory 'coopbots-115-storm-state.patch' }
 $patches += Join-Path $patchDirectory 'coopbots-search-time-slices.patch'
-$patches += Join-Path $patchDirectory 'coopbots-115-turn-selections.patch'
-$patches += Join-Path $patchDirectory 'coopbots-115-opening-menu.patch'
+if ($Profile -eq 'beta') { $patches += Join-Path $patchDirectory 'coopbots-115-turn-selections.patch' }
+if ($Profile -eq 'beta') { $patches += Join-Path $patchDirectory 'coopbots-115-opening-menu.patch' }
 $patches += Join-Path $patchDirectory 'coopbots-managed-workshop.patch'
 $patches += Join-Path $patchDirectory 'coopbots-between-wave-compaction.patch'
+if ($Profile -eq 'stable') { $patches += Join-Path $patchDirectory 'coopbots-stable-block-handler.patch' }
 if ($extraPatch) { $patches += $extraPatch }
 
 $kernelProject = 'src/CoopBots.Kernel/CoopBots.Kernel.csproj'
@@ -118,7 +120,12 @@ function Get-KernelTree([string]$Repository, [string]$Base, [string[]]$PatchFile
             Invoke-KernelGit $Repository @('add', '-A')
         } else {
             foreach ($file in $PatchFiles) {
-                Invoke-KernelGit $Repository @('apply', '--cached', $file)
+                $apply = @('apply', '--cached')
+                if ($Profile -eq 'stable' -and (Split-Path -Leaf $file) -eq 'coopbots-managed-workshop.patch') {
+                    # CardInstanceState is part of the beta-only Calamity implementation.
+                    $apply += '--exclude=src/CoopBots.Kernel/Vendor/Engine/Common/CardInstanceState.cs'
+                }
+                Invoke-KernelGit $Repository ($apply + $file)
             }
         }
         Invoke-KernelGit $Repository @('write-tree')
@@ -132,6 +139,15 @@ function Get-KernelTree([string]$Repository, [string]$Base, [string[]]$PatchFile
 # key identifies that exact tree, independent of patch formatting or file names.
 $expectedTree = Get-KernelTree $UpstreamSource $revision $patches
 $staged = Join-Path $project "work/kernel-source/$Profile-$($expectedTree.Substring(0,16))"
+if ($Profile -eq 'stable' -and $StageOnly -and $OutputDir) {
+    # A private snapshot per build keeps SDK intermediates out of the source tree.
+    $snapshot = New-Item -ItemType Directory -Path $OutputDir -Force
+    $archive = Join-Path $snapshot.FullName "kernel-$expectedTree.zip"
+    Invoke-KernelGit $UpstreamSource @('archive', '--format=zip', "--output=$archive", $expectedTree)
+    try { [IO.Compression.ZipFile]::ExtractToDirectory($archive, $snapshot.FullName) }
+    finally { [IO.File]::Delete($archive) }
+    return $snapshot
+}
 if (!(Test-Path -LiteralPath (Join-Path $staged '.git'))) {
     New-Item -ItemType Directory -Force (Split-Path -Parent $staged) | Out-Null
     $commit = Invoke-KernelGit $UpstreamSource @(
@@ -153,6 +169,7 @@ if (!$OutputDir) { $OutputDir = Join-Path $project 'work/build/kernel' }
 $GameData = (Resolve-Path -LiteralPath $GameData).Path
 $RitsuLibDir = (Resolve-Path -LiteralPath $RitsuLibDir).Path
 $properties = @("-p:STS2DataDir=$GameData", "-p:RitsuLibDir=$RitsuLibDir", '-p:NuGetAudit=false')
+if ($Profile -eq 'stable') { $properties += '-p:DefineConstants=COOPSOLVER_GAME_STABLE' }
 if ($RitsuLibSharedDir) {
     $properties += "-p:RitsuLibSharedDir=$((Resolve-Path -LiteralPath $RitsuLibSharedDir).Path)"
 }

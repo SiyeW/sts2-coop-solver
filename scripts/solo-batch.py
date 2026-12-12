@@ -30,7 +30,7 @@ ERRORS = {
     "playback-unavailable", "search-stalled", "ai-stalled", "harness-error",
 }
 NATIVE_ERRORS = re.compile(
-    r"Unhandled exception|\[ERROR\].*(?:exception|failed to (?:load|initialize|execute)|exception starting)",
+    r"declared min game version .* higher|\[CoopSolver\] Startup failed|Unhandled exception|\[ERROR\].*(?:exception|failed to (?:load|initialize|execute)|exception starting)",
     re.IGNORECASE,
 )
 ADVISOR_VOCAB_MANIFEST_NOISE = re.compile(
@@ -165,6 +165,9 @@ def check_package(game: Path, package: Path):
         payload = f"CoopSolver/compat/{series}/"
         required = ["CoopSolver/CoopSolver.dll", "CoopSolver/CoopSolver.json"]
         manifest = json.loads(archive.read("CoopSolver/CoopSolver.json"))
+        minimum = manifest.get("min_game_version")
+        if minimum and tuple(map(int, release["version"].lstrip("vV").split("."))) < tuple(map(int, minimum.split("."))):
+            raise ValueError(f"Package requires {minimum} or later, game is {release['version']}")
         if manifest.get("extra_dlls"):
             required.extend("CoopSolver/" + name for name in manifest["extra_dlls"])
             if any(item.filename.lower().endswith(".exe") for item in archive.infolist()):
@@ -457,6 +460,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--game", type=Path, required=True)
     parser.add_argument("--package", type=Path, required=True)
+    parser.add_argument("--ritsu", type=Path, help="Use an explicit external RitsuLib directory with an isolated game")
     parser.add_argument("--models", type=Path, default=Path(os.environ["LOCALAPPDATA"]) / "SpireAdvisor" / "models")
     parser.add_argument("--inference-python", type=Path, default=Path.home() / ".spireadvisor/venv/Scripts/python.exe")
     parser.add_argument("--output", type=Path, default=ROOT / "work" / "solo-batch")
@@ -488,6 +492,8 @@ def main():
         check_package(args.game, args.package)
     except (ValueError, zipfile.BadZipFile) as exc:
         parser.error(str(exc))
+    if args.ritsu:
+        args.ritsu = args.ritsu.resolve(strict=True)
     if args.resume:
         if len(args.characters) != 1 or args.runs_per_character != 1:
             parser.error("--resume requires exactly one character and run")

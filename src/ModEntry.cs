@@ -1,3 +1,8 @@
+#if COOPSOLVER_GAME_STABLE
+using System.Linq;
+using MegaCrit.Sts2.Core.Debug;
+using System.Reflection;
+#endif
 using System;
 using Godot;
 using MegaCrit.Sts2.Core.Logging;
@@ -17,8 +22,35 @@ public static class ModEntry
         {
             if(ModManager.State!=ModManagerState.Initialized)return;
             scene.ProcessFrame-=AfterModLoading;
-            try{Advisor.Attach();}
+            try
+            {
+#if COOPSOLVER_GAME_STABLE
+                var release = ReleaseInfoManager.Instance.ReleaseInfo?.Version;
+                if (!Version.TryParse(release?.TrimStart('v', 'V'), out var version) || version.Major != 0)
+                    throw new NotSupportedException("Unsupported game version: " + release);
+                Log.Info("[CoopSolver] Game profile " + release);
+                switch (version.Minor)
+                {
+                    case 111: Advisor.Attach(); break;
+                    case 115: AttachBeta(); break;
+                    default: throw new NotSupportedException("Unsupported game version: " + release);
+                }
+#else
+                Advisor.Attach();
+#endif
+            }
             catch(Exception error){Log.Error("[CoopSolver] Startup failed: "+error);}
         }
     }
+
+#if COOPSOLVER_GAME_STABLE
+    // 0.111 does not load extra_dlls. Resolve the 0.115 planner only on that branch.
+    private static void AttachBeta()
+    {
+        var planner = AppDomain.CurrentDomain.GetAssemblies()
+            .Single(a => a.GetName().Name == "CoopSolver.Planning");
+        var entry = planner.GetType("CoopSolver.Advisor", throwOnError: true)!;
+        entry.GetMethod("Attach", BindingFlags.Public | BindingFlags.Static)!.CreateDelegate<Action>()();
+    }
+#endif
 }

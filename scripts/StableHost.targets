@@ -1,0 +1,13 @@
+<Project>
+  <!-- The 0.111 loader reads only the entry assembly. Compile the stable kernel
+       and planner into it, and let 0.115 load the declared beta libraries. -->
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)../src/ModEntry.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)../src/Planning/**/*.cs"
+             Exclude="$(MSBuildThisFileDirectory)../src/Planning/KernelAccess.cs" />
+    <EmbeddedResource Include="$(MSBuildThisFileDirectory)../src/Planning/locales/*.json">
+      <LogicalName>CoopSolver.Locales.%(Filename)%(Extension)</LogicalName>
+      <WithCulture>false</WithCulture>
+    </EmbeddedResource>
+  </ItemGroup>
+</Project>

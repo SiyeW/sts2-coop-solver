@@ -29,6 +29,7 @@ internal static class ShopAnimationGate
     }
 }
 
+#if !COOPSOLVER_GAME_STABLE
 // SpireAdvisor 1.7.4's observation encoder references removed game members.
 // The isolated runner only requests noncombat decisions.
 public static class AdvisorBindings
@@ -46,3 +47,4 @@ public static class AdvisorBindings
             field?.GetValue(relic) is HashSet<int> paid && paid.Contains(cycle);
     }
 }
+#endif

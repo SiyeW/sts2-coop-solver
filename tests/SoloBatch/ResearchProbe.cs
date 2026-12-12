@@ -151,7 +151,9 @@ public static class ResearchProbe
         if(Environment.GetEnvironmentVariable("COOP_BATCH_INTENTS")!="1" || player.PlayerCombatState==null)return;
         Log("effect",new {round=combatState.RoundNumber,card=id,upgrade=cardPlay.Card.CurrentUpgradeLevel,
             block=player.Creature.Block,hp=player.Creature.CurrentHp,energy=player.PlayerCombatState.Energy,
+#if !COOPSOLVER_GAME_STABLE
             melodies=MegaCrit.Sts2.Core.Commands.MelodyCmd.MelodyCount(player),
+#endif
             powers=player.Creature.Powers.Select(p=>new {id=p.Id.Entry,p.Amount}).ToArray(),
             hand=player.PlayerCombatState.Hand.Cards.Select(c=>c.Id.Entry+(c.IsUpgraded?"+":"")).ToArray(),
             enemies=combatState.Enemies.Select(e=>new {e.CombatId,hp=e.CurrentHp,

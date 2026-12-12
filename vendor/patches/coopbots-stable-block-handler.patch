@@ -1,0 +1,13 @@
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Block/ModifyBlockMultiplicativeMirrors.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Block/ModifyBlockMultiplicativeMirrors.cs
+@@ -46,7 +46,9 @@
+ 
+         registry.Register<PaelsLegion>(HandlePaelsLegion);
+         registry.Register<Vambrace>(HandleVambrace);
+-        registry.Register<MultiplayerScalingModel>(HandleMultiplayerScaling);
++        // Avoid a generated static delegate field typed with the stable-only model.
++        registry.Register<MultiplayerScalingModel>(
++            new Func<MultiplayerScalingModel, ModifyBlockMultiplicativeMirrorContext, decimal>(HandleMultiplayerScaling));
+         registry.Register<UnmovablePower>(HandleUnmovablePower);
+ 
+         return registry;

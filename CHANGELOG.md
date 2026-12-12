@@ -1,5 +1,23 @@
 # 更新记录
 
+## 0.10.52
+
+<div lang="zh-CN">
+
+### 简体中文
+
+- 恢复对稳定版 0.111.1 的支持，与 public-beta 0.115.x 共用同一个安装包。
+
+</div>
+
+<div lang="en">
+
+### English
+
+- Restored support for stable 0.111.1. The same package also supports public-beta 0.115.x.
+
+</div>
+
 ## 0.10.51
 
 <div lang="zh-CN">

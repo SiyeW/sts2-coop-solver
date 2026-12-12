@@ -191,7 +191,9 @@ public static class ResearchProbe
     {
         if(!joined || ended || InCombat() || !ShopAnimationGate.Ready())return false;
         var manager=RunManager.Instance;
+#if !COOPSOLVER_GAME_STABLE
         if(manager.IsChangingRooms)return false;
+#endif
         var player=manager.DebugOnlyGetState()?.Players.FirstOrDefault(p=>p.NetId==local);
         // A native map vote is already a completed input. Further "Travel"
         // clicks while a peer finishes their room trip the solo retry limiter.
