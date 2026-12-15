@@ -36,11 +36,12 @@ internal sealed partial class Advisor
     private readonly PotionSelection openingPotion=new(),livePotion=new();
     private object? potionRoot,lastOffers,lastPromotions,lastSaved;
     private DisplayedPotion? displayedPotion;
-    private static int CompareDisplay(DisplayedPotion a,DisplayedPotion b)=>RouteComparison.CompareRecommendations(
-        a.Result.Ending!,a.Result.Steps,b.Result.Ending!,b.Result.Steps,a.Result.Hud?.Rounds,b.Result.Hud?.Rounds,
-        a.Result.Hud?.BattleGoal??a.Result.Hud?.Goal,b.Result.Hud?.BattleGoal??b.Result.Hud?.Goal);
+    private static int CompareDisplay(DisplayedPotion a,DisplayedPotion b)=>ComparePotionResults(a.Result,b.Result);
+    internal static int ComparePotionResults(OpeningResult a,OpeningResult b)=>RouteComparison.CompareRecommendations(
+        a.Ending!,a.Steps,b.Ending!,b.Steps,a.Hud?.Rounds,b.Hud?.Rounds,
+        a.Hud?.BattleGoal??a.Hud?.Goal,b.Hud?.BattleGoal??b.Hud?.Goal);
 
-    private static PotionCost SavedCost(OpeningResult result)
+    internal static PotionCost SavedCost(OpeningResult result)
     {
         var plan=result.Hud!;var steps=result.Seed!.Steps;
         var bottles=steps.Where(s=>s.Slot>=0).Select(s=>new SpentPotion(s.Seat,s.Id))
@@ -48,10 +49,72 @@ internal sealed partial class Advisor
             .OrderBy(b=>b.Seat).ThenBy(b=>b.Id,StringComparer.Ordinal).ToArray();
         return new(plan.Party.Sum(s=>s.ToEnd??0),result.Ending!.IrreversibleLoss,result.Ending.OutstandingStolenResource,bottles,result.Ending.Victory && plan.Party.Length>1?plan.Party.Count(s=>s.DiesAtEnd):0,plan.Goal){EnemyHp=result.Ending.Victory?null:result.Ending.RemainingEnemyHp};
     }
+    private OpeningResult[] PotionSnapshot()=>root!=null && ReferenceEquals(potionRoot,root)
+        ?potions.Rows.Select(row=>row.Value.Result).Where(result=>result.IsPotionRoute).ToArray()
+        :Array.Empty<OpeningResult>();
+
+    private readonly List<(OpeningResult Route,PausedRoute Job)> potionReplays=new();
+    private void ResetPotionRoot()
+    {
+        foreach(var item in potionReplays)item.Job.Cancelled=true;
+        potionReplays.Clear();
+        potions.Clear();displayedPotion=null;potionRoot=root;lastOffers=lastPromotions=lastSaved=null;
+    }
+
+    private void RestorePotionOptions(string witness,OpeningResult[]? memory=null)
+    {
+        if(root==null || board==null)return;
+        if(!ReferenceEquals(root,potionRoot))ResetPotionRoot();
+        var local=owner??this;
+        var disk=local.localRoutes?.OptionsFor(witness);
+        if(disk==null && memory is not {Length:>0})return;
+        if(savedResult is {IsPotionRoute:true} best)
+            potions.Offer(SavedCost(best),new(best,shownLine),CompareDisplay);
+        foreach(var row in (disk??Array.Empty<OpeningResult>()).Concat(memory??Array.Empty<OpeningResult>()))
+        {
+            if(!row.IsPotionRoute || row.Hud!.Start!=root.TurnNumber ||
+                GoalResult.KindAt(root)!=CombatGoal.None && row.Hud.Goal==null)continue;
+            var restored=RefreshArchivedDisplay(row);
+            potions.Offer(SavedCost(restored),new(restored,null),CompareDisplay);
+        }
+        foreach(var option in potions.Rows)
+        {
+            var row=option.Value.Result;
+            if(ReferenceEquals(row,savedResult) || option.Value.Line!=null)continue;
+            local.dependencyGraphs.Restore(row.Hud!,row.RoundGraphs);
+            potionReplays.Add((row,new PausedRoute(root,null,null,null,null,witness,localSeed:row.Seed)));
+        }
+    }
+
+    private void BindPotionReplays()
+    {
+        for(int i=potionReplays.Count-1;i>=0;i--)
+        {
+            var (route,job)=potionReplays[i];
+            if(!job.Done)continue;
+            potionReplays.RemoveAt(i);
+            if(!ReferenceEquals(job.Root,root) || !potions.Rows.Any(r=>ReferenceEquals(r.Value.Result,route)))continue;
+            var seed=route.Seed!;
+            if(job.Result is not {Ending.Verified:true} line || line.Ending.Victory!=seed.Won ||
+                line.EnemyHp!=seed.EnemyHp || line.EnemyCount!=seed.EnemyCount || line.Bottles!=seed.Bottles ||
+                !line.Hp.SequenceEqual(seed.Hp) || line.Steps.Length!=seed.Steps.Length)
+            {
+                potions.RemoveWhere(value=>ReferenceEquals(value.Result,route));
+                continue;
+            }
+            potions.ReplaceDisplay(value=>ReferenceEquals(value.Result,route)?value with {Line=line}:value);
+            (owner??this).dependencyGraphs.Track(route.Hud!,job.Root,line);
+        }
+    }
+
     private void SyncPotionRoutes()
     {
         if(!ReferenceEquals(root,potionRoot))
-        {potions.Clear();displayedPotion=null;potionRoot=root;lastOffers=lastPromotions=lastSaved=null;}
+        {
+            ResetPotionRoot();
+            if(Follow && capturedWitness!=null)RestorePotionOptions(capturedWitness);
+        }
+        BindPotionReplays();
         if(root==null || board==null)return;
         if(!ReferenceEquals(lastSaved,savedResult))
         {
@@ -59,6 +122,7 @@ internal sealed partial class Advisor
             if(savedResult is {ResourceScoreVersion:>=3,Ending:{Verified:true},Hud:not null,Seed:{Terminal:true}} saved)
                 potions.Offer(SavedCost(saved),new(saved,shownLine),CompareDisplay);
         }
+        var before=potions.Rows;
         DisplayedPotion? upgrade=null;
         void Import(PotionRoute<InteractiveSearch.Line>[]? rows,ref object? seen,bool publish)
         {
@@ -82,6 +146,9 @@ internal sealed partial class Advisor
             Import(snapshot.Options,ref lastOffers,true);
         if(!Follow)Import(exchange?.OpeningOptions,ref lastPromotions,false);
         if(upgrade is {Line:{} line})RenderLine(line,upgrade.Result);
+        else if(!ReferenceEquals(before,potions.Rows) && savedResult is {IsPotionRoute:true} best &&
+            (Follow?capturedWitness:openingWitness) is {} witness && !(owner??this).FollowingHost)
+            QueueRouteArchive(best,witness,!Follow || witness==owner?.openingWitness);
     }
 
     private PotionRoute<DisplayedPotion>[] MenuWithPrefix(PotionRoute<DisplayedPotion>[] rows)

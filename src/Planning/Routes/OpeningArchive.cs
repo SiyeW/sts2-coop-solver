@@ -10,6 +10,9 @@ namespace CoopSolver;
 
 internal sealed record OpeningResult(TerminalRecord? Ending,int Steps,double PartialScore,string Route,string Summary,string[] Risks,HudPlan? Hud=null,SeedRoute? Seed=null,int ResourceScoreVersion=0,HudGraph[]? RoundGraphs=null)
 {
+    internal bool IsPotionRoute=>ResourceScoreVersion>=3 && Ending is {Verified:true} && Hud!=null &&
+        Seed is {Terminal:true} && Seed.Steps.Length==Steps;
+
 
 
     internal bool CanReplaceOpening(OpeningResult? current) =>

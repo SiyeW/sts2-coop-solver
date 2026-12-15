@@ -108,6 +108,7 @@ internal sealed partial class Advisor
 
     private static InteractiveSearch.Line TrimRoundSuffix(InteractiveSearch.Line route,int start,bool requireSameEnding)
         => route with {Steps=route.Steps[start..],Recipes=route.Recipes.Skip(start).ToArray(),
+            TrimmedPotionUses=route.TrimmedPotionUses+route.Steps.Take(start).Count(step=>step.Potion!=null),
             Kills=null,Rounds=null,Formations=null,FirstHp=null,RoundReplay=null,Trail=Array.Empty<KernelPlanningState>(),
             BridgeAfter=0,JoinProof=null,RequireJoin=false,OrderProof=null,RequireSameEnding=requireSameEnding,PackedResult=null};
 

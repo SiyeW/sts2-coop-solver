@@ -1,0 +1,15 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/PlanReplayState.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/PlanReplayState.cs
+@@ -235,5 +235,11 @@
+     {
+         if (expected.Length != native.Cards.Count)
+-            return $"{native.Type} count ({expected.Length}/{native.Cards.Count})";
++        {
++            var reason = $"{native.Type} count ({expected.Length}/{native.Cards.Count})";
++            if (Environment.GetEnvironmentVariable("COOP_BATCH_EVENTS") != null)
++                reason += " expected [" + string.Join(",", expected.Select(c => c.Definition.Entry + "+" + c.Upgrade))
++                    + "] replay [" + string.Join(",", native.Cards.Select(c => c.Preview.Id.Entry + "+" + c.Preview.CurrentUpgradeLevel)) + "]";
++            return reason;
++        }
+         for (int i = 0; i < expected.Length; i++)
+             if (CardDifference(in expected[i], native.Cards[i].Preview) is {} difference)

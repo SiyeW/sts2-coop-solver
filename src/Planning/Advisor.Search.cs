@@ -18,7 +18,7 @@ internal sealed partial class Advisor
         transitionPlan=null;routeDiverged=pendingCheckVisible=pendingInputMatched=false;orderedMove=null;
         ClearRecommendations();
         running=false;
-        root=null;board=null;
+        root=null;board=null;ResetPotionRoot();
         participants=Array.Empty<MegaCrit.Sts2.Core.Entities.Players.Player>();
         activeTime.Reset();
     }

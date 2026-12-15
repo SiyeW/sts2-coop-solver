@@ -162,7 +162,7 @@ internal static class RouteDependencies
         private Creature[] killTargets=Array.Empty<Creature>();
         private KillPath[] provedKills=Array.Empty<KillPath>();
         private ActionReadings? provedReadings;
-        private int visited,spent,checks;
+        private int visited,spent,checks,visitLimit;
         private bool exhausted,tooLarge;
 
 
@@ -174,7 +174,7 @@ internal static class RouteDependencies
         internal Analysis(KernelSession root,IReadOnlyList<KernelTeamSearch.Action> actions,
             IReadOnlyList<TreeStep?> recipes,int budget,SettleRound? settleRound=null)
         {
-            this.root=root;this.actions=actions;this.recipes=recipes;this.budget=budget;this.settleRound=settleRound;
+            this.root=root;this.actions=actions;this.recipes=recipes;this.budget=visitLimit=budget;this.settleRound=settleRound;
             seats=root.Party.Select(p=>p.NetId).ToArray();
             lane=new int[actions.Count];ordinal=new int[actions.Count];
             var lists=seats.Select(_=>new List<int>()).ToArray();
@@ -253,15 +253,35 @@ internal static class RouteDependencies
                 yield break;
             }
             originalCards=root.PlanningState(seats).CardIdentities();
+
+
+
+            if(budget>=512 && actions.Count+1<=budget/4)
+                visitLimit=budget-budget/4;
             for(;;)
             {
                 Conflict? conflict=null;
                 foreach(var tick in Validate(value=>conflict=value))yield return tick;
+                if(exhausted && visitLimit<budget)
+                {
+                    visitLimit=budget;
+                    exhausted=false;
+                    dependencies.Clear();
+
+
+
+                    for(int i=1;i<lane.Length;i++)
+                        if(lane[i-1]!=lane[i])dependencies.Add(new Edge(i-1,i));
+                    conflict=null;
+                    foreach(var tick in Validate(value=>conflict=value))yield return tick;
+                    if(conflict!=null){complete(Fallback(conflict.Reason));yield break;}
+                }
                 if(exhausted){complete(Fallback("达到换序验证预算"));yield break;}
                 if(conflict==null)break;
                 if(ChooseDependency(conflict) is not {} edge){complete(Fallback(conflict.Reason));yield break;}
                 dependencies.Add(edge);
             }
+            visitLimit=budget;
 
 
 
@@ -310,7 +330,7 @@ internal static class RouteDependencies
 
         private bool Replay(KernelSession from,int i,out KernelSession to,out string reason)
         {
-            if(visited>=budget){to=from;exhausted=true;reason="达到验证预算";return false;}
+            if(visited>=visitLimit){to=from;exhausted=true;reason="达到验证预算";return false;}
             visited++;
             var key=(from,i);
             if(replayCache.TryGetValue(key,out var saved))

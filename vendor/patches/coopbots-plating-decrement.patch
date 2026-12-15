@@ -1,0 +1,22 @@
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
+@@ -833,7 +833,9 @@
+         // default. Native overrides (Artifact/Plating/Skittish/Slippery) read
+         // their supplied combat's party size and preserve their distinct rules.
+         bool usesDefault = UsesDefaultPowerScaling.GetOrAdd(power.GetType(), static type =>
+-            type.GetMethod(nameof(PowerModel.GetScaledAmountForMultiplayer))!.DeclaringType == typeof(PowerModel));
++            type.GetMethod(nameof(PowerModel.GetScaledAmountForMultiplayer),
++                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public,
++                null, new[] { typeof(ICombatState), typeof(Creature), typeof(decimal), typeof(Creature), typeof(CardModel) }, null)!.DeclaringType == typeof(PowerModel));
+         decimal scaled = usesDefault
+             ? amount * Players.Count * MultiplayerScalingModel.GetMultiplayerScaling(Encounter, _currentActIndex)
+             : power.GetScaledAmountForMultiplayer(this, applier, amount, target, CurrentPowerCardSource);
+@@ -1511,7 +1513,7 @@
+             if (plating != null && plating.Amount > 0)
+             {
+                 int decrement = plating.DynamicVars["Decrement"].IntValue;
+-                SetAmount<PlatingPower>(owner, plating.Amount - decrement);
++                SetAmount<PlatingPower>(owner, Math.Max(0, plating.Amount - decrement));
+             }
+         }
+ 

@@ -15,23 +15,15 @@ internal static class SearchWorkerEntry
 {
 
 
-    private static readonly bool shortWaves=
-        Environment.GetEnvironmentVariable("COOP_BATCH_SHORT_WAVES")!="0";
-    private static readonly long RetainedTransitionLimit=(shortWaves?128L:640L)*1024*1024;
-    private static readonly int waveMilliseconds=shortWaves?30:75;
+    private const int waveMilliseconds=30;
 
     private sealed class Layout(Hot.HotRootBundle root,long limit)
     {
         internal readonly Hot.HotRootBundle Basis=root;
-        internal readonly Hot.HotExecutionGraph Graph=new(root.Rules,()=>Volatile.Read(ref limit),
-            ()=>Math.Min(Volatile.Read(ref limit),RetainedTransitionLimit));
+
+
+        internal readonly Hot.HotExecutionGraph Graph=new(root.Rules,()=>Volatile.Read(ref limit));
         internal void SetLimit(long value)=>Volatile.Write(ref limit,value);
-        internal void MakeCacheRoom()
-        {
-            long retained=Graph.RetainedBytes;
-            long cap=Math.Min(Volatile.Read(ref limit),RetainedTransitionLimit);
-            if(retained>=cap*95/100)Graph.Reclaim(retained-cap*85/100);
-        }
         internal int Active;
         internal bool Retired;
     }
@@ -191,7 +183,6 @@ internal static class SearchWorkerEntry
                 token.ThrowIfCancellationRequested();
                 var bound=FindLayout(id,command);
                 layout=bound.Layout;
-                layout?.MakeCacheRoom();
                 var bundle=bound.Root;
                 var root=Hot.CombatRootSnapshot.FromWire(command.Root,bundle);
                 var names=Hot.SolverDisplayNames.FromWire(command.Names);
