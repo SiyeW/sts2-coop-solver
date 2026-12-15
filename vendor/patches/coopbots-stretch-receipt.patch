@@ -1,0 +1,17 @@
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Block/StretchPowerMirrors.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Block/StretchPowerMirrors.cs
+@@ -45,7 +45,13 @@
+         if (!ReferenceEquals(state.Play, play)) return;
+         state.Play = null;
+         if (completed && state.GaveBlock)
+-            ((SimulatedCombatState)simulator.State.CombatState).SetPowerAmount(power, power.Amount - state.StartingAmount);
++        {
++            // A nested autoplay can add Stretch to a copy-on-write instance.
++            // Consume only the amount latched before the outer play.
++            var combat = (SimulatedCombatState)simulator.State.CombatState;
++            if (combat.GetPower<StretchPower>(power.Owner) is { } current && current.Amount > 0)
++                combat.SetPowerAmount(current, Math.Max(0, current.Amount - state.StartingAmount));
++        }
+         state.GaveBlock = false;
+         state.StartingAmount = 0;
+     }

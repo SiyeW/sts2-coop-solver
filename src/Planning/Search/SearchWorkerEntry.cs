@@ -13,25 +13,17 @@ namespace CoopSolver;
 
 internal static class SearchWorkerEntry
 {
-    // Completed transitions are a cache for later roots. Keep their live
-    // object count bounded separately from the active search frontier.
-    private static readonly bool shortWaves=
-        Environment.GetEnvironmentVariable("COOP_BATCH_SHORT_WAVES")!="0";
-    private static readonly long RetainedTransitionLimit=(shortWaves?128L:640L)*1024*1024;
-    private static readonly int waveMilliseconds=shortWaves?30:75;
+    // This is the interval for checking whether another search needs the CPU.
+    // With no competing search the dispatcher can renew the lease immediately.
+    private const int waveMilliseconds=30;
 
     private sealed class Layout(Hot.HotRootBundle root,long limit)
     {
         internal readonly Hot.HotRootBundle Basis=root;
-        internal readonly Hot.HotExecutionGraph Graph=new(root.Rules,()=>Volatile.Read(ref limit),
-            ()=>Math.Min(Volatile.Read(ref limit),RetainedTransitionLimit));
+        // Count cached transitions against the same limit as the active tree.
+        // Reclamation is requested only by the shared search memory budget.
+        internal readonly Hot.HotExecutionGraph Graph=new(root.Rules,()=>Volatile.Read(ref limit));
         internal void SetLimit(long value)=>Volatile.Write(ref limit,value);
-        internal void MakeCacheRoom()
-        {
-            long retained=Graph.RetainedBytes;
-            long cap=Math.Min(Volatile.Read(ref limit),RetainedTransitionLimit);
-            if(retained>=cap*95/100)Graph.Reclaim(retained-cap*85/100);
-        }
         internal int Active;
         internal bool Retired;
     }
@@ -191,7 +183,6 @@ internal static class SearchWorkerEntry
                 token.ThrowIfCancellationRequested();
                 var bound=FindLayout(id,command);
                 layout=bound.Layout;
-                layout?.MakeCacheRoom();
                 var bundle=bound.Root;
                 var root=Hot.CombatRootSnapshot.FromWire(command.Root,bundle);
                 var names=Hot.SolverDisplayNames.FromWire(command.Names);

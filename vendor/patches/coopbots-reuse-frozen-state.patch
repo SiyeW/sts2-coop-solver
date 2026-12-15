@@ -1,0 +1,68 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
+@@ -952,7 +952,19 @@
+             if (state.Potions[slot] != 0)
+                 filledPotions++;
+         bool alive = (state.Player.Flags & HotCreatureFlags.Alive) != 0;
+-        return new Seat(rules, bytes, localCold, poweredHits, alive, HotCombatEngine.HasPendingTurnSetup(in state), participates && alive,
++        bool pending = HotCombatEngine.HasPendingTurnSetup(in state);
++        // A workspace row is mutable. Reuse only a fully frozen and identical seat.
++        // The four potion counters below are inherited unchanged from previousSeat.
++        if (workspaceRow < 0 && previousSeat is { WorkspaceRow: -1 } old &&
++            ReferenceEquals(old.Bytes, bytes) && ReferenceEquals(old.Rules, rules) &&
++            ReferenceEquals(old.Cold, localCold) && ReferenceEquals(old.PoweredHits, poweredHits) &&
++            old.Alive == alive && old.PendingSetup == pending && old.Participates == (participates && alive) &&
++            old.Ready == ready && old.CanUndo == (canUndo && alive) && old.FilledPotions == filledPotions &&
++            old.HasTank == hasTank && old.HasIntercept == hasIntercept && old.CoveredBy == coveredBy &&
++            old.HasSurrounded == hasSurrounded && old.SoulSource == soulSource && old.WatchedSeats == watchedSeats &&
++            old.WatchesAttacks == watchesAttacks && old.HasUnderworld == hasUnderworld && old.HookMask == hookMask)
++            return old;
++        return new Seat(rules, bytes, localCold, poweredHits, alive, pending, participates && alive,
+             ready, canUndo && alive, filledPotions,
+             RootPotionsUsed: previousSeat?.RootPotionsUsed ?? 0,
+             ExplicitPotionsUsed: previousSeat?.ExplicitPotionsUsed ?? 0,
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotExecutionGraph.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotExecutionGraph.cs
+@@ -382,6 +382,24 @@
+         return null;
+     }
+ 
++    // An admitted child often becomes a parent. Keep only weak references:
++    // evicting its last edge must allow the packed image to be collected.
++    // Save holds gate. Cold state, IDs and action choices are never interned.
++    private readonly WeakReference<byte[]>?[] images = new WeakReference<byte[]>?[8192];
++    private byte[] SharePacked(ReadOnlySpan<byte> bytes)
++    {
++        var hash = new HashCode();
++        hash.AddBytes(bytes);
++        int slot = hash.ToHashCode() & (images.Length-1);
++        var entry = images[slot];
++        if (entry != null && entry.TryGetTarget(out var image) && bytes.SequenceEqual(image))
++            return image;
++        var copy = bytes.ToArray();
++        if (entry == null) images[slot] = new WeakReference<byte[]>(copy);
++        else entry.SetTarget(copy);
++        return copy;
++    }
++
+     private void Save(HotRules activeRules, HotHash128 parentHash, ReadOnlySpan<byte> parentPacked,
+         HotColdSidecar? parentCold, HotAction action, ReadOnlySpan<HotChoiceSelection> choices, long search,
+         ReadOnlySpan<byte> childPacked, HotColdSidecar? childCold, HotTeamState? teamBeforeCosts, bool isRoot)
+@@ -402,7 +420,7 @@
+ 
+             if (parent==null)
+             {
+-                parent=new Parent(parentHash,parentPacked.ToArray(),parentCold);
++                parent=new Parent(parentHash,SharePacked(parentPacked),parentCold);
+                 parent.Retention=retentionOrder.AddLast(parent);
+                 // The common case needs no separate list or backing array.
+                 parent.NextCollision=group;
+@@ -431,7 +449,7 @@
+                 childCold = childCold with {Team=teamBeforeCosts??team,TeamEvaluation=null};
+             ushort rootPotionBit=action.Kind==HotActionKind.UsePotion && parentCold?.Team is {} actorTeam
+                 ? actorTeam.RootPotionBit(action) : (ushort)0;
+-            candidates.Add(new Edge(++nextEdge,choices.ToArray(),childPacked.ToArray(),childCold,search,rootPotionBit));
++            candidates.Add(new Edge(++nextEdge,choices.ToArray(),SharePacked(childPacked),childCold,search,rootPotionBit));
+             parent.Bytes+=charge;
+             bytes+=charge;
+         }

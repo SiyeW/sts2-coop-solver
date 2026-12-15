@@ -539,7 +539,7 @@ index 8ba8f3f..e666307 100644
              ("Zapbot", "ZAP")
 -#if !COOPSOLVER_GAME_STABLE
 +#if COOPSOLVER_GAME_STABLE
-+            or ("Rocket", "TARGETING_RETICLE_MOVE" or "PRECISION_BEAM_MOVE" or "LASER_MOVE")
++            or ("Rocket", "TARGETING_RETICLE_MOVE" or "PRECISION_BEAM_MOVE" or "LASER_MOVE") or ("SneakyGremlin", "TACKLE_MOVE")
 +#else
              or
 -            ("BygoneEffigy", "SLASHES_MOVE") or

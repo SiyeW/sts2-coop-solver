@@ -1,0 +1,34 @@
+--- a/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
++++ b/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
+@@ -757,6 +757,7 @@
+         private string? ModelAddress(AbstractModel model)
+             => models.GetValueOrDefault(model) ?? (model is CardModel card ? FindCardAddress(card) : null);
++        private Dictionary<CardModel, string>? detachedCards;
+         private string? FindCardAddress(CardModel card)
+-            => cards.FirstOrDefault(c => ReferenceEquals(c.Card.Original, card) || ReferenceEquals(c.Card.Preview, card)).Address;
++            => cards.FirstOrDefault(c => ReferenceEquals(c.Card.Original, card) || ReferenceEquals(c.Card.Preview, card)).Address ?? detachedCards?.GetValueOrDefault(card);
+         private void AddHistoryCard(PredictedCard? card, Player player, string slot)
+         {
+@@ -779,5 +780,21 @@
+             if (card is null) { EvidenceText?.Append("null"); return; }
+             var address = FindCardAddress(card);
+-            if (address is null) Unavailable("detached-card-identity");
++            if (address is null)
++            {
++                // A generated copy can outlive its source after it leaves all piles.
++                // Keep aliasing and the full source state, even for two same-name cards.
++                // Slot-only comparisons cannot establish this relationship.
++                if (candidateCards is not null || card.GetType().Assembly != typeof(CardModel).Assembly ||
++                    detachedCards?.Count >= 32 || card.Owner is not { } owner ||
++                    !session.Party.Any(player => player.NetId == owner.NetId))
++                { Unavailable("detached-card-identity"); return; }
++                detachedCards ??= new(ReferenceEqualityComparer.Instance);
++                address = "detached/" + owner.NetId + "/" + detachedCards.Count;
++                detachedCards.Add(card, address);
++                text.Append(address).Append('{');
++                AppendDetachedHistoryState(card);
++                AppendCard(card);
++                text.Append('}');
++            }
+             else
+             {

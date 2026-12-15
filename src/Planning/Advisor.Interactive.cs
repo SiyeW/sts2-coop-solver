@@ -729,7 +729,8 @@ internal sealed partial class Advisor
             side.ClearRecommendations();side.orderedMove=null;side.openingCursor=null;
             side.openingGuides.Clear();side.openingGuideRoot=null;
             side.transitionPlan=null;side.routeDiverged=side.pendingCheckVisible=side.pendingInputMatched=false;side.lastTrim=side.liveMessage="";
-            side.potions.Clear();side.displayedPotion=null;side.lastSaved=side.lastOffers=side.lastPromotions=null;
+            if(incumbent==null || !ReferenceEquals(side.potionRoot,side.root))side.ResetPotionRoot();
+            else side.lastSaved=side.lastOffers=side.lastPromotions=null;
             side.running=false;side.activeTime.Stop();side.openingWanted=side.followWanted=false;
         }
         foreach(var slot in PendingChoices)

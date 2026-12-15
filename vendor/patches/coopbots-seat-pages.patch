@@ -1,0 +1,153 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotExecutionGraph.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotExecutionGraph.cs
+@@ -476,7 +476,7 @@
+     // A lookup can compare a decoded child with a decoded parent on the same
+     // thread, so the two read buffers must not alias.
+     [ThreadStatic] private static byte[]? lookupBuffer, childBuffer, encodeBuffer;
+-    private static ReadOnlySpan<byte> EncodeImage(ReadOnlySpan<byte> bytes)
++    internal static ReadOnlySpan<byte> EncodeImage(ReadOnlySpan<byte> bytes)
+     {
+         int count=bytes.Length/8;
+         int header=4+(count+7)/8;
+@@ -501,9 +501,11 @@
+         return output[..(end+bytes.Length%8)];
+     }
+     private static ReadOnlySpan<byte> DecodeBytes(ReadOnlySpan<byte> image,bool parent=false)
+-    {
++        =>ExpandImage(image,ref (parent?ref lookupBuffer:ref childBuffer));
++    internal static ReadOnlySpan<byte> ExpandImage(ReadOnlySpan<byte> image,ref byte[]? buffer)
++    {
++        if(image.IsEmpty)return default;
+         int size=System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(image);
+-        ref var buffer=ref (parent?ref lookupBuffer:ref childBuffer);
+         if(buffer==null || buffer.Length<size)buffer=new byte[Math.Max(4096,size)];
+         var output=buffer.AsSpan(0,size);
+         int count=size/8,header=4+(count+7)/8,read=0;
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamRoundWorkspace.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamRoundWorkspace.cs
+@@ -106,16 +106,27 @@
+         if (seat.WorkspaceRow >= 0)
+             return roundWorkspace!.ReadEnemyPowers(seat.WorkspaceRow, powers);
+         CombatHotState stored = default;
+-        HotStatePacker.Unpack(seat.Bytes, ref stored);
++        HotStatePacker.Unpack(ReadSeat(seat.Bytes), ref stored);
+         return CopyEnemyPowers(in stored, powers);
+     }
+ 
+     // Only the immutable bytes may be shared. Each seat keeps its own
+     // sidecar, rules, counters and IDs. A collision or collection is a miss.
+     [ThreadStatic] private static byte[]? seatScratch;
+-    [ThreadStatic] private static WeakReference<byte[]>?[]? recentSeats;
++    // Each thread appends immutable seat slices. Unlike graph edges, seats may
++    // outlive a search (replay, cold state, continuation). Never overwrite or
++    // pool a published page. The last slice owns its lifetime, not this cache.
++    private readonly record struct SeatSlot(WeakReference<byte[]>? Page,int Offset,int Length);
++    [ThreadStatic] private static SeatSlot[]? recentSeats;
++    [ThreadStatic] private static byte[]? writingPage,seatDecoded;
++    [ThreadStatic] private static WeakReference<byte[]>? writingReference;
++    [ThreadStatic] private static int writingOffset;
++    private static ReadOnlySpan<byte> ReadSeat(ReadOnlyMemory<byte> image)
++        =>HotExecutionGraph.ExpandImage(image.Span,ref seatDecoded);
++    private static int SeatSize(ReadOnlyMemory<byte> image)
++        =>image.IsEmpty ? 0 : System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(image.Span);
+ 
+-    private static byte[] PackSeat(ref CombatHotState state, ref HotColdSidecar? cold)
++    private static ReadOnlyMemory<byte> PackSeat(ref CombatHotState state, ref HotColdSidecar? cold)
+     {
+         int size = HotStatePacker.ComputePackedSize(in state);
+         if (seatScratch == null || seatScratch.Length < size)
+@@ -124,15 +135,24 @@
+         HotStatePacker.Pack(ref state, ref cold, bytes, canonicalize: false);
+         var hash = new HashCode();
+         hash.AddBytes(bytes);
+-        var table = recentSeats ??= new WeakReference<byte[]>?[4096];
+-        int index = hash.ToHashCode() & (table.Length - 1);
+-        var entry = table[index];
+-        if (entry != null && entry.TryGetTarget(out var value) && bytes.SequenceEqual(value))
+-            return value;
+-        byte[] copy = bytes.ToArray();
+-        if (entry == null) table[index] = new WeakReference<byte[]>(copy);
+-        else entry.SetTarget(copy);
+-        return copy;
++        var table=recentSeats??=new SeatSlot[4096];
++        int index=hash.ToHashCode() & (table.Length-1);
++        var entry=table[index];
++        var encoded=HotExecutionGraph.EncodeImage(bytes);
++        if(entry.Page!=null && entry.Length==encoded.Length && entry.Page.TryGetTarget(out var page)
++            && encoded.SequenceEqual(page.AsSpan(entry.Offset,entry.Length)))
++            return new ReadOnlyMemory<byte>(page,entry.Offset,entry.Length);
++        if(writingPage==null || writingPage.Length-writingOffset<encoded.Length)
++        {
++            writingPage=new byte[Math.Max(8192,encoded.Length)];
++            writingReference=new WeakReference<byte[]>(writingPage);
++            writingOffset=0;
++        }
++        int offset=writingOffset;
++        encoded.CopyTo(writingPage.AsSpan(offset));
++        writingOffset+=encoded.Length;
++        table[index]=new SeatSlot(writingReference,offset,encoded.Length);
++        return new ReadOnlyMemory<byte>(writingPage,offset,encoded.Length);
+     }
+ 
+     private void FreezeRound()
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
+@@ -87,7 +87,7 @@
+     {
+         long bytes=576+enemies.Length*64L+seats.Length*8L;
+         foreach(var seat in seats)
+-            bytes+=152+seat.Bytes.Length+seat.PoweredHits.Length*8L+HotExecutionGraph.EstimateColdBytes(seat.Cold);
++            bytes+=160+SeatSize(seat.Bytes)+seat.PoweredHits.Length*8L+HotExecutionGraph.EstimateColdBytes(seat.Cold);
+         if(monsterLogs is {} logs)
+         {
+             bytes+=24+logs.Length*8L;
+@@ -238,7 +238,7 @@
+     {
+         Seat seat = seats[seatIndex];
+         if (seat.WorkspaceRow < 0)
+-            HotStatePacker.Unpack(seat.Bytes, ref state);
++            HotStatePacker.Unpack(ReadSeat(seat.Bytes), ref state);
+         else
+             (roundWorkspace ?? throw new InvalidOperationException("A working seat escaped its party round."))
+                 .Restore(seat.WorkspaceRow, ref state);
+@@ -942,7 +942,7 @@
+         // order is used in the round workspace and in frozen search states.
+         CombatPowerOrder.Normalize(ref state, rules);
+         int workspaceRow = workspace?.Save(in state, previousSeat?.WorkspaceRow ?? -1) ?? -1;
+-        byte[] bytes = [];
++        ReadOnlyMemory<byte> bytes = default;
+         if (workspaceRow < 0)
+         {
+             bytes = PackSeat(ref state, ref localCold);
+@@ -956,7 +956,7 @@
+         // A workspace row is mutable. Reuse only a fully frozen and identical seat.
+         // The four potion counters below are inherited unchanged from previousSeat.
+         if (workspaceRow < 0 && previousSeat is { WorkspaceRow: -1 } old &&
+-            ReferenceEquals(old.Bytes, bytes) && ReferenceEquals(old.Rules, rules) &&
++            old.Bytes.Equals(bytes) && ReferenceEquals(old.Rules, rules) &&
+             ReferenceEquals(old.Cold, localCold) && ReferenceEquals(old.PoweredHits, poweredHits) &&
+             old.Alive == alive && old.PendingSetup == pending && old.Participates == (participates && alive) &&
+             old.Ready == ready && old.CanUndo == (canUndo && alive) && old.FilledPotions == filledPotions &&
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.Search.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.Search.cs
+@@ -317,8 +317,9 @@
+         HotColdSidecar.MixMonsterLogs(monsterLogs,ref acc);
+         foreach (var seat in seats)
+         {
+-            acc.MixUInt64((ulong)seat.Bytes.Length);
+-            acc.MixBytes(seat.Bytes);
++            var packedSeat=ReadSeat(seat.Bytes);
++            acc.MixUInt64((ulong)packedSeat.Length);
++            acc.MixBytes(packedSeat);
+             acc.MixUInt64((seat.Participates ? 1UL : 0) | (seat.Ready ? 2UL : 0) | (seat.CanUndo ? 4UL : 0));
+             acc.MixUInt64(includePotionAccounting
+                 ? seat.RootPotionsUsed | ((ulong)(uint)seat.ExplicitPotionsUsed << 16) : 0);
+@@ -415,7 +416,7 @@
+             var a=left.seats[i]; var b=right.seats[i];
+             if (!ReferenceEquals(a.Rules,b.Rules) || a.Participates!=b.Participates || a.Ready!=b.Ready ||
+                 a.CanUndo!=b.CanUndo || includePotionAccounting && !SamePotionAccounting(a,b) ||
+-                !a.Bytes.AsSpan().SequenceEqual(b.Bytes) ||
++                !a.Bytes.Span.SequenceEqual(b.Bytes.Span) ||
+                 !a.PoweredHits.AsSpan().SequenceEqual(b.PoweredHits) ||
+                 !HotColdSidecar.StructuralEquals(a.Cold,b.Cold))
+                 return false;

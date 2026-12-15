@@ -1,0 +1,31 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs
+@@ -304,9 +304,10 @@
+             if (enemySlot >= state.enemies.Length || (state.enemies[enemySlot].Vital.Flags & HotCreatureFlags.Alive) == 0)
+                 return false;
+ 
++            int hitVictims = 0;
+             if (state.seats[DriverSeat].Alive)
+                 HotMonsters.HitPlayer(ref active, ref cold, rules, scratch, enemySlot, dealerSlot, baseDamage,
+-                    ref fullyBlocked, ref playerUnblocked[DriverSeat], ref suckHits);
++                    ref fullyBlocked, ref playerUnblocked[DriverSeat], ref hitVictims);
+             if (scratch.NeedsChoice || !Update(DriverSeat, rules, ref active, cold))
+                 return Reject();
+ 
+@@ -323,7 +324,7 @@
+                 try
+                 {
+                     HotMonsters.HitPlayer(ref guest, ref guestCold, guestRules, scratch, enemySlot, dealerSlot,
+-                        baseDamage, ref fullyBlocked, ref playerUnblocked[seat], ref suckHits,
++                        baseDamage, ref fullyBlocked, ref playerUnblocked[seat], ref hitVictims,
+                         continuingPartyHit: true);
+                     if (scratch.NeedsChoice)
+                     {
+@@ -339,6 +340,7 @@
+                 }
+             }
+ 
++            if (hitVictims > 0) suckHits++;
+             state.Read(DriverSeat, ref active, out cold);
+             return active.TerminalOutcome == HotCombatOutcome.Ongoing &&
+                 (active.Enemies[enemySlot].Vital.Flags & HotCreatureFlags.Alive) != 0;

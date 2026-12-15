@@ -228,6 +228,21 @@ internal sealed class NativeAutoMenu(Node screen,object identity)
         return Enumerable.SequenceEqual<CardModel>(picks,advised.picks,ReferenceEqualityComparer.Instance);
     }
 
+    // Cache only this prompt's card holders. The game can recycle them when
+    // scrolling or changing pages, so verify identity and visibility every frame.
+    private readonly Dictionary<CardModel,NCardHolder> holdersByCard=new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<CardModel> pendingHighlights=new(ReferenceEqualityComparer.Instance);
+    private NCardHolder? VisibleHolder(CardModel card)
+    {
+        if(holdersByCard.TryGetValue(card,out var holder) &&
+            GodotObject.IsInstanceValid(holder) && !holder.IsQueuedForDeletion() &&
+            holder.IsVisibleInTree() && screen.IsAncestorOf(holder) && ReferenceEquals(holder.CardModel,card) &&
+            holder.Hitbox is {} box && GodotObject.IsInstanceValid(box) && box.IsVisibleInTree())
+            return holder;
+        holdersByCard.Remove(card);
+        return null;
+    }
+
     internal void CollectHighlights(List<Control> into)
     {
         if(!GodotObject.IsInstanceValid(screen) || screen is not Control control || !control.IsVisibleInTree())return;
@@ -252,7 +267,15 @@ internal sealed class NativeAutoMenu(Node screen,object identity)
         }
         void AddCards(IEnumerable<CardModel> cards)
         {
-            var remaining=new HashSet<CardModel>(cards,ReferenceEqualityComparer.Instance);
+            var remaining=pendingHighlights;
+            remaining.Clear();
+            foreach(var card in cards)
+            {
+                if(screen is not NPlayerHand && VisibleHolder(card) is {} cached)
+                    into.Add(cached.Hitbox);
+                else remaining.Add(card);
+            }
+            if(remaining.Count==0)return;
             var holders=screen is NPlayerHand hand?hand.ActiveHolders.OfType<NCardHolder>():
                 screen.FindChildren("*","",true,false).OfType<NCardHolder>();
             foreach(var holder in holders)
@@ -260,6 +283,7 @@ internal sealed class NativeAutoMenu(Node screen,object identity)
                     holder.CardModel is {} card && holder.Hitbox is {} hitbox && hitbox.IsVisibleInTree() &&
                     remaining.Remove(card))
                 {
+                    if(screen is not NPlayerHand)holdersByCard[card]=holder;
                     into.Add(hitbox);
                     if(remaining.Count==0)break;
                 }

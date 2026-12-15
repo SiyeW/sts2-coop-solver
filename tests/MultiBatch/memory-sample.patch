@@ -1,0 +1,124 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotDeferredFrontier.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotDeferredFrontier.cs
+@@ -234,6 +234,7 @@
+                 expander.ExpandAndCommitWave(CollectionsMarshal.AsSpan(parents),arena,states,table,bundle.Rules,
+                     hotPolicy,lookup,potionCosts,wave,frozen,disableTt,plays,ends,wins,
+                     ref fallback,ref fallbackKey,ref hasFallback,ref stats,token);
++                HotTeamState.SampleMemory(arena, cacheStart, states, table, expander, 1);
+                 transitions+=stats.Transitions;
+                 nodes+=stats.ExpandedParents;
+                 choices+=stats.ChoiceBranches;
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/PackedStateArena.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/PackedStateArena.cs
+@@ -24,6 +24,15 @@
+     }
+ 
+     public long TotalCommittedBytes { get; private set; }
++    internal long RentedBytes
++    {
++        get
++        {
++            long bytes=0;
++            foreach(var block in _blocks) bytes+=block.Data?.Length??0;
++            return bytes;
++        }
++    }
+ 
+     public Span<byte> Reserve(int maxBytes)
+     {
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotParallelExpander.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotParallelExpander.cs
+@@ -259,6 +259,18 @@
+ {
+     private readonly int _maxWorkers;
+     private HotExpansionWorkspace[] _workspaces = [];
++    internal long WorkspaceBytes
++    {
++        get
++        {
++            long bytes=0;
++            foreach(var ws in _workspaces)
++                bytes+=ws.StagingArena.RentedBytes+
++                    ws.StagedChildren.LongLength*System.Runtime.CompilerServices.Unsafe.SizeOf<HotStagedChild>()+
++                    ws.StagedChoices.LongLength*System.Runtime.CompilerServices.Unsafe.SizeOf<HotChoiceSelection>();
++            return bytes;
++        }
++    }
+     private readonly Func<int>? _availableWorkers;
+     private readonly Action<string>? _yieldIfDue;
+     private readonly HotExecutionGraph.Reader? _retainedExecution;
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
+@@ -18,6 +18,52 @@
+         HotCombatFlags.BattlewornDummyTimedOut | HotCombatFlags.EncounterGoldForfeited |
+         HotCombatFlags.TheftCarrierEscaped | HotCombatFlags.GremlinGoldCarrierEscaped;
+     private const int PlayerRng = (int)HotRngStream.NonCombatGeneration;
++
++    // For isolated batch builds only. Never keep arrays alive after a sample.
++    private static readonly string? samplePath = System.Environment.GetEnvironmentVariable("COOP_BATCH_MEMORY_FILE");
++    private static long nextSample;
++    private static int sampleCount;
++    private sealed class ByContent : System.Collections.Generic.IEqualityComparer<byte[]>
++    {
++        public bool Equals(byte[]? a,byte[]? b) => a.AsSpan().SequenceEqual(b);
++        public int GetHashCode(byte[] a) { var hash=new HashCode(); hash.AddBytes(a); return hash.ToHashCode(); }
++    }
++    internal static void SampleMemory(HotNodeArena nodes,int first,PackedStateArena arena,HotTranspositionTable tt,HotParallelExpander expander,int phase)
++    {
++        if (string.IsNullOrEmpty(samplePath) || nodes.Count-first<512 || sampleCount>=1800) return;
++        long now=System.Environment.TickCount64;
++        long next=System.Threading.Volatile.Read(ref nextSample);
++        if (now<next || System.Threading.Interlocked.CompareExchange(ref nextSample,now+2000,next)!=next) return;
++        try
++        {
++            long heap=System.GC.GetTotalMemory(false);
++            var byRef=new System.Collections.Generic.HashSet<byte[]>();
++            var byValue=new System.Collections.Generic.HashSet<byte[]>(new ByContent());
++            long total=0, distinct=0, unique=0;
++            int teams=0, seatsSeen=0;
++            // 16 short contiguous runs across the turn, retaining sibling locality.
++            for(int block=0;block<16;block++)
++            for(int j=0;j<32;j++)
++            {
++                int id=first+(int)((long)(nodes.Count-first-32)*block/15)+j;
++                if(nodes.GetRef(id).Cold?.Team is not {} team)continue;
++                teams++;
++                foreach(var s in team.seats)
++                {
++                    var a=s.Bytes;
++                    if(a.Length==0)continue;
++                    seatsSeen++;
++                    total+=a.Length;
++                    if(!byRef.Add(a))continue;
++                    distinct+=a.Length;
++                    if(byValue.Add(a))unique+=a.Length;
++                }
++            }
++            sampleCount++;
++            System.IO.File.AppendAllText(samplePath, $"{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()},{heap},{arena.TotalCommittedBytes},{nodes.RetainedPathBytes},{tt.BufferBytes},{tt.LabelCount},{nodes.Count},{nodes.Count-first},{teams},{seatsSeen},{total},{distinct},{unique},{phase},{arena.RentedBytes},{expander.WorkspaceBytes}\n");
++        }
++        catch(System.Exception) { sampleCount=1800; }
++    }
+ 
+     private Seat[] seats;
+     private bool playerEndSettled;
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotTranspositionTable.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotTranspositionTable.cs
+@@ -97,6 +97,7 @@
+     }
+ 
+     public int ActiveEntryCount => _activeEntries;
++    internal long BufferBytes => _entries.LongLength*Unsafe.SizeOf<HotTtEntry>() + _labels.LongLength*Unsafe.SizeOf<HotTtLabel>();
+     public int LabelCount => _labelCount;
+     public int DominatedPrunes { get; private set; }
+     public int LimitBypasses { get; private set; }
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs
+@@ -1776,6 +1776,7 @@
+ 
+                     if (HotPackedStateRelocation.PassPeak != null)
+                         peakPackedBytes = Math.Max(peakPackedBytes, mainStateArena.TotalCommittedBytes);
++                    HotTeamState.SampleMemory(nodeArena, firstInTurn, mainStateArena, tt, expander, 0);
+                     if (mainStateArena.TotalCommittedBytes >= nextPackedCheck &&
+                         Stopwatch.GetTimestamp() >= nextPackedReclaimAt)
+                     {

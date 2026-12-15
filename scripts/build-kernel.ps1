@@ -101,6 +101,28 @@ if ($Profile -eq 'beta') { $patches += Join-Path $patchDirectory 'coopbots-115-o
 $patches += Join-Path $patchDirectory 'coopbots-managed-workshop.patch'
 $patches += Join-Path $patchDirectory 'coopbots-between-wave-compaction.patch'
 if ($Profile -eq 'stable') { $patches += Join-Path $patchDirectory 'coopbots-stable-block-handler.patch' }
+$patches += Join-Path $patchDirectory 'coopbots-enemy-status-draw.patch'
+$patches += Join-Path $patchDirectory 'coopbots-release-retired-turn-states.patch'
+$patches += Join-Path $patchDirectory 'coopbots-plating-decrement.patch'
+if ($Profile -eq 'beta') { $patches += Join-Path $patchDirectory 'coopbots-blitz-generation.patch' }
+$patches += Join-Path $patchDirectory 'coopbots-detached-source.patch'
+$patches += Join-Path $patchDirectory 'coopbots-setup-checkpoint.patch'
+$patches += Join-Path $patchDirectory 'coopbots-detached-poison.patch'
+$patches += Join-Path $patchDirectory 'coopbots-graph-allocations.patch'
+$patches += Join-Path $patchDirectory 'coopbots-share-seat-bytes.patch'
+$patches += Join-Path $patchDirectory 'coopbots-reuse-frozen-state.patch'
+$patches += Join-Path $patchDirectory 'coopbots-graph-images.patch'
+$patches += Join-Path $patchDirectory 'coopbots-graph-arena.patch'
+$patches += Join-Path $patchDirectory 'coopbots-edge-pool.patch'
+$patches += Join-Path $patchDirectory "coopbots-seat-type-$Profile.patch"
+$patches += Join-Path $patchDirectory 'coopbots-seat-pages.patch'
+$patches += Join-Path $patchDirectory 'coopbots-reuse-search-temporaries.patch'
+if ($Profile -eq 'beta') { $patches += Join-Path $patchDirectory 'coopbots-stretch-receipt.patch' }
+if ($Profile -eq 'stable') {
+    $patches += Join-Path $patchDirectory 'coopbots-batch-pile-details.patch'
+    $patches += Join-Path $patchDirectory 'coopbots-stable-tyranny.patch'
+    $patches += Join-Path $patchDirectory 'coopbots-stable-suck.patch'
+}
 if ($extraPatch) { $patches += $extraPatch }
 
 $kernelProject = 'src/CoopBots.Kernel/CoopBots.Kernel.csproj'
@@ -139,7 +161,7 @@ function Get-KernelTree([string]$Repository, [string]$Base, [string[]]$PatchFile
 # key identifies that exact tree, independent of patch formatting or file names.
 $expectedTree = Get-KernelTree $UpstreamSource $revision $patches
 $staged = Join-Path $project "work/kernel-source/$Profile-$($expectedTree.Substring(0,16))"
-if ($Profile -eq 'stable' -and $StageOnly -and $OutputDir) {
+if ($StageOnly -and $OutputDir) {
     # A private snapshot per build keeps SDK intermediates out of the source tree.
     $snapshot = New-Item -ItemType Directory -Path $OutputDir -Force
     $archive = Join-Path $snapshot.FullName "kernel-$expectedTree.zip"

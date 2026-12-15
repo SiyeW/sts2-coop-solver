@@ -371,6 +371,26 @@ internal sealed class ActionFrontier
                     :state.ForecastBoundCard(action,bound,int.MaxValue,out reason,out resolved);
                 if(!applied)return false;
             }
+            // Setup and end-of-turn autoplay may request another player's forced
+            // end after the normal card/potion completion hook has already run.
+            var combat=(SimulatedCombatState)state.Simulator.State.CombatState;
+            while(combat.PlayerTurnEndRequested)
+            {
+                var requested=combat.ConsumePlayerTurnEndRequests();
+                if(state.HasTerminal)break;
+                int turn=state.TurnNumber;
+                foreach(var player in requested)
+                {
+                    if(state.HasTerminal || turn!=state.TurnNumber)break;
+                    if(!state.CanAct(player))continue;
+#if !COOPSOLVER_GAME_STABLE
+                    combat.PreventTurnReopening(player);
+#endif
+                    if(!state.EndTurn(player,int.MaxValue,out reason))return false;
+                }
+                if(combat.PlayerTurnEndRequested && state.TurnNumber==turn)
+                {reason="Forced turn end did not settle";return false;}
+            }
             if(!menus.Consumed){reason="选牌步骤消失";return false;}
             if(move.PotionChoice<0 && resolved.Potion is {} potion && KernelSession.SupportsPotionSelection(potion))
                 resolved=resolved with {Choices=menus.Observed.ToArray(),ChoiceOrdinals=guide?.Digits()??digits};

@@ -1,0 +1,219 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotExecutionGraph.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotExecutionGraph.cs
+@@ -113,6 +113,9 @@
+                     if (positions.Count==0)continuationParents.Remove(key);
+                 }
+                 removed+=parent.Bytes;
++                ReleaseImage(parent.Image);
++                foreach(var edges in parent.Actions.Values)
++                    foreach(var edge in edges)ReleaseImage(edge.Image);
+                 parent.Actions.Clear();
+             }
+             bytes-=removed;
+@@ -164,19 +167,19 @@
+             liveRoot=parent;
+     }
+ 
+-    internal sealed class Parent(HotHash128 hash,byte[] packed, HotColdSidecar? cold)
++    internal sealed class Parent(HotHash128 hash,ImageId packed, HotColdSidecar? cold)
+     {
+         internal HotHash128 Hash { get; } = hash;
+         internal HotTeamState.ContinuationKey? Continuation { get; } = cold?.Team?.GetContinuationKey();
+         internal long Bytes;
+         internal LinkedListNode<Parent>? Retention;
+         internal Parent? NextCollision;
+-        internal byte[] Image { get; } = packed;
++        internal ImageId Image { get; } = packed;
+         internal HotColdSidecar? Cold { get; } = cold;
+         internal Dictionary<HotAction, List<Edge>> Actions { get; } = [];
+     }
+ 
+-    internal sealed record Edge(long Id,HotChoiceSelection[] Choices,byte[] Image,HotColdSidecar? Cold,long Search,ushort RootPotionBit)
++    internal sealed record Edge(long Id,HotChoiceSelection[] Choices,ImageId Image,HotColdSidecar? Cold,long Search,ushort RootPotionBit)
+     {
+         internal HotHash128? ChildHash;
+     }
+@@ -277,9 +280,9 @@
+                         {
+                             if(edge.Search>=search)continue;
+                             inherited.Add(edge.Id);
+-                            var childHash=edge.ChildHash??=HotHash.ComputeHash(DecodeImage(edge.Image),edge.Cold,includeTeamPotionAccounting:false);
++                            var childHash=edge.ChildHash??=HotHash.ComputeHash(graph.DecodeImage(edge.Image),edge.Cold,includeTeamPotionAccounting:false);
+                             if(graph.parents.TryGetValue(childHash,out var candidates) &&
+-                                Find(candidates,DecodeImage(edge.Image),edge.Cold) is {} child && visited.Add(child))
++                                graph.Find(candidates,graph.DecodeImage(edge.Image),edge.Cold) is {} child && visited.Add(child))
+                                 pending.Push(child);
+                         }
+                     }
+@@ -322,6 +325,7 @@
+             bool reuseCurrent=false)
+         {
+             Edge? found = null;
++            ReadOnlySpan<byte> decoded=default;
+             lock (graph.gate)
+             {
+                 if (parent.Actions.TryGetValue(action, out var candidates))
+@@ -332,6 +336,9 @@
+                         if(candidate.Search<search)inherited.Add(candidate.Id);
+                         if (parent.Retention is {} retained)
+                             graph.RetainLater(retained);
++                        // Decode under the gate. Eviction can immediately recycle
++                        // the slot, but the thread-local copy remains valid.
++                        decoded=graph.DecodeImage(candidate.Image);
+                         found = candidate;
+                         break;
+                     }
+@@ -340,7 +347,7 @@
+                 return HotCombatEngine.Step(ref state, ref cold, rules, scratch, action, choices);
+ 
+             var parentTeam=cold?.Team;
+-            HotStatePacker.Unpack(DecodeImage(found.Image), ref state);
++            HotStatePacker.Unpack(decoded, ref state);
+             cold = found.Cold;
+             if (parentTeam!=null && cold?.Team is {} childTeam)
+             {
+@@ -374,7 +381,7 @@
+         => cold?.Team is {HasPotionAccounting:true}
+             ? HotHash.ComputeHash(packed,cold,includeTeamPotionAccounting:false) : exact;
+ 
+-    private static Parent? Find(Parent group, ReadOnlySpan<byte> packed, HotColdSidecar? cold)
++    private Parent? Find(Parent group, ReadOnlySpan<byte> packed, HotColdSidecar? cold)
+     {
+         for (Parent? parent=group; parent!=null; parent=parent.NextCollision)
+             if (HotHash.PackedEquals(packed,cold,DecodeImage(parent.Image,true),parent.Cold,includeTeamPotionAccounting:false))
+@@ -382,15 +389,12 @@
+         return null;
+     }
+ 
+-    // An admitted child often becomes a parent. Keep only weak references:
+-    // evicting its last edge must allow the packed image to be collected.
+-    // Save holds gate. Cold state, IDs and action choices are never interned.
+     // The immutable parent/edge images contain long stretches of empty slots.
+     // Store a bitmap of nonzero eight-byte words. Never rewrite a live image.
+     // A lookup can compare a decoded child with a decoded parent on the same
+     // thread, so the two read buffers must not alias.
+     [ThreadStatic] private static byte[]? lookupBuffer, childBuffer, encodeBuffer;
+-    private static byte[] EncodeImage(ReadOnlySpan<byte> bytes)
++    private static ReadOnlySpan<byte> EncodeImage(ReadOnlySpan<byte> bytes)
+     {
+         int count=bytes.Length/8;
+         int header=4+(count+7)/8;
+@@ -412,36 +416,101 @@
+         }
+         int end=header+8*written;
+         bytes[(count*8)..].CopyTo(output[end..]);
+-        return output[..(end+bytes.Length%8)].ToArray();
+-    }
+-    private static ReadOnlySpan<byte> DecodeImage(byte[] image,bool parent=false)
++        return output[..(end+bytes.Length%8)];
++    }
++    private static ReadOnlySpan<byte> DecodeBytes(ReadOnlySpan<byte> image,bool parent=false)
+     {
+         int size=System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(image);
+         ref var buffer=ref (parent?ref lookupBuffer:ref childBuffer);
+         if(buffer==null || buffer.Length<size)buffer=new byte[Math.Max(4096,size)];
+         var output=buffer.AsSpan(0,size);
+         int count=size/8,header=4+(count+7)/8,read=0;
+-        var words=System.Runtime.InteropServices.MemoryMarshal.Cast<byte,ulong>(image.AsSpan(header));
++        var words=System.Runtime.InteropServices.MemoryMarshal.Cast<byte,ulong>(image[header..]);
+         var dest=System.Runtime.InteropServices.MemoryMarshal.Cast<byte,ulong>(output);
+         for(int i=0;i<count;i++)
+             dest[i]=(image[4+(i>>3)]&(1<<(i&7)))==0 ? 0 : words[read++];
+-        image.AsSpan(header+8*read).CopyTo(output[(count*8)..]);
++        image[(header+8*read)..].CopyTo(output[(count*8)..]);
+         return output;
+     }
+ 
+-    private readonly WeakReference<byte[]>?[] images = new WeakReference<byte[]>?[8192];
+-    private byte[] SharePacked(ReadOnlySpan<byte> bytes)
+-    {
+-        var hash = new HashCode();
++    // The graph gate protects allocation, lookup, reads and release. IDs never
++    // escape the gate without a retained parent. No references inside slots.
++    internal readonly record struct ImageId(int Page,int Slot);
++    private struct SlotInfo
++    {
++        internal int Length,Owners,Cache,Next;
++    }
++    private sealed class Page(int width,int capacity,int index)
++    {
++        internal readonly int Width=width,Index=index;
++        internal readonly byte[] Data=new byte[width*capacity];
++        internal readonly SlotInfo[] Slots=new SlotInfo[capacity];
++        internal int First=-1,Used,Live;
++        internal LinkedListNode<Page>? Available;
++        internal ReadOnlySpan<byte> Read(int slot)=>Data.AsSpan(slot*Width,Slots[slot].Length);
++    }
++    private readonly List<Page?> pages=new();
++    private readonly Stack<int> recycled=new();
++    private readonly Dictionary<int,LinkedList<Page>> bins=new();
++    // Direct mapped, non-owning. Clearing a slot invalidates its cache entry
++    // before the slot (or the entire page ID) can be recycled.
++    private readonly ImageId[] images=new ImageId[8192];
++    private ReadOnlySpan<byte> DecodeImage(ImageId id,bool parent=false)
++        =>DecodeBytes(pages[id.Page-1]!.Read(id.Slot),parent);
++    private ImageId SharePacked(ReadOnlySpan<byte> bytes)
++    {
++        var hash=new HashCode();
+         hash.AddBytes(bytes);
+-        int slot = hash.ToHashCode() & (images.Length-1);
+-        var entry = images[slot];
+-        if (entry != null && entry.TryGetTarget(out var image) && bytes.SequenceEqual(DecodeImage(image,true)))
+-            return image;
+-        var copy = EncodeImage(bytes);
+-        if (entry == null) images[slot] = new WeakReference<byte[]>(copy);
+-        else entry.SetTarget(copy);
+-        return copy;
++        int key=hash.ToHashCode() & (images.Length-1);
++        return StoreImage(EncodeImage(bytes),key);
++    }
++    private ImageId StoreImage(ReadOnlySpan<byte> encoded,int key)
++    {
++        ImageId prior=images[key];
++        if(prior.Page!=0)
++        {
++            var cached=pages[prior.Page-1]!;
++            if(cached.Read(prior.Slot).SequenceEqual(encoded))
++            {
++                cached.Slots[prior.Slot].Owners++;
++                return prior;
++            }
++        }
++        int width=(encoded.Length+63)&~63;
++        if(!bins.TryGetValue(width,out var free))bins.Add(width,free=new());
++        Page page;
++        if(free.First is {} node)page=node.Value;
++        else
++        {
++            int index=recycled.TryPop(out int vacant)?vacant:pages.Count;
++            page=new Page(width,Math.Max(1,65536/width),index);
++            if(index==pages.Count)pages.Add(page);else pages[index]=page;
++            page.Available=free.AddFirst(page);
++        }
++        int slot=page.First;
++        if(slot<0)slot=page.Used++;
++        else page.First=page.Slots[slot].Next;
++        encoded.CopyTo(page.Data.AsSpan(slot*width));
++        page.Slots[slot]=new SlotInfo{Length=encoded.Length,Owners=1,Cache=key};
++        if(++page.Live==page.Slots.Length)free.Remove(page.Available!);
++        return images[key]=new ImageId(page.Index+1,slot);
++    }
++    private void ReleaseImage(ImageId id)
++    {
++        var page=pages[id.Page-1]!;
++        ref var info=ref page.Slots[id.Slot];
++        if(--info.Owners!=0)return;
++        if(images[info.Cache]==id)images[info.Cache]=default;
++        info.Next=page.First;
++        page.First=id.Slot;
++        var free=bins[page.Width];
++        if(page.Live--==page.Slots.Length)free.AddFirst(page.Available!);
++        if(page.Live==0)
++        {
++            free.Remove(page.Available!);
++            pages[page.Index]=null;
++            recycled.Push(page.Index);
++        }
+     }
+ 
+     private void Save(HotRules activeRules, HotHash128 parentHash, ReadOnlySpan<byte> parentPacked,

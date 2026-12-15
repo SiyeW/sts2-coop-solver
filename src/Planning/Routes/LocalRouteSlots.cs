@@ -13,8 +13,11 @@ namespace CoopSolver;
 // Each result belongs to the machine that searched it. HUD packets never enter this store.
 internal enum LocalRouteRole { Solo, Host, Guest }
 internal sealed record LocalBattleRoutes(string Battle,string? OpeningWitness=null,OpeningResult? Opening=null,
-    string? LiveWitness=null,OpeningResult? Live=null,string? RunKey=null,double[]? Weights=null)
+    string? LiveWitness=null,OpeningResult? Live=null,string? RunKey=null,double[]? Weights=null,
+    OpeningResult[]? OpeningOptions=null,OpeningResult[]? LiveOptions=null)
 {
+    internal OpeningResult[]? OptionsFor(string? witness)=>witness==null?null:
+        witness==OpeningWitness?OpeningOptions:witness==LiveWitness?LiveOptions:null;
     internal OpeningResult? ForPosition(string? witness)=>witness==null?null:
         witness==OpeningWitness?Opening:witness==LiveWitness?Live:null;
 }
@@ -37,7 +40,9 @@ internal static class LocalRouteSlots
         var slots=JsonSerializer.Deserialize<Slots>(File.ReadAllBytes(path))??throw new JsonException();
         if(!restoreCaptions)return slots;
         LocalBattleRoutes? Restore(LocalBattleRoutes? battle)=>battle==null?null:battle with {
-            Opening=RestoreChoiceCaptions(battle.Opening),Live=RestoreChoiceCaptions(battle.Live)
+            Opening=RestoreChoiceCaptions(battle.Opening),Live=RestoreChoiceCaptions(battle.Live),
+            OpeningOptions=battle.OpeningOptions?.Select(row=>RestoreChoiceCaptions(row)!).ToArray(),
+            LiveOptions=battle.LiveOptions?.Select(row=>RestoreChoiceCaptions(row)!).ToArray()
         };
         return new(Restore(slots.Solo),Restore(slots.Host),Restore(slots.Guest));
     }
@@ -82,7 +87,7 @@ internal static class LocalRouteSlots
 
     internal static LocalBattleRoutes? Last(string path,LocalRouteRole role)=>Read(path).Get(role);
 
-    internal static LocalBattleRoutes Save(string path,LocalRouteRole role,string battle,string witness,OpeningResult result,bool opening,string? runKey=null)
+    internal static LocalBattleRoutes Save(string path,LocalRouteRole role,string battle,string witness,OpeningResult result,bool opening,string? runKey=null,OpeningResult[]? options=null)
     {
         if(result.Ending is not {Verified:true} || result.Seed is not {Terminal:true})
             throw new ArgumentException("A complete local route is required.",nameof(result));
@@ -90,15 +95,35 @@ internal static class LocalRouteSlots
             var previous=entry.ForPosition(witness);
             if(previous!=null && !result.Improves(previous) &&
                 !AddsRoundGraphs(result,previous))result=previous;
+            var alternatives=MergeOptions(entry.OptionsFor(witness),previous,result,options);
             var updated=opening
-                ?entry with {OpeningWitness=witness,Opening=result,LiveWitness=witness,Live=null}
-                :entry with {LiveWitness=witness,Live=result};
+                ?entry with {OpeningWitness=witness,Opening=result,OpeningOptions=alternatives,LiveWitness=witness,Live=null,LiveOptions=null}
+                :entry with {LiveWitness=witness,Live=result,LiveOptions=alternatives};
             if(opening && entry.LiveWitness!=null && entry.LiveWitness!=witness)
-                updated=updated with {LiveWitness=entry.LiveWitness,Live=entry.Live};
+                updated=updated with {LiveWitness=entry.LiveWitness,Live=entry.Live,LiveOptions=entry.LiveOptions};
             if(!opening && witness==entry.OpeningWitness)
-                updated=updated with {Opening=result,Live=null};
+                updated=updated with {Opening=result,OpeningOptions=alternatives,Live=null,LiveOptions=null};
             return updated;
         });
+    }
+
+    // Keep the same frontier as the menu across partial publications and SL.
+    // The primary already has its own slot. Never append a history of revisions.
+    private static OpeningResult[]? MergeOptions(OpeningResult[]? old,OpeningResult? previous,
+        OpeningResult best,OpeningResult[]? incoming)
+    {
+        var front=new PotionFront<OpeningResult>();
+        void Add(OpeningResult? row)
+        {
+            if(row?.IsPotionRoute!=true)return;
+            front.Offer(Advisor.SavedCost(row),row,Advisor.ComparePotionResults);
+        }
+        Add(best);Add(previous);
+        if(old!=null)foreach(var row in old)Add(row);
+        if(incoming!=null)foreach(var row in incoming)Add(row);
+        var extras=front.Rows.Select(row=>row.Value).Where(row=>!ReferenceEquals(row,best)).ToArray();
+        if(extras.Length==0)return null;
+        return old!=null && extras.Length==old.Length && extras.Zip(old,ReferenceEquals).All(x=>x)?old:extras;
     }
 
     private static bool AddsRoundGraphs(OpeningResult result,OpeningResult previous)=>
@@ -109,7 +134,7 @@ internal static class LocalRouteSlots
 
     internal static LocalBattleRoutes ClearRoutes(string path,LocalRouteRole role,string battle,string? runKey,double[]? weights)=>
         Change(path,role,battle,runKey,entry=>entry with {
-            OpeningWitness=null,Opening=null,LiveWitness=null,Live=null,Weights=weights});
+            OpeningWitness=null,Opening=null,LiveWitness=null,Live=null,OpeningOptions=null,LiveOptions=null,Weights=weights});
 
     internal static void SaveWeights(string path,LocalRouteRole role,string battle,string runKey,double[] weights)=>
         Change(path,role,battle,runKey,entry=>entry with {Weights=weights},replaceRoutes:false);

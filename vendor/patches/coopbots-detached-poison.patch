@@ -1,0 +1,28 @@
+--- a/src/CoopBots.Kernel/Vendor/Prediction/CorePowerSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/CorePowerSupport.cs
+@@ -483,9 +483,10 @@
+                     accelerant += combat.GetAmount<AccelerantPower>(opponent);
+             }
+             int triggerCount = Math.Min(poison, 1 + accelerant);
++            int detachedPoison = 0;
+             for (int trigger = 0; trigger < triggerCount; trigger++)
+             {
+-                int current = combat.GetAmount<PoisonPower>(creature);
++                int current = detachedPoison > 0 ? detachedPoison : combat.GetAmount<PoisonPower>(creature);
+                 using (simulator.PushDamageSource(
+                     CombatDamageSource.For(CombatDamageSourceKind.Poison, nameof(PoisonPower))))
+                 {
+@@ -495,7 +496,12 @@
+                     return false;
+                 if (simulator.State.GetCreature(creature).IsDead)
+                     break;
+-                combat.SetAmount<PoisonPower>(creature, current - 1);
++                // A death hook can revive the creature but remove the triggering power.
++                // Further Accelerant ticks affect that detached instance only.
++                if (detachedPoison > 0 || combat.GetAmount<PoisonPower>(creature) <= 0)
++                    detachedPoison = current - 1;
++                else
++                    combat.SetAmount<PoisonPower>(creature, current - 1);
+             }
+         }
+         return true;

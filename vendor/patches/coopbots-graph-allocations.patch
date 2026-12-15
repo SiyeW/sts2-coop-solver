@@ -1,0 +1,96 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotExecutionGraph.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotExecutionGraph.cs
+@@ -7,7 +7,7 @@
+ internal sealed class HotExecutionGraph(HotRules rules, Func<long> byteLimit, Func<long>? retentionLimit = null)
+ {
+     private readonly object gate = new();
+-    private readonly Dictionary<HotHash128, List<Parent>> parents = [];
++    private readonly Dictionary<HotHash128, Parent> parents = [];
+     private readonly LinkedList<Parent> retentionOrder = [];
+     private readonly Dictionary<HotTeamState.ContinuationKey,List<Parent>> continuationParents = [];
+     private readonly HashSet<Reader> activeFrontiers = [];
+@@ -94,9 +94,18 @@
+                 evictionRevision++;
+                 if (ReferenceEquals(parent,liveRoot))
+                     liveRoot=null;
+-                var bucket=parents[parent.Hash];
+-                bucket.Remove(parent);
+-                if (bucket.Count==0)parents.Remove(parent.Hash);
++                var head=parents[parent.Hash];
++                if (ReferenceEquals(head,parent))
++                {
++                    if (parent.NextCollision is {} next) parents[parent.Hash]=next;
++                    else parents.Remove(parent.Hash);
++                }
++                else
++                {
++                    while (!ReferenceEquals(head.NextCollision,parent)) head=head.NextCollision!;
++                    head.NextCollision=parent.NextCollision;
++                }
++                parent.NextCollision=null;
+                 if (parent.Continuation is { } key)
+                 {
+                     var positions=continuationParents[key];
+@@ -161,6 +170,7 @@
+         internal HotTeamState.ContinuationKey? Continuation { get; } = cold?.Team?.GetContinuationKey();
+         internal long Bytes;
+         internal LinkedListNode<Parent>? Retention;
++        internal Parent? NextCollision;
+         internal byte[] Packed { get; } = packed;
+         internal HotColdSidecar? Cold { get; } = cold;
+         internal Dictionary<HotAction, List<Edge>> Actions { get; } = [];
+@@ -262,7 +272,8 @@
+                     lock(graph.gate)
+                     {
+                         if(revision!=graph.evictionRevision)break;
+-                        foreach(var edge in parent.Actions.Values.SelectMany(edges=>edges))
++                        foreach(var edges in parent.Actions.Values)
++                        foreach(var edge in edges)
+                         {
+                             if(edge.Search>=search)continue;
+                             inherited.Add(edge.Id);
+@@ -283,7 +294,8 @@
+             {
+                 inherited.Clear();
+                 if(start?.Retention!=null)
+-                    foreach(var edge in start.Actions.Values.SelectMany(edges=>edges))
++                    foreach(var edges in start.Actions.Values)
++                        foreach(var edge in edges)
+                         if(edge.Search<search)inherited.Add(edge.Id);
+             }
+         }
+@@ -362,9 +374,9 @@
+         => cold?.Team is {HasPotionAccounting:true}
+             ? HotHash.ComputeHash(packed,cold,includeTeamPotionAccounting:false) : exact;
+ 
+-    private static Parent? Find(List<Parent> group, ReadOnlySpan<byte> packed, HotColdSidecar? cold)
+-    {
+-        foreach (var parent in group)
++    private static Parent? Find(Parent group, ReadOnlySpan<byte> packed, HotColdSidecar? cold)
++    {
++        for (Parent? parent=group; parent!=null; parent=parent.NextCollision)
+             if (HotHash.PackedEquals(packed,cold,parent.Packed,parent.Cold,includeTeamPotionAccounting:false))
+                 return parent;
+         return null;
+@@ -392,9 +404,9 @@
+             {
+                 parent=new Parent(parentHash,parentPacked.ToArray(),parentCold);
+                 parent.Retention=retentionOrder.AddLast(parent);
+-                if (group == null)
+-                    parents.Add(parentHash,group=[]);
+-                group.Add(parent);
++                // The common case needs no separate list or backing array.
++                parent.NextCollision=group;
++                parents[parentHash]=parent;
+                 if (parent.Continuation is { } key)
+                 {
+                     if (!continuationParents.TryGetValue(key,out var positions))
+@@ -411,7 +423,7 @@
+                         return;
+             }
+             else
+-                parent.Actions.Add(action,candidates=[]);
++                parent.Actions.Add(action,candidates=new(1));
+ 
+             // Restore the simulation result. The next search computes its own
+             // potion opportunity cost and evaluation at admission.

@@ -187,9 +187,28 @@ public static class ResearchProbe
         var combat=CombatManager.Instance;
         return combat.IsInProgress || combat.IsStarting || combat.IsEnding;
     }
+    // Blitz can award multiple rounds of relics. The single-player advisor
+    // retries against stale holders after the first round and then pauses.
+    private static bool HandleTreasure(bool tick)
+    {
+        var manager=RunManager.Instance;
+        var run=manager.DebugOnlyGetState();
+        if(run?.CurrentRoom?.GetType().Name!="TreasureRoom" ||
+           MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapScreen.Instance?.IsOpen==true)return false;
+        var sync=manager.TreasureRoomRelicSynchronizer;
+        if(sync?.CurrentRelics==null)return false;
+        var actor=run.Players.FirstOrDefault(p=>p.NetId==local);
+        if(actor==null || Read(sync.GetPlayerVote(actor),"voteReceived") is true)return true;
+#if !COOPSOLVER_GAME_STABLE
+        if(Read(sync,"_currentRound") is not int round || round<1)return false;
+#endif
+        if(tick)BatchMenu.Tick(seed+index,Log,true);
+        return true;
+    }
+
     private static bool GateDecision()
     {
-        if(!joined || ended || InCombat() || !ShopAnimationGate.Ready())return false;
+        if(!joined || ended || InCombat() || !ShopAnimationGate.Ready() || HandleTreasure(false))return false;
         var manager=RunManager.Instance;
 #if !COOPSOLVER_GAME_STABLE
         if(manager.IsChangingRooms)return false;
@@ -214,6 +233,61 @@ public static class ResearchProbe
     }
 
     private static void CaptureAdvisor(object __instance) => advisor=__instance;
+    private static long tickStart;
+    private static double solverMs;
+    // Diagnostic-only wall vs CPU time. Only the Windows frame probe calls these.
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentThread();
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    private static extern bool GetThreadTimes(IntPtr handle,out long created,out long exit,out long kernel,out long user);
+    private static long ThreadCpu()=>OperatingSystem.IsWindows() &&
+        GetThreadTimes(GetCurrentThread(),out _,out _,out long k,out long u)?k+u:0;
+    private static long cpuStart,solverCpu,lastCpu;
+    private static class Pulse
+    {
+        internal static long Gap;
+        internal static int Blocked;
+        internal static long Contention;
+        internal static void Start()
+        {
+            var main=System.Threading.Thread.CurrentThread;
+            Contention=System.Threading.Monitor.LockContentionCount;
+            new System.Threading.Thread(()=>
+            {
+                long prev=Stopwatch.GetTimestamp();
+                while(!System.Threading.Volatile.Read(ref ended))
+                {
+                    System.Threading.Thread.Sleep(4);
+                    long now=Stopwatch.GetTimestamp(),gap=now-prev;
+                    if((main.ThreadState & System.Threading.ThreadState.WaitSleepJoin)!=0)
+                        System.Threading.Interlocked.Increment(ref Blocked);
+                    if(gap>System.Threading.Volatile.Read(ref Gap))System.Threading.Interlocked.Exchange(ref Gap,gap);
+                    prev=now;
+                }
+            }){IsBackground=true,Name="Frame probe"}.Start();
+        }
+    }
+    private static void StartTick(){cpuStart=ThreadCpu();tickStart=Stopwatch.GetTimestamp();}
+    private static void EndTick(){solverMs+=Stopwatch.GetElapsedTime(tickStart).TotalMilliseconds;solverCpu+=ThreadCpu()-cpuStart;}
+    private sealed class AllocationProbe : System.Diagnostics.Tracing.EventListener
+    {
+        private readonly Dictionary<string,long> totals=new();
+        protected override void OnEventSourceCreated(System.Diagnostics.Tracing.EventSource source)
+        {
+            if(source.Name=="Microsoft-Windows-DotNETRuntime")
+                EnableEvents(source,System.Diagnostics.Tracing.EventLevel.Verbose,(System.Diagnostics.Tracing.EventKeywords)1);
+        }
+        protected override void OnEventWritten(System.Diagnostics.Tracing.EventWrittenEventArgs data)
+        {
+            if(data.EventId!=10 || data.Payload is not { Count:>=6 } p || p[5] is not string name || totals==null)return;
+            lock(totals)totals[name]=totals.GetValueOrDefault(name)+Convert.ToInt64(p[3]);
+        }
+        internal object Snapshot()
+        {
+            lock(totals)return totals.OrderByDescending(t=>t.Value).Take(15).ToArray();
+        }
+    }
+    private static AllocationProbe? allocations;
     private static void AllowHud(ref bool __result) => __result=true;
     private static void WatchTrace(string kind,object data)
     {
@@ -250,6 +324,12 @@ public static class ResearchProbe
             patches.Patch(AccessTools.Method(typeof(ENetClient),"ConnectToHost"),prefix:Hook(nameof(JoinPort)));
         var tree=(SceneTree)Engine.GetMainLoop();
         tree.ProcessFrame+=Tick;
+        if(sampleFrames && index==0)
+        {
+            Pulse.Start();
+            RenderingServer.FramePreDraw+=()=>System.Threading.Volatile.Write(ref preDraw, Stopwatch.GetTimestamp());
+            RenderingServer.FramePostDraw+=()=>System.Threading.Volatile.Write(ref postDraw, Stopwatch.GetTimestamp());
+        }
         Log("boot",new {index,local,seed,level});
     }
     private static void Lobby(SceneTree tree)
@@ -305,6 +385,8 @@ public static class ResearchProbe
             }
         }
         if(lobby.Ascension!=level)return;
+        AccessTools.Field(typeof(StartRunLobby),"<GameMode>k__BackingField").SetValue(lobby,
+            Enum.Parse<GameMode>(Environment.GetEnvironmentVariable("COOP_BATCH_GAME_MODE")??"Standard"));
         ready=true;
         lobby.SetReady(true);
         Log("ready",new {lobby.Ascension,lobby.Seed});
@@ -314,28 +396,69 @@ public static class ResearchProbe
     private static readonly bool sampleFrames=Environment.GetEnvironmentVariable("COOP_BATCH_FRAME_SAMPLES")=="1";
     private static readonly bool benchmarkIdle=Environment.GetEnvironmentVariable("COOP_BATCH_BENCH_IDLE")=="1";
     private static readonly List<double> frameTimes=new(350);
-    private static long lastFrameTick,frameSampleStart;
-    private static TimeSpan lastGcPause;
+    private static long lastFrameTick,frameSampleStart,preDraw,postDraw;
+    private static TimeSpan lastGcPause, previousPause;
+    private static int previousGen0,previousGen1,previousGen2;
+    private static long previousAllocated,previousMainAllocated;
+    private static readonly List<object> pauses=new();
     private static void SampleFrame()
     {
         if(tracked==null || ended)return;
         long now=Stopwatch.GetTimestamp();
-        if(lastFrameTick!=0)frameTimes.Add(Stopwatch.GetElapsedTime(lastFrameTick,now).TotalMilliseconds);
+        var pause=GC.GetTotalPauseDuration();
+        int gen0=GC.CollectionCount(0),gen1=GC.CollectionCount(1),gen2=GC.CollectionCount(2);
+        long allocated=GC.GetTotalAllocatedBytes(false),mainAllocated=GC.GetAllocatedBytesForCurrentThread();
+        long cpu=ThreadCpu();
+        double gapMs=System.Threading.Interlocked.Exchange(ref Pulse.Gap,0)*1000d/Stopwatch.Frequency;
+        int blockedSamples=System.Threading.Interlocked.Exchange(ref Pulse.Blocked,0);
+        long contentions=System.Threading.Monitor.LockContentionCount;
+        long lockDelta=contentions-Pulse.Contention;
+        Pulse.Contention=contentions;
+        if(lastFrameTick!=0)
+        {
+            double duration=Stopwatch.GetElapsedTime(lastFrameTick,now).TotalMilliseconds;
+            if(duration>=50 || pause!=previousPause || gen0!=previousGen0 || gen1!=previousGen1 || gen2!=previousGen2)
+            {
+                // Process allocation totals are approximate, and include all game mods.
+                // Heap metrics describe the last completed collection, not this exact instant.
+                var gc=GC.GetGCMemoryInfo();
+                long pre=System.Threading.Volatile.Read(ref preDraw), post=System.Threading.Volatile.Read(ref postDraw);
+                bool matched=lastFrameTick<=pre && pre<=post && post<=now;
+                pauses.Add(new {index=frameTimes.Count,
+                    solverMs,solverCpuMs=solverCpu/10000d,frameCpuMs=(cpu-lastCpu)/10000d,gapMs,blockedSamples,lockDelta,
+                    backgroundIndex=GC.GetGCMemoryInfo(GCKind.Background).Index,
+                    beforeDrawMs=matched?Stopwatch.GetElapsedTime(lastFrameTick,pre).TotalMilliseconds:-1,
+                    drawMs=matched?Stopwatch.GetElapsedTime(pre,post).TotalMilliseconds:-1,
+                    afterDrawMs=matched?Stopwatch.GetElapsedTime(post,now).TotalMilliseconds:-1,
+                    ms=(pause-previousPause).TotalMilliseconds,
+                    gen0=gen0-previousGen0,gen1=gen1-previousGen1,gen2=gen2-previousGen2,
+                    allocatedBytes=allocated-previousAllocated,mainAllocatedBytes=mainAllocated-previousMainAllocated,
+                    gc.Index,gc.HeapSizeBytes,gc.FragmentedBytes,gc.PromotedBytes,gc.TotalCommittedBytes});
+            }
+            frameTimes.Add(duration);
+        }
+        solverMs=0;lastCpu=cpu;solverCpu=0;
+        previousGen0=gen0;
+        previousGen1=gen1;
+        previousAllocated=allocated;
+        previousMainAllocated=mainAllocated;
+        previousPause=pause;
+        previousGen2=gen2;
         lastFrameTick=now;
         if(frameSampleStart==0)
         {
             frameSampleStart=now;
-            lastGcPause=GC.GetTotalPauseDuration();
+            lastGcPause=pause;
         }
-        if(Stopwatch.GetElapsedTime(frameSampleStart,now).TotalSeconds<5)return;
-        var pause=GC.GetTotalPauseDuration();
+        if(Stopwatch.GetElapsedTime(frameSampleStart,now).TotalSeconds<2)return;
         var frame=Read(advisor,"hudFrame");
-        Log("frame-samples",new {frames=frameTimes.ToArray(),gcPauseMs=(pause-lastGcPause).TotalMilliseconds,
+        Log("frame-samples",new {frames=frameTimes.ToArray(),pauses=pauses.ToArray(),gcPauseMs=(pause-lastGcPause).TotalMilliseconds,
             elapsedMs=Stopwatch.GetElapsedTime(frameSampleStart,now).TotalMilliseconds,
             visits=Read(Read(frame,"Opening"),"Visits"),treeBytes=Read(frame,"TreeBytes"),
             gcMode=System.Runtime.GCSettings.LatencyMode.ToString(),
-            workingSetBytes=Environment.WorkingSet});
+            types=allocations?.Snapshot(),allocated,mainAllocated,workingSetBytes=Environment.WorkingSet});
         frameTimes.Clear();
+        pauses.Clear();
         frameSampleStart=now;
         lastGcPause=pause;
     }
@@ -352,7 +475,14 @@ public static class ResearchProbe
                 if(Setting("COMBAT_ONLY")!="1")InstallObserver();
                 var type=AccessTools.TypeByName("CoopSolver.Advisor");
                 if(type==null)throw new InvalidOperationException("CoopSolver did not load. Check the startup log and game version.");
+                HeadlessEventAnimation.Install(patches);
                 patches.Patch(AccessTools.Method(type,"TickHud"),postfix:Hook(nameof(CaptureAdvisor)));
+                if(sampleFrames && index==0)
+                {
+                    patches.Patch(AccessTools.Method(type,"Tick"),prefix:Hook(nameof(StartTick)),postfix:Hook(nameof(EndTick)));
+                    if(Environment.GetEnvironmentVariable("COOP_FRAME_ALLOCATIONS")=="1")allocations=new();
+
+                }
                 patches.Patch(AccessTools.PropertyGetter(type,"NativeUi"),postfix:Hook(nameof(AllowHud)));
                 patches.Patch(AccessTools.Method("CoopSolver.RouteTrace:Write"),prefix:Hook(nameof(WatchTrace)));
                 patches.Patch(AccessTools.Method(typeof(RunManager),"OnEnded"),postfix:Hook(nameof(Finished)));
@@ -380,7 +510,8 @@ public static class ResearchProbe
                    roles.Where((role,i)=>!run.Players.Any(p=>p.NetId==Account(i) && p.Character.Id.Entry==role)).Any())
                     throw new InvalidOperationException($"Unexpected run {run.Rng.StringSeed}, A{run.AscensionLevel}");
                 joined=true;
-                Log("run-start",new {seed=run.Rng.StringSeed,ascension=run.AscensionLevel,role=roles[index],party=run.Players.Select(p=>p.NetId)});
+                if(run.GameMode.ToString()!=(Environment.GetEnvironmentVariable("COOP_BATCH_GAME_MODE")??"Standard"))throw new InvalidOperationException("Wrong game mode");
+                Log("run-start",new {mode=run.GameMode.ToString(),seed=run.Rng.StringSeed,ascension=run.AscensionLevel,role=roles[index],party=run.Players.Select(p=>p.NetId)});
             }
             if(run==null)return;
             string room=$"{run.TotalFloor}/{run.CurrentRoom?.GetType().Name}";
@@ -411,6 +542,9 @@ public static class ResearchProbe
                     enabled=false;
                     Log("battle-end",new {hp=run.Players.Select(p=>p.Creature.CurrentHp).ToArray()});
                 }
+                if(!InCombat() && !HandleTreasure(true) && Setting("COMBAT_ONLY")=="1" &&
+                    (MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapScreen.Instance?.IsOpen!=true || GateDecision()))
+                    BatchMenu.Tick(seed+index,Log);
                 var scan=Read(aiLoop,"LastScan");
                 Report(new {room,scan=Read(scan,"State")?.ToString(),note=Read(scan,"Note"),
                     kind=Read(Read(scan,"Decision"),"Kind")?.ToString(),warning=Read(aiLoop,"_autoPlayWarning"),
@@ -505,11 +639,41 @@ public static class ResearchProbe
         return null;
     }
 
+    private static readonly bool watchHeap=Environment.GetEnvironmentVariable("COOP_BATCH_WATCH_HEAP")=="1";
+    private static int guardedBattle=-1;
+    private static long lastGuardedPlan;
     private static void Battle(CombatState room)
     {
         if(advisor==null || room.RoundNumber<1 || CombatManager.Instance.IsEnding)return;
-        if(index==0 && !benchmarkIdle && Read(advisor,"searchEnabled") is false)
-            AccessTools.Field(advisor.GetType(),"requested").SetValue(advisor,true);
+        // Starting playback alone leaves both searches allocating. Use the
+        // normal pause toggle until a missing plan actually needs a new search.
+        if(index==0 && !benchmarkIdle)
+        {
+            var display=Read(advisor,"hudFrame");
+            // The opening budget can be reached long before peak memory.
+            // Keep checking during playback without replacing an in-flight input.
+            if(watchHeap && guardedBattle!=battle && enabled && Read(display,"Plan")!=null)
+            {
+                var heap=GC.GetGCMemoryInfo();
+                long limit=heap.TotalAvailableMemoryBytes;
+                // A three- or four-seat replay can still grow substantially while
+                // the last network commands and their route checks finish.
+                bool largeParty=room.Players.Count>=3;
+                if(limit>0 && (GC.GetTotalMemory(false)>=limit*(largeParty?0.58:0.70) ||
+                    heap.TotalCommittedBytes>=limit*(largeParty?0.68:0.80)))
+                {
+                    guardedBattle=battle;
+                    Log("heap-guard-pause",new {duringPlayback=true,limit,heap.TotalCommittedBytes});
+                }
+            }
+            if(guardedBattle==battle && Read(display,"Plan")!=null && Read(display,"RouteDiverged") is not true)
+            {
+                lastGuardedPlan=Now;
+            }
+            bool pause=guardedBattle==battle && Now-lastGuardedPlan<3000;
+            if(Read(advisor,"searchEnabled") is bool searching && searching==pause)
+                AccessTools.Field(advisor.GetType(),"requested").SetValue(advisor,true);
+        }
         if(hudSeen!=battle && Read(Read(advisor,"hud"),"bar") is Control bar &&
             bar.IsVisibleInTree() && bar.Size.X>0 && bar.Size.Y>0 && bar.GetGlobalRect().Intersects(bar.GetViewportRect()))
         {
@@ -549,8 +713,11 @@ public static class ResearchProbe
             loss=Read(seat,"ToEnd"),potions=Read(seat,"Potions"),hp=Read(seat,"Hp")
         }).ToArray():null;
         Report(new {round=room.RoundNumber,board,idle,move,moveKind=instruction?.Kind,step,first,prompts,canAct,openingChoice,openingWindow,
+            disabled=CombatManager.Instance.PlayerActionsDisabled,hidden=Read(frame,"Hidden"),frameRound=Read(frame,"Round"),
+            diverged=Read(frame,"RouteDiverged"),managedMiB=System.GC.GetTotalMemory(false)>>20,
+            committedMiB=System.GC.GetGCMemoryInfo().TotalCommittedBytes>>20,
             physical,liveVisits=Read(Read(frame,"Realtime"),"Visits"),
-            openingOutcome=sampleFrames?Read(opening,"Outcome"):null,openingParty,
+            openingOutcome=Read(opening,"Outcome"),liveOutcome=Read(Read(frame,"Realtime"),"Outcome"),openingParty,
             graphError=Read(graph,"Error"),conservative=Read(view,"Conservative"),alive=actor.Creature.IsAlive,work,exhausted=Read(opening,"Exhausted"),memory=Read(frame,"MemoryBlocked"),
             plan=Read(Read(frame,"Plan"),"Outcome"),hold=Read(frame,"LiveHold")?.ToString(),live=Read(frame,"Live"),choice=choice!=null,menu=current!=null,
             phase=actor.PlayerCombatState?.Phase.ToString(),ready=CombatManager.Instance.IsPlayerReadyToEndTurn(actor),
@@ -569,6 +736,12 @@ public static class ResearchProbe
         using var command=JsonDocument.Parse(input);
         var request=command.RootElement;
         if(request.GetProperty("battle").GetInt32()!=battle)return;
+        if(index==0 && guardedBattle!=battle && request.TryGetProperty("heapGuard",out var guard) && guard.GetBoolean())
+        {
+            guardedBattle=battle;
+            lastGuardedPlan=Now;
+            Log("heap-guard-pause",new {work});
+        }
         enabled=true;
         if(current!=null)
         {

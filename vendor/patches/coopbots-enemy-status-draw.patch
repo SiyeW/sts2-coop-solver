@@ -1,0 +1,34 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Turn.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Turn.cs
+@@ -505,6 +505,9 @@
+         HotExecScratch scratch)
+     {
+         s.CurrentSide = HotCombatSide.Enemy;
++        // HappenedThisTurn includes the acting side. A status drawn by
++        // Centennial Puzzle on enemy damage can trigger Iteration again.
++        s.Counters[(int)HotCounterSlot.StatusCardsDrawnThisTurn] = 0;
+ 
+         Span<byte> actingEnemies = stackalloc byte[HotLimits.MaxEnemies];
+         Span<short> performedMoveBySlot = stackalloc short[HotLimits.MaxEnemies];
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs
+@@ -41,6 +41,19 @@
+         int consumed = 0;
+         if (!extraTurn)
+         {
++            // The driver resets inside RunEnemyTurn. Reset the other seats
++            // once here, before the first enemy hook, never between hits.
++            for (int seat = 1; seat < PlayerCount; seat++)
++            {
++                if (!advanced.seats[seat].Alive) continue;
++                var rules = advanced.Read(seat, ref view, out var cold);
++                if (view.Counters[(int)HotCounterSlot.StatusCardsDrawnThisTurn] == 0) continue;
++                int beforeCount = advanced.roundWorkspace is null ? -1 : CopyEnemyPowers(in view, before);
++                view.Counters[(int)HotCounterSlot.StatusCardsDrawnThisTurn] = 0;
++                if (!advanced.TryCommitPreparedProjection(seat, rules, ref view, cold, before, beforeCount, scratch, out var reset))
++                    return false;
++                advanced = reset;
++            }
+             if (!new EnemyTurn(advanced,scratch).Run(scratch,out advanced,choices,groupOffset))
+                 return false;
+             consumed = scratch.ChoiceCursor;

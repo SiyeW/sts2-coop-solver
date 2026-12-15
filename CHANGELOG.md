@@ -1,5 +1,51 @@
 # 更新记录
 
+## 0.10.55
+
+<div lang="zh-CN">
+
+### 简体中文
+
+1. 优化了搜索树的内存管理，提高了搜索效率，减少了长时间搜索时的卡顿；
+2. 现在 SL 后可以保留不同用药方案的战斗路线；
+3. 修复了部分战斗环境模拟错误，减少了路线复核差异及误报偏离路线的情况；
+4. 修复了部分多人战斗记录及选牌操作的显示问题。
+
+</div>
+
+<div lang="en">
+
+### English
+
+1. Improved search tree memory management to speed up searches and reduce stuttering during long searches.
+2. Combat routes with different potion choices are now preserved after reloading a save.
+3. Fixed several combat simulation errors to reduce route verification mismatches and false route deviation warnings.
+4. Fixed display issues with multiplayer combat logs and card selection.
+
+</div>
+
+## 0.10.54
+
+<div lang="zh-CN">
+
+### 简体中文
+
+1. 优化了选牌时的操作体验和自动打牌功能。
+2. 修复了部分实战最优的计算问题。
+3. 修复了部分界面显示和战斗记录错误。
+
+</div>
+
+<div lang="en">
+
+### English
+
+1. Improved card selection and autoplay.
+2. Fixed some issues with live route calculations.
+3. Fixed several display and combat log errors.
+
+</div>
+
 ## 0.10.53
 
 <div lang="zh-CN">

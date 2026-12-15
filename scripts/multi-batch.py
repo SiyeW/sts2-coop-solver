@@ -2,6 +2,8 @@
 
 import argparse
 import contextlib
+import copy
+import ctypes
 import datetime as dt
 import hashlib
 import importlib
@@ -25,6 +27,8 @@ ERRORS = solo.ERRORS | {
 
 
 def create_seat(args, case, work, index, team, seed, port, probe, processes, logs):
+    args = copy.copy(args)
+    args.combat_only = args.combat_only or index >= args.ai_seats
     folder = work / str(index)
     account = 1 if index == 0 else 999 + index
     role = team[index]
@@ -56,11 +60,14 @@ def create_seat(args, case, work, index, team, seed, port, probe, processes, log
         TEMP=str(temp),
         TMP=str(temp),
         COOP_BATCH_MODE=args.mode,
+        COOP_BATCH_LOCAL_MENUS=str(int(args.local_menus or (args.combat_only and not args.resume))),
         COOP_BATCH_COMBAT_ONLY=str(int(args.combat_only)),
         COOP_BATCH_FRAME_SAMPLES=str(int(args.benchmark_seconds>0 or args.render_host)),
         COOP_BATCH_BENCH_IDLE=str(int(args.benchmark_idle)),
+        COOP_BATCH_WATCH_HEAP=str(int(os.getenv("COOP_SOAK_RESERVE")=="1" and not args.benchmark_seconds)),
         COOP_BATCH_RESUME=str(int(bool(args.resume))),
         COOP_BATCH_EVENTS=str(trace),
+        COOP_BATCH_MEMORY_FILE=str(case / "memory.csv") if index == 0 else "",
         COOP_BATCH_TEAM=",".join(team),
         COOP_BATCH_INDEX=str(index),
         COOP_BATCH_SEED=seed,
@@ -104,7 +111,7 @@ def create_seat(args, case, work, index, team, seed, port, probe, processes, log
         env=env,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
-        stderr=subprocess.STDOUT,
+        stderr=logs.enter_context((folder / "native-stderr.log").open("wb")),
         creationflags=subprocess.CREATE_NO_WINDOW | subprocess.BELOW_NORMAL_PRIORITY_CLASS,
     )
     if index == 0:
@@ -174,6 +181,46 @@ def events(path, offset):
             yield stream.tell(), json.loads(raw)
 
 
+class ProcessMemory(ctypes.Structure):
+    _fields_ = [("cb", ctypes.c_uint32), ("faults", ctypes.c_uint32)] + [
+        (name, ctypes.c_size_t) for name in
+        "peakWorking working peakPaged paged peakNonpaged nonpaged pagefile peakPagefile private".split()
+    ]
+
+
+def measure_clients(clients, states, checkpoint, battle):
+    # Sample game processes together. Their private commit and working sets overlap
+    # with the managed heap, so never add heap counters to these values.
+    readings = []
+    for (client, _, _), event in zip(clients, states):
+        data = ProcessMemory()
+        data.cb = ctypes.sizeof(data)
+        if not ctypes.windll.psapi.GetProcessMemoryInfo(
+            ctypes.c_void_p(int(client._handle)), ctypes.byref(data), data.cb
+        ):
+            return
+        detail = event["detail"] if event and event["battle"] == battle else {}
+        readings.append(dict(privateMiB=data.private >> 20, workingMiB=data.working >> 20,
+                             managedMiB=detail.get("managedMiB"), committedMiB=detail.get("committedMiB")))
+    total = sum(x["privateMiB"] for x in readings)
+    if total > checkpoint.get("peakGamePrivateMiB", 0):
+        checkpoint.update(peakGamePrivateMiB=total, seatsAtPeak=readings,
+                          sampledAtMs=time.time_ns() // 1_000_000)
+
+
+def soak_heap_pressure(host):
+    # The isolated game has a hard managed heap limit independent of tree size.
+    # Only begin playback early if the solver already has a usable plan.
+    if not host.get("plan") or not host.get("work") or os.getenv("COOP_SOAK_RESERVE") != "1":
+        return False
+    pressure = os.getenv("COOP_SOAK_PRESSURE")
+    if pressure and Path(pressure).is_file():
+        return True
+    limit = int(os.getenv("DOTNET_GCHeapHardLimit") or "0", 16) >> 20
+    return limit > 0 and (host.get("managedMiB", 0) * 10 >= limit * 7 or
+                          host.get("committedMiB", 0) * 10 >= limit * 8)
+
+
 class Coordinator:
     def __init__(self, args, case, work, team, seed):
         self.args, self.case, self.work = args, case, work
@@ -197,10 +244,13 @@ class Coordinator:
         self.stress = None
         self.observed = {}
         self.observed_by = {}
+        self.action_picks = {}
         self.decisions = [{} for _ in team]
         self.role_results = [None] * len(team)
         self.unmatched_since = None
         self.battle_health = {}
+        self.opening_behind_since = None
+        self.opening_behind_reported = set()
         self.benchmark_started = None
         self.seat_counts = [{"decisions": 0, "moves": 0, "picks": 0} for _ in team]
 
@@ -237,6 +287,13 @@ class Coordinator:
             identity = (event["battle"], action["actionId"])
             observed = action["actual"]
             self.observed_by.setdefault(identity, set()).add(seat)
+            # The same card and target can hide a missed discard or nested choice.
+            # Preserve the order and boundaries of all confirmed menus.
+            picks = action.get("picks", [])
+            by_seat = self.action_picks.setdefault(identity, {})
+            by_seat[seat] = picks
+            if len(by_seat) == len(self.team) and any(value != picks for value in by_seat.values()):
+                self.error("action-pick-desync", {"action": identity, "picksBySeat": by_seat})
             injected = (event["battle"], action["actionRound"], observed["seat"] - 1) in self.injections
             if action.get("rejected") or (
                 action.get("followed") is False and not (injected and observed["Kind"] == "end")
@@ -254,6 +311,9 @@ class Coordinator:
         if kind == "decision" and self.last_decisions[seat] != detail:
             self.changed = time.monotonic()
             self.last_decisions[seat] = detail
+        if kind=="sample-menu":
+            with (self.case / f"local-menus-{seat+1}.jsonl").open("a",encoding="utf8") as log:
+                print(json.dumps(event),file=log)
         if kind in ("decision", "issued", "pick"):
             key = {"decision": "decisions", "issued": "moves", "pick": "picks"}[kind]
             self.seat_counts[seat][key] += 1
@@ -311,7 +371,29 @@ class Coordinator:
                         self.stress["replanObserved"] = True
                 elif report.get("diverged") or not report.get("followedShownGuide"):
                     self.error("unmatched-action", report, seat)
+        if seat == 0 and self.battles and event["battle"] == self.battle:
+            checkpoint = self.battles[-1]
+            if kind == "state" and "managedMiB" in detail:
+                checkpoint.setdefault("startManagedMiB", detail["managedMiB"])
+                if detail["managedMiB"] > checkpoint.get("peakManagedMiB", 0):
+                    checkpoint["peakManagedMiB"] = detail["managedMiB"]
+                    checkpoint["workAtPeak"] = detail.get("work")
+                checkpoint["peakCommittedMiB"] = max(checkpoint.get("peakCommittedMiB", 0), detail["committedMiB"])
+            elif kind == "search_packed_pass_peak":
+                checkpoint["peakPackedBytes"] = max(checkpoint.get("peakPackedBytes", 0), detail["peak"])
         if kind == "state":
+            if seat == 0:
+                battle = event["battle"]
+                if detail.get("openingOutcome") == "\u8d25" and detail.get("liveOutcome") == "\u80dc":
+                    now = time.monotonic()
+                    if not self.opening_behind_since or self.opening_behind_since[0] != battle:
+                        self.opening_behind_since = (battle, now)
+                    elapsed = now - self.opening_behind_since[1]
+                    if elapsed >= 3 and battle not in self.opening_behind_reported:
+                        self.opening_behind_reported.add(battle)
+                        self.error("opening-loss-live-win", {"round": detail.get("round"), "seconds": elapsed}, seat)
+                else:
+                    self.opening_behind_since = None
             reason = detail.get("graphError")
             key = (event["battle"], detail.get("round"), reason)
             if reason and key not in self.graph_errors:
@@ -370,6 +452,7 @@ class Coordinator:
             "moves": moves,
             "operation": operation,
             "prompts": prompts,
+            "heapGuard": bool(self.battles and self.battles[-1].get("heapGuardMiB")),
         }
         if recorded_picks is not None:
             command["recordedPicks"] = recorded_picks
@@ -403,13 +486,24 @@ class Coordinator:
         battle = self.battles[-1]
         now = time.monotonic()
         if self.args.benchmark_seconds:
-            ready = all(state["idle"] and state["phase"] == "Play" for state in states) if self.args.benchmark_idle else host["work"] > 0
+            if self.args.benchmark_idle:
+                # A mandatory start-of-combat menu blocks the action queue.
+                # Measure idle frames at the same menu as the active search.
+                ready = all(state["idle"] and state["phase"] == "Play" for state in states) or (
+                    any(state.get("menu") for state in states) and all(state["work"] == 0 for state in states)
+                )
+            else:
+                ready = host["work"] > 0
             if self.benchmark_started is None and ready:
                 self.benchmark_started = now
             return
         opening_menu = any(state["openingChoice"] and state["menu"] for state in states)
         if "work" not in battle:
-            if host["work"] >= battle["target"] or host["exhausted"] or host["memory"]:
+            regular = host["work"] >= battle["target"] or host["exhausted"] or host["memory"]
+            if regular or soak_heap_pressure(host):
+                if not regular:
+                    battle["heapGuardMiB"] = host["managedMiB"]
+                    print("heap-guard", self.battle, host["managedMiB"], host["work"], battle["target"], flush=True)
                 battle.update(work=host["work"], exhausted=host["exhausted"], memory=host["memory"])
                 self.publish(None, {})
                 self.changed = now
@@ -526,7 +620,11 @@ class Coordinator:
     def monitor(self, clients):
         self.changed = time.monotonic()
         offsets = [0] * len(clients)
+        next_sample = 0
         while True:
+            if self.battles and time.monotonic() >= next_sample:
+                next_sample = time.monotonic() + 2
+                measure_clients(clients, self.states, self.battles[-1], self.battle)
             for i, (client, server, path) in enumerate(clients):
                 for offset, event in events(path, offsets[i]):
                     offsets[i] = offset
@@ -564,6 +662,17 @@ class Coordinator:
 
 
 def play(args, batch, probe, team, seed, number):
+    args.ai_seats = 0 if args.combat_only else len(team)
+    if args.ai_seats>=3 and os.getenv("COOP_SOAK_RESERVE")=="1":
+        memory=(ctypes.c_ulonglong*8)()
+        memory[0]=64
+        if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(memory)): raise ctypes.WinError()
+        # Three local models plus the games reached the commit reserve in Blitz.
+        # Long three-seat runs grew past the reserve in act 3 with three
+        # resident models. Leave room for the later combat states as well.
+        reserve=4300 if len(team)==3 else 3500
+        args.ai_seats=max(0,min(len(team),(memory[4]//1048576-len(team)*1480-reserve)//550))
+        os.environ["DOTNET_GCConserveMemory"]="7"
     case = batch / f"{number:03d}-{'-'.join(team).lower()}"
     case.mkdir()
     solo.write_json(
@@ -571,10 +680,10 @@ def play(args, batch, probe, team, seed, number):
         {
             "team": team,
             "seed": seed,
-            "ascension": args.ascension,
+            "gameMode": args.game_mode, "temperature": args.temperature, "ascension": args.ascension,
             "mode": args.mode,
             "budget": [args.min_search, args.max_search],
-            "weights": [args.weights[role].name for role in team] if not args.combat_only else [],
+            "weights": [args.weights[role].name for role in team[:args.ai_seats]],
             "resume": str(args.resume) if args.resume else None,
             "cores": args.cores,
             "memory": args.memory,
@@ -640,7 +749,7 @@ def play(args, batch, probe, team, seed, number):
                 samples = [json.loads(line) for line in trace_path.read_text(encoding="utf8").splitlines()]
                 if any(sample.get("character") != role for sample in samples):
                     control.error("wrong-advisor", role, i)
-            if not args.combat_only and not args.resume and not samples:
+            if i < args.ai_seats and not args.resume and not samples:
                 control.error("missing-advisor", role, i)
             control.seat_counts[i].update(
                 samples=len(samples),
@@ -654,6 +763,9 @@ def play(args, batch, probe, team, seed, number):
             with zipfile.ZipFile(case / "actions.zip", "w", zipfile.ZIP_DEFLATED) as trace:
                 for f in work.glob("*/events.jsonl"):
                     trace.write(f, f"seat-{int(f.parent.name) + 1}.jsonl")
+                if args.keep_trace:
+                    for f in work.rglob("coop-solver-route.jsonl"):
+                        trace.write(f, f"route-{f.relative_to(work).parts[0]}.jsonl")
         if control.problems:
             latest = (
                 work / "0/roaming/CoopSolverSoloBatch/default/1/modded/profile1/saves/current_run_mp.save"
@@ -665,6 +777,7 @@ def play(args, batch, probe, team, seed, number):
                 for path in [
                     *work.glob("*/game.log"),
                     *work.glob("*/server.log"),
+                    *work.glob("*/native-stderr.log"),
                     *work.glob("battle-*.save"),
                 ]:
                     if path.suffix == ".save":
@@ -672,17 +785,20 @@ def play(args, batch, probe, team, seed, number):
                             bundle.write(path, path.name)
                     else:
                         with path.open("rb") as log:
-                            log.seek(max(0, path.stat().st_size - 2_000_000))
+                            limit = 160_000 if path.name == "native-stderr.log" else 2_000_000
+                            log.seek(max(0, path.stat().st_size - limit))
                             bundle.writestr(str(path.relative_to(work)), log.read())
         summary = {
             "team": team,
             "seed": seed,
-            "ascension": args.ascension,
+            "gameMode": args.game_mode, "temperature": args.temperature, "ascension": args.ascension,
             "mode": args.mode,
             "outcome": outcome,
+            "aiSeats": args.ai_seats,
             "stress": control.stress,
             "errors": len(control.problems),
             "battles": len(control.battles),
+            "heapGuardStarts": sum("heapGuardMiB" in b for b in control.battles),
             "seats": control.seat_counts,
             "visibleHudCount": len(control.hud_seen),
         }
@@ -705,7 +821,101 @@ def play(args, batch, probe, team, seed, number):
         return summary
 
 
-def main():
+def regression_evidence(output):
+    """Summarize the actual prompt/route transitions, even on a losing run."""
+    runs = sorted(output.glob("20*/summary.json"))
+    if not runs:
+        return {}
+    summary = json.loads(runs[-1].read_bytes())[0]
+    report = {"run": runs[-1].parent.name, "errors": summary.get("errors"),
+              "outcome": summary.get("outcome"), "stress": summary.get("stress"), "views": []}
+    for path in runs[-1].parent.glob("*/actions.zip"):
+        with zipfile.ZipFile(path) as archive:
+            for name in sorted(n for n in archive.namelist() if n.startswith("seat-")):
+                view = {"seat": name, "tyranny": [], "seance": [], "outcomes": [], "graphErrors": []}
+                with archive.open(name) as stream:
+                    for raw in stream:
+                        e = json.loads(raw)
+                        d = e.get("detail") or {}
+                        if e["kind"] == "pick" and d.get("source") == "TYRANNY_POWER":
+                            view["tyranny"].append(d)
+                        elif e["kind"] == "action":
+                            action = d.get("detail") or {}
+                            if (action.get("actual") or {}).get("cardOrPotion") == "SEANCE":
+                                view["seance"].append([d.get("round"), action.get("picks"), action.get("followed")])
+                        elif e["kind"] == "state":
+                            state = [d.get("round"), d.get("openingOutcome"), d.get("liveOutcome")]
+                            if view["outcomes"][-1:] != [state]:
+                                view["outcomes"].append(state)
+                            if d.get("graphError") and d["graphError"] not in view["graphErrors"]:
+                                view["graphErrors"].append(d["graphError"])
+                report["views"].append(view)
+    return report
+
+
+def replay_saved_battles(args):
+    """Run a bounded, explicit local regression queue between isolated games."""
+    if args.resume or os.environ.get("COOP_SOAK_RESERVE") != "1":
+        return
+    root = args.output.resolve().parent
+    folder = root / "regression"
+    manifest = folder / "queue.json"
+    if not manifest.is_file() or not args.output.name.startswith("case-"):
+        return
+    import soak
+    for item in json.loads(manifest.read_bytes()):
+        label = item["name"]
+        if not label.replace("-", "").isalnum():
+            raise ValueError("Invalid replay name")
+        output = folder / label
+        done = output / "done.json"
+        if done.exists() and json.loads(done.read_bytes()).get("sha256") == item["sha256"]:
+            continue
+        if (root / "STOP").exists():
+            return
+        save = folder / (label + ".save")
+        seats = len(json.loads(save.read_bytes())["players"])
+        commit, ram = soak.free()
+        needed = max(item.get('commitMiB', 0), 1200 + 1250 * seats if seats > 1 else soak.required_commit(1))
+        if commit < needed:
+            print("regression deferred", label, commit, "MiB available,", needed, "MiB needed", flush=True)
+            continue
+        game = Path(item["game"])
+        package = folder / (label + ".zip" if item.get("instrumented") else "candidate.zip")
+        if hashlib.sha256(package.read_bytes()).hexdigest() != item["sha256"]:
+            raise ValueError("Regression build changed")
+        cmd = ["--game", str(game), "--package", str(package), "--resume", str(save),
+               "--combat-only", "--keep-trace", "--output", str(output),
+               "--cores", "2", "--memory", str(item.get("memoryMb", 100 if seats >= 2 else 250)),
+               "--min-search", str(item["budget"]), "--max-search", str(item["budget"]),
+               "--stall-seconds", "90", "--run-seconds", "600"]
+        if args.ritsu:
+            cmd.extend(["--ritsu", str(args.ritsu)])
+        print("regression", label, flush=True)
+        if seats == 1:
+            # Keep menu sampling and the solo probe's environment local to its process.
+            import sys
+            role = json.loads(save.read_bytes())["players"][0]["character_id"].split(".")[-1]
+            cmd.remove("--keep-trace")
+            idx = cmd.index("--stall-seconds")
+            del cmd[idx:idx+2]
+            cmd.extend(["--characters", role, "--local-menus", "--max-battles", "1"])
+            env = dict(os.environ, COOP_BATCH_TREE_SAMPLES="1" if item.get("treeSamples") else "0")
+            code = subprocess.run([sys.executable, "-B", "-u", str(Path(__file__).with_name("solo-batch.py")), *cmd], env=env).returncode
+        else:
+            if item.get("renderSeconds"):
+                cmd.extend(["--render-host", "--benchmark-seconds", str(item["renderSeconds"])])
+                if item.get("idle"):
+                    cmd.append("--benchmark-idle")
+            code = main([*cmd, "--mode", item.get("mode", "serial")])
+        if seats > 1:
+            solo.write_json(output / "observed.json", regression_evidence(output))
+        solo.write_json(output / "done.json", {"code": code, "sha256": item["sha256"]})
+        if (root / "STOP").exists():
+            return
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--game", type=Path, required=True)
     parser.add_argument("--package", type=Path, required=True)
@@ -752,12 +962,28 @@ def main():
     parser.add_argument(
         "--inference-python", type=Path, default=Path.home() / ".spireadvisor/venv/Scripts/python.exe"
     )
-    args = parser.parse_args()
+    parser.add_argument("--game-mode", choices=["Standard","Dread","Blitz"], default="Standard")
+    parser.add_argument("--temperature", type=float, choices=[1,2,3,5], default=1)
+    parser.add_argument("--local-menus", action="store_true", help="Sample visible choices without SpireAdvisor")
+    args = parser.parse_args(argv)
+    replay_saved_battles(args)
+    if args.local_menus:
+        if args.resume or args.game_mode != "Standard": parser.error("Local menus need a new standard run")
+        args.combat_only = True
+        os.environ["COOP_BATCH_LOCAL_MENUS"]="1"
+    if args.resume:
+        args.game_mode = json.loads(args.resume.read_bytes()).get("game_mode", "standard").title()
+    if args.game_mode == "Dread":
+        args.ascension = 10
+    if args.game_mode == "Blitz":
+        if args.ascension is None: args.ascension = 5
+        if not 0 <= args.ascension <= 5: parser.error("Blitz supports A0 to A5")
+    os.environ.update(COOP_BATCH_GAME_MODE=args.game_mode, COOP_BATCH_TEMPERATURE=str(args.temperature))
     if args.benchmark_seconds and (not args.combat_only or args.mode != "serial"):
         parser.error("Performance sampling requires --combat-only and serial mode")
     if args.benchmark_idle and args.benchmark_seconds <= 0:
         parser.error("--benchmark-idle requires --benchmark-seconds")
-    if args.combat_only:
+    if args.combat_only and not args.local_menus:
         if not args.resume:
             parser.error("--combat-only requires --resume")
         args.max_battles = 1
@@ -800,10 +1026,9 @@ def main():
     args.weights = {}
     if not args.combat_only:
         for role in set(itertools.chain.from_iterable(teams)):
-            weights = list(args.models.glob(role + "*.pt"))
-            if not weights:
+            args.weights[role] = solo.model_for(args.models, role, args.game_mode)
+            if not args.weights[role]:
                 parser.error(f"No local model for {role} in {args.models}")
-            args.weights[role] = max(weights, key=lambda p: p.stat().st_mtime)
     batch = args.output.resolve() / dt.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     batch.mkdir(parents=True)
     print(batch, flush=True)
@@ -828,7 +1053,7 @@ def main():
             result = {
                 "team": team,
                 "seed": seed,
-                "ascension": args.ascension,
+                "gameMode": args.game_mode, "temperature": args.temperature, "ascension": args.ascension,
                 "outcome": "harness-error",
                 "errors": 1,
                 "battles": 0,

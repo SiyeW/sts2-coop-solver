@@ -1,0 +1,213 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotExecutionGraph.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotExecutionGraph.cs
+@@ -73,7 +73,10 @@
+ 
+             // Credit only retained, verified transitions at the matched root.
+             // Deeper records are credited when the new search actually reuses them.
+-            retained=parent.Actions.Values.SelectMany(edges=>edges).Select(edge=>edge.Id).ToArray();
++            var ids=new List<long>(parent.Actions.Count);
++            foreach(int head in parent.Actions.Values)
++                for(int id=head;id!=0;id=pool.At(id).Next)ids.Add(pool.At(id).Id);
++            retained=ids.ToArray();
+             return true;
+         }
+     }
+@@ -115,7 +118,13 @@
+                 removed+=parent.Bytes;
+                 ReleaseImage(parent.Image);
+                 foreach(var edges in parent.Actions.Values)
+-                    foreach(var edge in edges)ReleaseImage(edge.Image);
++                    for(int id=edges;id!=0;)
++                    {
++                        int nextId=pool.At(id).Next;
++                        ReleaseImage(pool.At(id).Image);
++                        pool.Release(id);
++                        id=nextId;
++                    }
+                 parent.Actions.Clear();
+             }
+             bytes-=removed;
+@@ -144,8 +153,9 @@
+         // A live input can land on any accepted edge from this root.
+         // Prefer discarding deeper work before its exact continuation entry.
+         foreach (var edges in root.Actions.Values)
+-            foreach (var edge in edges)
+-            {
++            for(int id=edges;id!=0;id=pool.At(id).Next)
++            {
++                ref var edge=ref pool.At(id);
+                 var hash=HotHash.ComputeHash(DecodeImage(edge.Image),edge.Cold,includeTeamPotionAccounting:false);
+                 if (parents.TryGetValue(hash,out var group) &&
+                     Find(group,DecodeImage(edge.Image),edge.Cold)?.Retention is {} continuation)
+@@ -176,13 +186,80 @@
+         internal Parent? NextCollision;
+         internal ImageId Image { get; } = packed;
+         internal HotColdSidecar? Cold { get; } = cold;
+-        internal Dictionary<HotAction, List<Edge>> Actions { get; } = [];
+-    }
+-
+-    internal sealed record Edge(long Id,HotChoiceSelection[] Choices,ImageId Image,HotColdSidecar? Cold,long Search,ushort RootPotionBit)
+-    {
++        internal Dictionary<HotAction, int> Actions { get; } = [];
++    }
++
++    // One-based indices. Edges live only under gate. A replay copies the
++    // immutable fields it needs before eviction can recycle the slot.
++    private struct Edge
++    {
++        internal long Id,Search;
++        internal HotChoiceSelection[] Choices;
++        internal ImageId Image;
++        internal HotColdSidecar? Cold;
+         internal HotHash128? ChildHash;
+-    }
++        internal ushort RootPotionBit;
++        internal int Next;
++    }
++    private sealed class EdgePool
++    {
++        private const int Shift=9, Count=1<<Shift;
++        private sealed class Block
++        {
++            internal readonly Edge[] Data=new Edge[Count];
++            internal int Used,Live,Free,NextBlock,Previous;
++        }
++        private readonly List<Block?> blocks=new();
++        private readonly Stack<int> unused=new();
++        private int available;
++        internal ref Edge At(int id)=>ref blocks[(id-1)>>Shift]!.Data[(id-1)&(Count-1)];
++        internal int Add(Edge value)
++        {
++            if(available==0)
++            {
++                if(unused.TryPop(out int page))blocks[page]=new Block();
++                else {page=blocks.Count; blocks.Add(new Block());}
++                available=page+1;
++            }
++            int index=available-1;
++            var block=blocks[index]!;
++            int slot;
++            if(block.Free!=0)
++            {
++                slot=block.Free-1;
++                block.Free=block.Data[slot].Next;
++            }
++            else slot=block.Used++;
++            if(++block.Live==Count)
++            {
++                available=block.NextBlock;
++                if(available!=0)blocks[available-1]!.Previous=0;
++            }
++            block.Data[slot]=value;
++            return (index<<Shift)+slot+1;
++        }
++        internal void Release(int id)
++        {
++            int index=(id-1)>>Shift,slot=(id-1)&(Count-1);
++            var block=blocks[index]!;
++            // Drop cold state and choice references immediately.
++            block.Data[slot]=new Edge{Next=block.Free};
++            block.Free=slot+1;
++            if(block.Live--==Count)
++            {
++                block.NextBlock=available;
++                if(available!=0)blocks[available-1]!.Previous=index+1;
++                available=index+1;
++            }
++            if(block.Live!=0)return;
++            if(block.Previous==0)available=block.NextBlock;
++            else blocks[block.Previous-1]!.NextBlock=block.NextBlock;
++            if(block.NextBlock!=0)blocks[block.NextBlock-1]!.Previous=block.Previous;
++            blocks[index]=null;
++            unused.Push(index);
++        }
++    }
++    private readonly EdgePool pool=new();
+ 
+     internal sealed class Reader(HotExecutionGraph graph,long search,bool record,long[] retainedRootWork)
+     {
+@@ -276,8 +353,9 @@
+                     {
+                         if(revision!=graph.evictionRevision)break;
+                         foreach(var edges in parent.Actions.Values)
+-                        foreach(var edge in edges)
++                        for(int id=edges;id!=0;id=graph.pool.At(id).Next)
+                         {
++                            ref var edge=ref graph.pool.At(id);
+                             if(edge.Search>=search)continue;
+                             inherited.Add(edge.Id);
+                             var childHash=edge.ChildHash??=HotHash.ComputeHash(graph.DecodeImage(edge.Image),edge.Cold,includeTeamPotionAccounting:false);
+@@ -298,8 +376,11 @@
+                 inherited.Clear();
+                 if(start?.Retention!=null)
+                     foreach(var edges in start.Actions.Values)
+-                        foreach(var edge in edges)
+-                        if(edge.Search<search)inherited.Add(edge.Id);
++                        for(int id=edges;id!=0;id=graph.pool.At(id).Next)
++                        {
++                            ref var edge=ref graph.pool.At(id);
++                            if(edge.Search<search)inherited.Add(edge.Id);
++                        }
+             }
+         }
+ 
+@@ -324,13 +405,14 @@
+             HotRules rules, HotExecScratch scratch, HotAction action, ReadOnlySpan<HotChoiceSelection> choices,
+             bool reuseCurrent=false)
+         {
+-            Edge? found = null;
++            Edge found = default;
+             ReadOnlySpan<byte> decoded=default;
+             lock (graph.gate)
+             {
+                 if (parent.Actions.TryGetValue(action, out var candidates))
+-                    foreach (var candidate in candidates)
++                    for(int id=candidates;id!=0;id=graph.pool.At(id).Next)
+                     {
++                        ref var candidate=ref graph.pool.At(id);
+                         if ((!reuseCurrent && candidate.Search >= search) || !choices.SequenceEqual(candidate.Choices))
+                             continue;
+                         if(candidate.Search<search)inherited.Add(candidate.Id);
+@@ -343,7 +425,7 @@
+                         break;
+                     }
+             }
+-            if (found == null)
++            if (found.Id == 0)
+                 return HotCombatEngine.Step(ref state, ref cold, rules, scratch, action, choices);
+ 
+             var parentTeam=cold?.Team;
+@@ -547,14 +629,13 @@
+             }
+             if (isRoot)
+                 RememberLiveRoot(search,parent);
+-            if (parent.Actions.TryGetValue(action,out var candidates))
+-            {
+-                foreach (var entry in candidates)
+-                    if (choices.SequenceEqual(entry.Choices))
+-                        return;
+-            }
+-            else
+-                parent.Actions.Add(action,candidates=new(1));
++            parent.Actions.TryGetValue(action,out int headId);
++            int tail=0;
++            for(int id=headId;id!=0;id=pool.At(id).Next)
++            {
++                if(choices.SequenceEqual(pool.At(id).Choices))return;
++                tail=id;
++            }
+ 
+             // Restore the simulation result. The next search computes its own
+             // potion opportunity cost and evaluation at admission.
+@@ -562,7 +643,10 @@
+                 childCold = childCold with {Team=teamBeforeCosts??team,TeamEvaluation=null};
+             ushort rootPotionBit=action.Kind==HotActionKind.UsePotion && parentCold?.Team is {} actorTeam
+                 ? actorTeam.RootPotionBit(action) : (ushort)0;
+-            candidates.Add(new Edge(++nextEdge,choices.ToArray(),SharePacked(childPacked),childCold,search,rootPotionBit));
++            int added=pool.Add(new Edge{Id=++nextEdge,Choices=choices.ToArray(),Image=SharePacked(childPacked),
++                Cold=childCold,Search=search,RootPotionBit=rootPotionBit});
++            if(tail==0)parent.Actions.Add(action,added);
++            else pool.At(tail).Next=added;
+             parent.Bytes+=charge;
+             bytes+=charge;
+         }

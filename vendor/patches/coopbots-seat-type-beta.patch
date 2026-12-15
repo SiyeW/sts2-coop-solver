@@ -1,0 +1,38 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
+@@ -10,7 +10,33 @@
+ // run RNG streams have one owner so changing the acting seat cannot restore old values.
+ internal sealed partial class HotTeamState
+ {
+-    private sealed record Seat(HotRules Rules, byte[] Bytes, HotColdSidecar? Cold,
++    private sealed record Seat(HotRules Rules, ReadOnlyMemory<byte> Bytes, HotColdSidecar? Cold,
+         (uint CombatId, short Count, ushort PetCount)[] PoweredHits, bool Alive, bool PendingSetup, bool Participates, bool Ready, bool CanUndo, int FilledPotions, ushort RootPotionsUsed = 0, int ExplicitPotionsUsed = 0,
+-        int OptionalPotionCost = 0, int OptionalPotionsUsed = 0, int WorkspaceRow = -1, bool HasTank = false, bool HasIntercept = false, ulong CoveredBy = 0, bool HasSurrounded = false, int SoulSource = -1, ulong WatchedSeats = 0, bool WatchesAttacks = false, bool HasUnderworld = false, ulong HookMask = 0);
++        int OptionalPotionCost = 0, int OptionalPotionsUsed = 0, int WorkspaceRow = -1, bool HasTank = false, bool HasIntercept = false, ulong CoveredBy = 0, bool HasSurrounded = false, int SoulSource = -1, ulong WatchedSeats = 0, bool WatchesAttacks = false, bool HasUnderworld = false, ulong HookMask = 0)
++    {
++        public HotRules Rules { get; set; } = Rules;
++        public ReadOnlyMemory<byte> Bytes { get; set; } = Bytes;
++        public HotColdSidecar? Cold { get; set; } = Cold;
++        public (uint CombatId, short Count, ushort PetCount)[] PoweredHits { get; set; } = PoweredHits;
++        public bool Alive { get; set; } = Alive;
++        public bool PendingSetup { get; set; } = PendingSetup;
++        public bool Participates { get; set; } = Participates;
++        public bool Ready { get; set; } = Ready;
++        public bool CanUndo { get; set; } = CanUndo;
++        public int FilledPotions { get; set; } = FilledPotions;
++        public ushort RootPotionsUsed { get; set; } = RootPotionsUsed;
++        public int ExplicitPotionsUsed { get; set; } = ExplicitPotionsUsed;
++        public int OptionalPotionCost { get; set; } = OptionalPotionCost;
++        public int OptionalPotionsUsed { get; set; } = OptionalPotionsUsed;
++        public int WorkspaceRow { get; set; } = WorkspaceRow;
++        public bool HasTank { get; set; } = HasTank;
++        public bool HasIntercept { get; set; } = HasIntercept;
++        public ulong CoveredBy { get; set; } = CoveredBy;
++        public bool HasSurrounded { get; set; } = HasSurrounded;
++        public int SoulSource { get; set; } = SoulSource;
++        public ulong WatchedSeats { get; set; } = WatchedSeats;
++        public bool WatchesAttacks { get; set; } = WatchesAttacks;
++        public bool HasUnderworld { get; set; } = HasUnderworld;
++        public ulong HookMask { get; set; } = HookMask;
++    }
+ 

@@ -46,8 +46,6 @@ internal sealed class CombatHud
     private readonly Window? nativeWindow;
     private readonly HudCanvas canvas;
     private readonly SceneTree tree;
-    private MegaCrit.Sts2.Core.Nodes.CommonUi.NTopBar? topBar;
-    private long findTopBarAt;
     private readonly Font bodyFace,boldFace;
     private readonly PanelContainer tip=new(){Name="MetricDetail",Visible=false,MouseFilter=Control.MouseFilterEnum.Ignore};
     private readonly Label tipText=Caption("",TextColor,true);
@@ -514,13 +512,7 @@ internal sealed class CombatHud
     }
     private Vector2 DefaultAnchor()
     {
-        long now=System.Environment.TickCount64;
-        if((topBar==null || !GodotObject.IsInstanceValid(topBar) || !topBar.IsVisibleInTree()) && now>=findTopBarAt)
-        {
-            findTopBarAt=now+1000;
-            topBar=tree.Root.FindChildren("*","",true,false)
-                .OfType<MegaCrit.Sts2.Core.Nodes.CommonUi.NTopBar>().FirstOrDefault(node=>node.IsVisibleInTree());
-        }
+        var topBar=MegaCrit.Sts2.Core.Nodes.NRun.Instance?.GlobalUi?.TopBar;
         if(topBar!=null && GodotObject.IsInstanceValid(topBar) && topBar.BossIcon is { } boss && boss.IsVisibleInTree())
         {
             var rect=root.GetGlobalTransform().AffineInverse()*boss.GetGlobalRect();

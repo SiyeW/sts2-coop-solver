@@ -13,6 +13,7 @@ namespace CoopSolver;
 // boundary. Rule execution and search remain in their respective built kernels.
 internal static class PackedRouteReplay
 {
+    private static int choiceMismatchSamples;
     private static readonly bool BatchDiagnostics=Environment.GetEnvironmentVariable("COOP_BATCH_EVENTS")!=null;
     // A recovered ending comes entirely from replay. The mismatch is still
     // reported and the line carries no compact continuation or search proof.
@@ -524,10 +525,16 @@ internal static class PackedRouteReplay
             // subsequently forge the same physical card before we resume.
             if (slot < 0 || !booked.Add(slot) ||
                 (pausedKeys != null && slot < pausedKeys.Length ? pausedKeys[slot] : PackedKey(options[slot])) != token.StateKey)
+                {
+                if(BatchDiagnostics && System.Threading.Interlocked.Increment(ref choiceMismatchSamples)<=12)RouteTrace.Write("packed_choice_mismatch",new {
+                    choice.SourceId,choice.SourcePile,token.CardId,token.UpgradeLevel,token.StateKey,
+                    token.SourceOccurrence,token.OptionOccurrence,slot,pausedKeys,
+                    options=options.Select(PackedKey).ToArray()});
                 throw new InvalidOperationException("Packed selection cannot be bound for " + token.CardId +
                     (BatchDiagnostics ? $" source {token.SourceOccurrence}, option {token.OptionOccurrence}, expected {token.StateKey}, " +
                         $"available [{string.Join(", ", options.Where(c => c.Preview.Id.Entry == token.CardId).Select(PackedKey))}], " +
                         $"menu [{string.Join(", ", options.Select(c => c.Preview.Id.Entry))}]" : ""));
+            }
             result[i]=slot;
         }
         return result;

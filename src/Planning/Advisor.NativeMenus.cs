@@ -304,8 +304,18 @@ internal sealed partial class Advisor
     private static void OnRemoteChoiceWaiting(PlayerChoiceSynchronizer __instance,Player __0,uint __1,Task<PlayerChoiceResult> __result)
     {
         var advisor=menuObserver;
-        if(advisor?.observedChoiceSync==__instance && !__result.IsCompleted)
+        if(advisor==null || advisor.observedChoiceSync!=__instance)return;
+        if(!__result.IsCompleted)
             advisor.ObserveNativeChoice(__0,__1);
+        else if(__result.IsCompletedSuccessfully &&
+            (advisor.nativeChoices.ContainsKey((__0.NetId,__1)) || advisor.openingMenuIds.ContainsKey((__0.NetId,__1))))
+        {
+            // The packet may precede local reservation. Consume the game's buffered
+            // result only for a still-open receipt. The normal path removes its key.
+            try{advisor.OnNativeChoiceReceived(__0,__1,__result.Result.ToNetData());}
+            catch(Exception e) when(e is not OutOfMemoryException)
+            {Godot.GD.PrintErr("[CoopSolver] Buffered choice: "+e);}
+        }
     }
 
     private void ObserveNativeChoice(Player player,uint id)
@@ -374,6 +384,11 @@ internal sealed partial class Advisor
         }
         if(!nativeChoices.Remove(key,out var pending))return;
         var observedAnswer=pending.ReadAnswer(key,result);
+        // Peers receive the selected combat cards without opening the owner's native menu.
+        if(observedAnswer==null && pending.AutoMenus==null && result.type==PlayerChoiceType.CombatCard &&
+            VisibleChoice(pending,player,id) is {Pile:PileType.Hand} hand &&
+            ReceiptCards(player,hand) is {} offered)
+            observedAnswer=NativeAutoMenu.ReadAnswer(NativeAutoMenu.CaptureOffer(offered,hand.Minimum,hand.Maximum),result);
         if(playback is {Choices.Count:0} run && ReferenceEquals(run.Pending,pending.Action) &&
             ReferenceEquals(pending,turnStartPending) && !pending.EndMenus.Contains(key) && hudRoom!=null)
             run.AnsweredRound=RouteTurnClock.Current(hudRoom);
@@ -403,6 +418,10 @@ internal sealed partial class Advisor
                 _=>false
             })).Take(2).ToArray();
         var expected=candidates is {Length:1}?candidates[0].Contract:null;
+        // A remote chooser never opens the native grid here. Restore the host's
+        // pile indices on receipt as well as when highlighting a local choice.
+        if(expected!=null && ChoiceLayout.For(expected)==null)
+            ChoiceLayout.Attach(expected,candidates![0].Layout);
         if(expected==null)
         {
             var active=pending.ActiveRecommendations.Where(choice=>choice.Owner==player.NetId && !IsEndChoice(choice)).ToArray();
@@ -415,10 +434,21 @@ internal sealed partial class Advisor
         NativeAutoMenu.ConfirmedAnswer? answer)
     {
         var expected=VisibleChoice(pending,player,id);
-        if(answer!=null)
-            try{RecordBattlePick(pending,id,player,answer,expected);}
-            catch(System.Exception e) when(e is not System.OutOfMemoryException)
-            {Godot.GD.PrintErr("[CoopSolver] Combat record choice: "+e);}
+        try
+        {
+            // The remote hand may have no visible guide yet. A combat receipt
+            // identifies real cards directly, without reconstructing a menu.
+            if(answer!=null)
+                RecordBattlePick(pending,id,player,answer.Slots.Select(i=>answer.Offered.Cards[i]),expected);
+            else if(result.type==PlayerChoiceType.CombatCard && result.combatCards is {} selected)
+            {
+                var cards=selected.Select(c=>c.ToCardModelOrNull()).ToArray();
+                if(cards.Length>0 && cards.All(c=>c!=null && c.Owner==player))
+                    RecordBattlePick(pending,id,player,cards.OfType<CardModel>(),expected);
+            }
+        }
+        catch(System.Exception e) when(e is not System.OutOfMemoryException)
+        {Godot.GD.PrintErr("[CoopSolver] Combat record choice: "+e);}
         if(expected==null)return;
         var receipt=playback is {Pending:{} action,Menu:{} bound} && ReferenceEquals(action,pending.Action) &&
             ReferenceEquals(expected,bound.BoundChoice)
@@ -482,18 +512,55 @@ internal sealed partial class Advisor
         if(index>=0)inputs[index]=pending.CompletedInput=pending.CompletedInput with {ConfirmedMenu=line};
     }
 
+    private static CardModel[]? ReceiptCards(Player player,KernelChoice choice)
+    {
+        if(player.PlayerCombatState==null || choice.Owner!=player.NetId || choice.Options is not {} options)return null;
+        var pile=choice.Pile.GetPile(player).Cards;
+        var layout=ChoiceLayout.For(choice);
+        if(layout==null && choice.Pile==PileType.Draw && ChoiceLayout.Ambiguous(choice))return null;
+        if(layout!=null && layout.Source.Any(index=>index<0 || index>=pile.Count))return null;
+        var offered=layout==null?pile.ToArray():layout.Source.Select(index=>pile[index]).ToArray();
+        var tokens=KernelChoice.MenuTokens(offered);
+        if(layout==null && choice.Pile==PileType.Hand && options.Count<tokens.Count)
+        {
+            var indices=UniqueHandIndices(tokens,options);
+            if(indices==null)return null;
+            offered=indices.Select(index=>pile[index]).ToArray();
+            tokens=KernelChoice.MenuTokens(offered);
+        }
+        return tokens.SequenceEqual(options)?offered:null;
+    }
+
+    // The earliest and latest subsequence must agree on every physical card.
+    // Occurrences are numbered inside the filtered menu and checked after projection.
+    internal static int[]? UniqueHandIndices(IReadOnlyList<KernelChoiceCard> pile,IReadOnlyList<KernelChoiceCard> options)
+    {
+        bool Same(int i,int j)=>pile[i].Id==options[j].Id && pile[i].Upgrade==options[j].Upgrade &&
+            pile[i].StateKey==options[j].StateKey;
+        var indices=new int[options.Count];
+        int left=0,right=pile.Count-1;
+        for(int j=0;j<options.Count;j++)
+        {
+            while(left<pile.Count && !Same(left,j))left++;
+            if(left==pile.Count)return null;
+            indices[j]=left++;
+        }
+        for(int j=options.Count-1;j>=0;j--)
+        {
+            while(right>=0 && !Same(right,j))right--;
+            if(indices[j]!=right--)return null;
+        }
+        return indices;
+    }
+
     internal static bool MatchesCombatCardReceipt(Player player,KernelChoice choice,IReadOnlyList<NetCombatCard> selected)
     {
         if(player.PlayerCombatState==null || choice.Owner!=player.NetId || choice.Options is not {} options ||
             selected.Count!=choice.Cards.Count || choice.Pile is not (PileType.Hand or PileType.Draw or PileType.Discard or PileType.Exhaust))
             return false;
-        var pile=choice.Pile.GetPile(player).Cards;
+        if(ReceiptCards(player,choice) is not {} offered)return false;
         var layout=ChoiceLayout.For(choice);
-        if(layout==null && choice.Pile==PileType.Draw && ChoiceLayout.Ambiguous(choice))return false;
-        if(layout!=null && layout.Source.Any(index=>index<0 || index>=pile.Count))return false;
-        var offered=layout==null?pile.ToArray():layout.Source.Select(index=>pile[index]).ToArray();
-        var tokens=KernelChoice.MenuTokens(offered);
-        if(!tokens.SequenceEqual(options))return false;
+        var tokens=options;
         for(int i=0;i<selected.Count;i++)
         {
             var card=selected[i].ToCardModelOrNull();

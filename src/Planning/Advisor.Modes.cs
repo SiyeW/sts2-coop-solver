@@ -45,7 +45,7 @@ internal sealed partial class Advisor
     }
     private BattleExchange? exchange;
     private sealed record RetainedOpening(string Key,string Witness,BattleExchange Battle,long Visits,
-        LocalRouteRole Role,string? BattleKey,OpeningResult? Result);
+        LocalRouteRole Role,string? BattleKey,OpeningResult? Result,OpeningResult[] Options);
     private RetainedOpening? retainedOpening;
     private SearchMemoryBudget localMemory=new();
     private SearchMemoryBudget Memory=>exchange?.Memory??localMemory;
@@ -76,7 +76,7 @@ internal sealed partial class Advisor
             CancelArchivedRoute();reuseSavedSearch=true;clearSavedRoutesOnWrite=false;
             if(exchange!=null && openingKey!=null && openingWitness!=null)
                 retainedOpening=new(openingKey,openingWitness,exchange,meter.Actions+exchange.ConnectedWork,
-                    routeRole,battleKey,VerifiedRestartResult());
+                    routeRole,battleKey,VerifiedRestartResult(),PotionSnapshot());
             WatchHealth(live);ClearTree();sharedOpening=false;localMemory=new();
             liveAdvisor?.DropInactiveBattle(live);
             liveAdvisor?.completedInputs.Clear();
@@ -144,7 +144,8 @@ internal sealed partial class Advisor
             if(disk?.Ending?.Verified==true && disk.Improves(savedResult,recommending:true))
             {
                 savedResult=disk;
-                if(useMemory)QueueRouteArchive(disk,openingWitness,true);
+                RestorePotionOptions(openingWitness,retained?.Options);
+                if(useMemory || retained?.Options.Length>0)QueueRouteArchive(disk,openingWitness,true);
                 if(disk.Hud is {} archivedPlan)dependencyGraphs.Restore(archivedPlan,disk.RoundGraphs);
                 if(disk.Seed!=null)
                 {
@@ -182,6 +183,17 @@ internal sealed partial class Advisor
         exchange=new(witness,ReplayObservedSetup(before,input.Policy.OpeningMenus!),ReplayDirectory);
         sharedOpening=false;
         frozenOpeningInput=(before,input);
+        var prior=retainedOpening;
+        if(prior?.Witness!=witness || prior.BattleKey!=battleKey || prior.Role!=routeRole)prior=null;
+        if(localRoutes?.ForPosition(witness) is {IsPotionRoute:true} saved)
+            savedResult=RefreshArchivedDisplay(saved);
+        if(prior?.Result is {} held && held.CanReplaceOpening(savedResult))savedResult=RefreshArchivedDisplay(held);
+        if(savedResult?.Seed is {} route)
+        {
+            RestorePotionOptions(witness,prior?.Options);
+            exchange.PublishOpening(route);
+            archivedRoute=new(savedResult,before,new PausedRoute(before,null,null,null,null,witness,localSeed:route));
+        }
         retainedOpening=null;
         meter=new();
         TraceRoute(live,"opening_setup_recovered",new {choices=input.Policy.OpeningMenus!.Length});
@@ -251,6 +263,7 @@ internal sealed partial class Advisor
                     recovered.Hp.SequenceEqual(seed.Hp) && recovered.Steps.Length==seed.Steps.Length)
                 {
                     shownLine=recovered;
+                    potions.ReplaceDisplay(value=>ReferenceEquals(value.Result,pending.Saved)?value with {Line=recovered}:value);
                     if(pending.Root.Party.Count==1)
                     {
                         RememberRecommendation(recovered);
@@ -484,7 +497,7 @@ internal sealed partial class Advisor
         local.nextHud=0;
     }
 
-    private sealed record PendingRouteArchive(OpeningResult Result,string Battle,string Witness,bool Opening,int GraphCount);
+    private sealed record PendingRouteArchive(OpeningResult Result,string Battle,string Witness,bool Opening,int GraphCount,OpeningResult[] Options);
     private sealed record RouteArchiveWrite(string Battle,string? RunKey,LocalRouteRole Role,
         System.Threading.Tasks.Task<LocalBattleRoutes> Task);
     private PendingRouteArchive? pendingRouteArchive;
@@ -503,7 +516,7 @@ internal sealed partial class Advisor
         if(opening)TraceRoute(board,"opening_archive_queued",new {witness,route=ArchiveSummary(result)});
         // Save the route as soon as it is published. The multiplayer graph
         // can take longer and is only an optional enrichment of that entry.
-        pendingRouteArchive=new(result,battle,witness,opening,-1);
+        pendingRouteArchive=new(result,battle,witness,opening,-1,PotionSnapshot());
         FlushRouteArchive();
     }
 
@@ -536,7 +549,7 @@ internal sealed partial class Advisor
             var role=local.routeRole;
             var run=local.runKey;
             local.archiveWrite=new(pending.Battle,run,role,System.Threading.Tasks.Task.Run(()=>
-                LocalRouteSlots.Save(path,role,pending.Battle,pending.Witness,result,opening:pending.Opening,runKey:run)));
+                LocalRouteSlots.Save(path,role,pending.Battle,pending.Witness,result,opening:pending.Opening,runKey:run,options:pending.Options)));
         }
         catch(Exception e) when(e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
         {local.RecordArchiveError("本机路线未写入：",e);}
@@ -555,6 +568,7 @@ internal sealed partial class Advisor
                 localRoutes=routes;archiveError=null;
                 TraceRoute(hudRoom,"route_archive_saved",new {opening=routes.Opening!=null,live=routes.Live!=null,
                     openingWitness=routes.OpeningWitness,openingRoute=ArchiveSummary(routes.Opening),
+                    openingAlternatives=routes.OpeningOptions?.Length??0,liveAlternatives=routes.LiveOptions?.Length??0,
                     openingGraphs=RouteGraphBook.VerifiedGraphCount(routes.Opening?.RoundGraphs),
                     liveGraphs=RouteGraphBook.VerifiedGraphCount(routes.Live?.RoundGraphs)});
             }

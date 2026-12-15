@@ -22,6 +22,7 @@ internal sealed partial class BattleExchange
         internal readonly HashSet<SimulationMeter.Counter> Counters=new();
         private SeedRoute? best;
         internal TreeStep[]? IncomingSteps;
+        internal int IncomingSpan=1;
         internal void Offer(SeedRoute? value){lock(this)best=value;}
         internal SeedRoute? Read(SeedRoute? seen){lock(this)return best==seen?null:best;}
     }
@@ -308,23 +309,27 @@ internal sealed partial class BattleExchange
     }
     internal TreeStep[]? Prefix(Position end)
     {
-        var path=new List<TreeStep>();
-        lock(positions)foreach(var p in positions)
+        lock(positions)
         {
-            if(p.Incoming!=null)
+            int index=positions.IndexOf(end);
+            if(index<0)return null;
+            var path=new Stack<TreeStep[]>();
+            while(index>0)
             {
-                if(p.IncomingSteps==null)return null;
-                path.AddRange(p.IncomingSteps);
+                var point=positions[index];
+                if(point.IncomingSteps==null)return null;
+                path.Push(point.IncomingSteps);
+                index-=point.IncomingSpan;
             }
-            if(p==end)return path.ToArray();
+            return path.SelectMany(steps=>steps).ToArray();
         }
-        return null;
     }
     internal SearchMemoryBudget Memory {get;}
     internal readonly KernelSession Opening;
     private IEnumerator<bool>? matching;
     private int tapeRevision,matchingRevision;
     private bool matchingFailed;
+    private int waitingForIndex,matchedThrough;
     internal BattleExchange(string witness,KernelSession initial,string? directory=null,BattleExchange? previous=null)
     {
         Memory=previous?.Memory??new SearchMemoryBudget();
@@ -334,7 +339,7 @@ internal sealed partial class BattleExchange
 
     internal void ReleaseSearchGraph()
     {
-        matching?.Dispose();matching=null;matchingFailed=false;
+        matching?.Dispose();matching=null;matchingFailed=false;waitingForIndex=matchedThrough=0;
         lock(positions)
         {
             activePromotion?.Dispose();activePromotion=null;promotions.Clear();
@@ -357,13 +362,14 @@ internal sealed partial class BattleExchange
         int revision=System.Threading.Volatile.Read(ref tapeRevision);
         if(matchingRevision!=revision)
         {
-            matching?.Dispose();matching=null;matchingFailed=false;matchingRevision=revision;
+            matching?.Dispose();matching=null;matchingFailed=false;waitingForIndex=matchedThrough=0;matchingRevision=revision;
         }
         matching??=MatchPositions().GetEnumerator();
         long begin=System.Diagnostics.Stopwatch.GetTimestamp();
         while(goal.IncomingSteps==null && !matchingFailed)
         {
             if(!matching.MoveNext()){matchingFailed=true;break;}
+            if(waitingForIndex!=0 || goal.ActionCount<=At(matchedThrough)?.ActionCount)break;
             if(System.Diagnostics.Stopwatch.GetElapsedTime(begin).TotalMilliseconds>=3)break;
         }
     }
@@ -418,13 +424,41 @@ internal sealed partial class BattleExchange
             if(At(index) is not {Incoming:{} group} next)yield break;
             KernelSession? match=null;
             TreeStep[]? steps=null;
-            foreach(var tick in MatchGroup(state,group,(after,recorded)=>{match=after;steps=recorded.ToArray();},Failure))
+            string? reason=null;
+            foreach(var tick in MatchGroup(state,group,(after,recorded)=>{match=after;steps=recorded.ToArray();},why=>reason=why))
                 yield return tick;
-            if(match==null || steps==null || !ReferenceEquals(At(index),next))yield break;
+            if(!ReferenceEquals(At(index),next))yield break;
+            if(match==null || steps==null)
+            {
+                Failure($"Tape group {index}: {reason}");
+                // An intermediate observation can be made during settlement. Replay
+                // BOTH groups exactly, requiring the next full board witness. Never
+                // mark the missing intermediate position as connected.
+                waitingForIndex=index+1;
+                while(At(index+1)==null)yield return true;
+                waitingForIndex=0;
+                if(At(index+1) is not {Incoming:{} following} later)yield break;
+                var combined=following with {Actions=group.Actions.Concat(following.Actions).ToArray()};
+                int attempts=0;
+                foreach(var tick in MatchGroup(state,combined,(after,recorded)=>{match=after;steps=recorded.ToArray();},why=>reason=why))
+                {
+                    if(++attempts>4096){reason="combined replay budget exceeded";break;}
+                    yield return tick;
+                }
+                if(match==null || steps==null || !ReferenceEquals(At(index+1),later))
+                {
+                    Failure($"Tape groups {index}-{index+1}: {reason}");
+                    yield break;
+                }
+                index++;
+                next=later;
+                next.IncomingSpan=2;
+            }
             state=match;
             next.IncomingSteps=steps;
             Observe(next,state);
             Confirm(next);
+            matchedThrough=index;
             yield return true;
         }
     }
@@ -438,8 +472,17 @@ internal sealed partial class BattleExchange
 
     internal IEnumerable<bool> PromoteLive(Position position,SeedRoute seed)
     {
-        while(position.Incoming!=null && position.IncomingSteps==null && !matchingFailed)
-        {Prepare(position);yield return true;}
+        while(position.Incoming!=null && position.IncomingSteps==null)
+        {
+            lock(positions)
+            {
+                int target=positions.IndexOf(position);
+                if(target<0 || (matchingRevision==tapeRevision &&
+                    (matchingFailed || matchedThrough>=target || waitingForIndex>target)))yield break;
+            }
+            Prepare(position);
+            yield return true;
+        }
         var prefix=Prefix(position);
         if(prefix==null)yield break;
         var state=Opening.ForkForReplay();

@@ -1,0 +1,51 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs
+@@ -1492,6 +1492,8 @@
+         int packedSlabCursor = 0;
+         long nextPackedReclaimAt = 0;
+         HashSet<int>? packedFrontier = null;
++        int firstInTurn = rootNodeId;
++        List<int> previousSurvivors = new(maxFrontierWidth);
+ 
+         try
+         {
+@@ -2300,6 +2302,7 @@
+                         peakStandPatCacheCount = expander.StandPatCacheCount;
+ 
+                     CompactFrontierStateArena(currentTurnFrontier, nodeArena, ref mainStateArena, ref compactStateArena);
++                    ReleaseRetiredTurnStates(nodeArena, currentTurnFrontier, previousSurvivors, ref firstInTurn);
+                     nextPackedCheck = HotPackedStateRelocation.ThresholdBytes;
+                     packedSlabCursor = 0;
+                     tt.ResetForNextPass();
+@@ -2946,6 +2949,31 @@
+         arena.ReleaseClosedBlock(block);
+         HotPackedStateRelocation.Compacted?.Invoke(before, arena.TotalCommittedBytes, beforeBlockBytes);
+         return true;
++    }
++
++    // After the packed arena swap only surviving nodes have readable states.
++    // Keep paths, scores and action identities for replay, but drop old team
++    // snapshots at the same boundary. Visit each new node once per pass.
++    private static void ReleaseRetiredTurnStates(HotNodeArena arena, List<int> survivors,
++        List<int> previous, ref int first)
++    {
++        var keep = ArrayPool<HotColdSidecar?>.Shared.Rent(survivors.Count);
++        try
++        {
++            for (int i = 0; i < survivors.Count; i++)
++                keep[i] = arena.GetRef(survivors[i]).Cold;
++            foreach (int id in previous) arena.GetRef(id).Cold = null;
++            arena.ReleaseStates(first);
++            for (int i = 0; i < survivors.Count; i++)
++                arena.GetRef(survivors[i]).Cold = keep[i];
++            previous.Clear();
++            previous.AddRange(survivors);
++            first = arena.Count;
++        }
++        finally
++        {
++            ArrayPool<HotColdSidecar?>.Shared.Return(keep, clearArray: true);
++        }
+     }
+ 
+     private static void CompactFrontierStateArena(

@@ -104,6 +104,9 @@ internal sealed class InteractiveSearch
     internal sealed record Line(KernelTeamSearch.Action[] Steps,KernelPlanningState[] Trail,TerminalRecord? Ending,
         int EndTurn,int[] Hp,int EnemyCount,int EnemyHp,int Bottles,string[] Risks,double Score,long FoundAt,long FoundNodes,int[]? FirstHp,TreeStep?[] Recipes,int BridgeAfter=0,KernelPlanningState? JoinProof=null,RouteKill[]? Kills=null,HudRoundHp[]? Rounds=null,bool RequireJoin=false,OrderedPrefixProof? OrderProof=null,bool RequireSameEnding=false,EnemyFormation[]? Formations=null)
     {
+        // Until replay produces a new Line, Ending still includes potions
+        // used before the first remaining step.
+        internal int TrimmedPotionUses {get;init;}
         internal bool VerifiedPrefix {get;init;}
         internal RouteDependencySession.Replay? RoundReplay {get;init;}
         internal bool HasVerifiedRoute=>VerifiedPrefix || Ending is {Verified:true};
@@ -244,6 +247,7 @@ internal sealed class InteractiveSearch
         }
         catch(Exception ex) when(ex is not OutOfMemoryException)
         {
+            if(RouteTrace.Detailed)RouteTrace.Write("worker_exception",new {exception=ex.ToString()});
             Godot.GD.PrintErr("[CoopSolver] Search worker: "+ex);
             var incumbent=ReferenceEquals(request,owned) && line is {Ending.Verified:true}?line:null;
             TearDown();
@@ -613,7 +617,7 @@ internal sealed class InteractiveSearch
             {
                 var compared=suffix.OrderProof is {} order ? DeathSaves.WithInventory(record,order.Origin,state) : record;
                 if(state.TurnNumber!=suffix.EndTurn || !compared.MatchesEndingFacts(expected) ||
-                    compared.ResourcesConsumed!=expected.ResourcesConsumed ||
+                    compared.ResourcesConsumed+suffix.TrimmedPotionUses!=expected.ResourcesConsumed ||
                     compared.ConsumablePreservationPremium!=expected.ConsumablePreservationPremium ||
                     compared.OutstandingStolenResource!=expected.OutstandingStolenResource ||
                     GoalResult.For(compared)!=GoalResult.For(expected))yield break;

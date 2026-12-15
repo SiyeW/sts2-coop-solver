@@ -192,6 +192,7 @@ public static class ResearchProbe
                 await Frame();
             }
             var patch=new Harmony("local.coopsolver.solo-batch");
+            HeadlessEventAnimation.Install(patch);
             patch.Patch(AccessTools.Method(advisorType,"TickHud"),postfix:new HarmonyMethod(typeof(ResearchProbe),nameof(ObserveAdvisor)));
             patch.Patch(AccessTools.PropertyGetter(advisorType,"NativeUi"),postfix:new HarmonyMethod(typeof(ResearchProbe),nameof(AllowHud)));
             if(AccessTools.TypeByName("SpireAdvisor.Game.AutoPlay") is {} autoplayType)
@@ -203,6 +204,8 @@ public static class ResearchProbe
             patch.Patch(AccessTools.Method(typeof(RunManager),"OnEnded"),postfix:new HarmonyMethod(typeof(ResearchProbe),nameof(EndRun)));
             patch.Patch(AccessTools.Method(typeof(CombatHistory),nameof(CombatHistory.CardPlayFinished)),
                 postfix:new HarmonyMethod(typeof(ResearchProbe),nameof(RecordCardPlay)));
+            int sampleInterval=Environment.GetEnvironmentVariable("COOP_BATCH_TREE_SAMPLES")=="1"?1000:10000;
+            string? pressureFile=Environment.GetEnvironmentVariable("COOP_SOAK_PRESSURE");
             bool traceIntents=Environment.GetEnvironmentVariable("COOP_BATCH_INTENTS")=="1";
             if(traceIntents)
             {
@@ -245,7 +248,7 @@ public static class ResearchProbe
                     "acts"=>actArray,
                     "modifiers"=>Array.Empty<ModifierModel>(),
                     "seed"=>seed,
-                    "gameMode"=>GameMode.Standard,
+                    "gameMode"=>Enum.Parse<GameMode>(Environment.GetEnvironmentVariable("COOP_BATCH_GAME_MODE")??"Standard"),
                     "isCustomGame"=>false,
                     "ascensionLevel"=>ascension,
                     _ when parameter.HasDefaultValue=>parameter.DefaultValue,
@@ -253,13 +256,15 @@ public static class ResearchProbe
                 }).ToArray();
                 await (System.Threading.Tasks.Task)start.Invoke(NGame.Instance,arguments)!;
                 int? actualAscension=RunManager.Instance.DebugOnlyGetState()?.AscensionLevel;
-                Log("run-start",new {role,seed,ascension,actualAscension});
+                var mode=RunManager.Instance.DebugOnlyGetState()?.GameMode.ToString();
+                Log("run-start",new {role,seed,ascension,actualAscension,mode});
+                if(mode!=(Environment.GetEnvironmentVariable("COOP_BATCH_GAME_MODE")??"Standard"))throw new InvalidOperationException("Wrong game mode");
                 if(actualAscension!=ascension)
                     throw new InvalidOperationException($"Expected ascension {ascension}, found {actualAscension}");
             }
 
             long lastChange=Environment.TickCount64,searchStart=0,lastProgress=0;
-            long work=0,target=0,lastPlaybackActivity=0,seenCount=0,lastWait=0;
+            long work=0,target=0,lastPlaybackActivity=0,seenCount=0,lastWait=0,nextMemorySample=0;
             uint lastAction=0;
             int tracedRound=0;
             bool attempted=false,saved=false;
@@ -289,6 +294,7 @@ public static class ResearchProbe
                     Log("room",new {floor=run?.TotalFloor,room=room?.GetType().Name});
                 }
                 bool active=combat!=null && OwnsCombat();
+                if(!active)BatchMenu.Tick(seed,Log);
                 if(active && !ReferenceEquals(tracked,combat))
                 {
                     tracked=combat;openingMenu=null;tracedRound=0;
@@ -343,6 +349,12 @@ public static class ResearchProbe
                     if(count>seenCount)lastProgress=now;
                     seenCount=count;
                     work=Math.Max(work,count);
+                    if(!attempted && now>=nextMemorySample)
+                    {
+                        nextMemorySample=now+sampleInterval;
+                        Log("search-sample",new {work,count,target,treeBytes=Read(frame,"TreeBytes"),managedMiB=System.GC.GetTotalMemory(false)>>20,
+                            committedMiB=System.GC.GetGCMemoryInfo().TotalCommittedBytes>>20});
+                    }
                     if(!saved && File.Exists(save) && combat!.RoundNumber==1)
                     {
                         string snapshot=Path.Combine(Path.GetDirectoryName(output)!,"snapshots",battle+".save");
@@ -390,7 +402,8 @@ public static class ResearchProbe
                                 if(openingMenu!=null)Invoke(openingMenu,"Advance");
                             }
                         }
-                        if(playable && (work>=target || exhausted || atMemory || stalled || timedOut))
+                        bool lowCommit=work>0 && pressureFile!=null && File.Exists(pressureFile);
+                        if(playable && (work>=target || exhausted || atMemory || lowCommit || stalled || timedOut))
                         {
                             if(Invoke(advisor,"PlaybackSelection")!=null)
                             {
@@ -400,7 +413,7 @@ public static class ResearchProbe
                                 {
                                     phase=2;lastPlaybackActivity=now;
                                     lastAction=RunManager.Instance.ActionQueueSet.NextActionId;
-                                    Log("playback-start",new {work,target,exhausted,atMemory,stalled,timedOut});
+                                    Log("playback-start",new {work,target,exhausted,atMemory,lowCommit,stalled,timedOut});
                                     if(work<target && !exhausted && !atMemory && (stalled || timedOut))
                                     {
                                         System.Threading.Interlocked.Increment(ref errors);

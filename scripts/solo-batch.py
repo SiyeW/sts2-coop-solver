@@ -30,7 +30,7 @@ ERRORS = {
     "playback-unavailable", "search-stalled", "ai-stalled", "harness-error",
 }
 NATIVE_ERRORS = re.compile(
-    r"declared min game version .* higher|\[CoopSolver\] Startup failed|Unhandled exception|\[ERROR\].*(?:exception|failed to (?:load|initialize|execute)|exception starting)",
+    r"System\.OutOfMemoryException|declared min game version .* higher|\[CoopSolver\] Startup failed|Unhandled exception|\[ERROR\].*(?:exception|failed to (?:load|initialize|execute)|exception starting)",
     re.IGNORECASE,
 )
 ADVISOR_VOCAB_MANIFEST_NOISE = re.compile(
@@ -145,17 +145,30 @@ def free_port():
 def install_advisor_sampler(server, multiplayer=False):
     path = server / "infer.py"
     original = path.read_text(encoding="utf-8")
-    needle = "                    state.pending_recommended = ux_res.chosen\n"
+    needle = "state.pending_recommended = ux_res.chosen"
     if original.count(needle) != 1:
         raise RuntimeError("Cannot attach sampling to this SpireAdvisor build")
-    decision = "prioritize(actions, frame, frame_char)" if multiplayer else "prioritize(actions)"
-    code = ("                    selected = ux_res.chosen\n"
-            "                    if not in_combat:\n"
-            "                        from coop_batch_sampling import prioritize\n"
-            f"                        selected = {decision}\n"
-            "                    state.pending_recommended = selected\n")
-    path.write_text(original.replace(needle, code), encoding="utf-8")
+    indent = original.split(needle)[0].rsplit("\n", 1)[-1]
+    if indent.strip():
+        raise RuntimeError("Unexpected recommendation assignment")
+    code = ("\n" + indent).join([
+        "selected = ux_res.chosen",
+        "if not in_combat:",
+        "    from coop_batch_sampling import prioritize",
+        "    selected = prioritize(actions, frame, frame_char)",
+        "state.pending_recommended = selected",
+    ])
+    patched = original.replace(needle, code)
+    compile(patched, str(path), "exec")
+    path.write_text(patched, encoding="utf-8")
     shutil.copyfile(ROOT / "tests/SoloBatch/coop_batch_sampling.py", server / "coop_batch_sampling.py")
+
+
+def model_for(models, role, mode):
+    options = [p for p in models.glob("*.pt") if p.name.upper().startswith(role)]
+    dread = [p for p in options if "dread" in p.name.lower() or "恐惧" in p.name]
+    regular = [p for p in options if p not in dread]
+    return max((dread if mode == "Dread" and dread else regular), key=lambda p: p.stat().st_mtime, default=None)
 
 
 def check_package(game: Path, package: Path):
@@ -273,6 +286,9 @@ def stage_game(args, scratch, port, probe, account_id=1):
         save.mkdir(parents=True)
         write_json(save / "progress.save", {"schema_version": 24, "enable_ftues": False})
         write_json(save / "prefs.save", {"upload_data": False, "mute_in_background": False})
+    # SearchCapacity.Load falls back to 1000 MB for any unlisted value.
+    if args.memory not in (100,250,500,750,1000,2500,5000):
+        raise ValueError(f"Unsupported tree limit {args.memory} MB")
     (user / "coop-solver-window.cfg").write_text(
         f"[search]\ncores={args.cores}\ntree_limit_mb={args.memory}\n", encoding="utf-8",
     )
@@ -287,9 +303,20 @@ def summarize(case, scratch, events):
             for line in stream:
                 if NATIVE_ERRORS.search(line) and not ADVISOR_VOCAB_MANIFEST_NOISE.search(line):
                     errors.append({"kind": "native-error", "battle": 0, "detail": {"error": line.strip()}})
+    if os.getenv("COOP_BATCH_TREE_SAMPLES") == "1":
+        write_json(case/"tree-samples.json", [e for e in events if e["kind"]=="search-sample"])
     terminal = next((e["detail"] for e in reversed(events) if e["kind"] == "run-end"), {})
     checkpoints = [e for e in events if e["kind"] in ("battle-start", "opening-pick", "playback-start", "battle-end",
                                                       "snapshot-check", "snapshot-target-changed")]
+    starts = {e["battle"]:e["detail"] for e in checkpoints if e["kind"]=="battle-start"}
+    for e in events:
+        if e["kind"]!="search-sample" or e["battle"] not in starts:
+            continue
+        detail = e["detail"]
+        checkpoint = starts[e["battle"]]
+        if detail["managedMiB"] > checkpoint.get("peakManagedMiB", 0):
+            checkpoint.update(peakManagedMiB=detail["managedMiB"], workAtPeak=detail["work"])
+        checkpoint["peakCommittedMiB"] = max(checkpoint.get("peakCommittedMiB", 0), detail["committedMiB"])
     if not terminal:
         terminal = {"outcome": "process-exit"}
         errors.append({"kind": "missing-terminal", "battle": 0, "detail": {}})
@@ -300,6 +327,9 @@ def summarize(case, scratch, events):
             plays[card] = plays.get(card, 0) + 1
     write_json(case / "result.json", {"terminal": terminal, "errors": len(errors),
                                      "battles": checkpoints, "playedCards": plays})
+    menus=[e for e in events if e["kind"]=="sample-menu"]
+    if menus:
+        write_json(case/"local-menus.json",menus)
     effects = [dict(battle=e["battle"], **e["detail"]) for e in events if e["kind"] == "effect"]
     if effects:
         write_json(case / "effects.json", effects)
@@ -314,7 +344,7 @@ def summarize(case, scratch, events):
                 evidence.write(save, f"battle-{index}.save")
         related = [e for e in events if e.get("battle") in failed_battles or e["kind"] in ("run-start", "run-end")]
         evidence.writestr("events.json", json.dumps(related, ensure_ascii=False, indent=2))
-        for log in ("game.log", "advisor-server.log"):
+        for log in ("game.log", "advisor-server.log", "native-stderr.log"):
             path = scratch / log
             if path.exists():
                 with path.open("rb") as stream:
@@ -347,7 +377,7 @@ def run_one(args, batch, role, index, probe):
     case = batch / f"{index:02d}-{role.lower()}"
     case.mkdir()
     write_json(case / "inputs.json", {
-        "role": role, "seed": seed, "ascension": args.ascension,
+        "role": role, "seed": seed, "gameMode": getattr(args,"game_mode","Standard"), "temperature": getattr(args,"temperature",1), "ascension": args.ascension,
         "weights": None if args.combat_only else args.weights[role].name,
         "advisorSamplingSeed": advisor_seed if args.sample_advisor and not args.combat_only else None,
         "transitionRange": [args.min_search, args.max_search], "cpu": args.cores, "memoryMb": args.memory,
@@ -369,11 +399,12 @@ def run_one(args, batch, role, index, probe):
         write_json(scratch / "case.json", {"role": role, "seed": seed, "port": port})
         env = dict(os.environ, APPDATA=str(user.parent), LOCALAPPDATA=str(local),
                    TEMP=str(temp), TMP=str(temp),
+                   COOP_BATCH_MEMORY_FILE=str(case / "memory.csv"),
                    COOP_BATCH_EVENTS=str(trace), COOP_BATCH_ROLE=role, COOP_BATCH_SEED=seed,
                    COOP_BATCH_SAVE=str(user / "default/1/modded/profile1/saves/current_run.save"),
                    COOP_BATCH_ASCENSION=str(args.ascension), COOP_BATCH_MIN=str(args.min_search),
                    COOP_BATCH_MAX=str(args.max_search), COOP_BATCH_MAX_BATTLES=str(args.max_battles),
-                   COOP_BATCH_ADVISOR_SEED=advisor_seed,
+                   COOP_BATCH_CHARACTER=role, COOP_BATCH_ADVISOR_SEED=advisor_seed,
                    COOP_BATCH_ADVISOR_TRACE=str(case / "advisor-choices.jsonl"),
                    COOP_BATCH_INSTANT=str(int(args.instant)),
                    COOP_BATCH_INTENTS=str(int(args.trace_intents)),
@@ -382,7 +413,10 @@ def run_one(args, batch, role, index, probe):
         processes = RunProcesses()
         events = []
         try:
-            with (scratch / "advisor-server.log").open("wb") as server_log:
+            with (
+                (scratch / "advisor-server.log").open("wb") as server_log,
+                (scratch / "native-stderr.log").open("wb") as native_log,
+            ):
                 if not args.combat_only:
                     server = processes.start(
                         [str(args.inference_python), "-B", "-u", str(mod / "server/advisor_server.py"),
@@ -404,7 +438,7 @@ def run_one(args, batch, role, index, probe):
                            "--force-steam", "off", "-clientId", "1", "--max-fps", "60",
                            "--log-file", str(scratch / "game.log")]
                 process = processes.start(command, cwd=game, env=env, stdin=subprocess.DEVNULL,
-                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                           stdout=subprocess.DEVNULL, stderr=native_log,
                                            creationflags=subprocess.CREATE_NO_WINDOW|subprocess.BELOW_NORMAL_PRIORITY_CLASS)
                 deadline = time.monotonic() + args.run_seconds
                 offset = 0
@@ -472,7 +506,7 @@ def main():
     parser.add_argument("--runs-per-character", type=int, default=1)
     parser.add_argument("--seed", default="COOPBATCH")
     parser.add_argument("--exact-seed", action="store_true", help="Reuse a recorded run seed without appending a batch index")
-    parser.add_argument("--ascension", type=int, default=10, choices=range(11))
+    parser.add_argument("--ascension", type=int, default=None, choices=range(11))
     parser.add_argument("--sample-advisor", action=argparse.BooleanOptionalAction, default=True,
                         help="Sample legal noncombat decisions using SpireAdvisor's probabilities")
     parser.add_argument("--min-search", type=int, default=1_000_000)
@@ -485,7 +519,27 @@ def main():
     parser.add_argument("--combat-only", action="store_true", help="Replay just the saved battle without starting inference")
     parser.add_argument("--instant", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--trace-intents", action="store_true", help="Keep native intent, stun, and damage events for a failed battle")
+    parser.add_argument("--game-mode", choices=["Standard","Dread","Blitz"], default="Standard")
+    parser.add_argument("--temperature", type=float, choices=[1,2,3,5], default=1)
+    parser.add_argument("--local-menus", action="store_true", help="Sample visible choices without SpireAdvisor")
     args = parser.parse_args()
+    if not args.resume and os.getenv("COOP_SOAK_RESERVE") == "1":
+        import importlib
+        importlib.import_module("multi-batch").replay_saved_battles(args)
+        if (args.output.resolve().parent / "STOP").exists():
+            return 0
+    if args.resume:
+        args.game_mode = json.loads(args.resume.read_bytes()).get("game_mode", "standard").title()
+    if args.local_menus:
+        if args.game_mode != "Standard": parser.error("Local menus need a standard run")
+        args.combat_only = True
+        os.environ["COOP_BATCH_LOCAL_MENUS"]="1"
+    if args.ascension is None: args.ascension = 5 if args.game_mode=="Blitz" else 10
+    if args.game_mode == "Dread":
+        args.ascension = 10
+    if args.game_mode == "Blitz":
+        if not 0 <= args.ascension <= 5: parser.error("Blitz supports A0 to A5")
+    os.environ.update(COOP_BATCH_GAME_MODE=args.game_mode, COOP_BATCH_TEMPERATURE=str(args.temperature))
     if args.exact_seed and (len(args.characters) != 1 or args.runs_per_character != 1):
         parser.error("--exact-seed requires a single run of one character.")
     if os.name != "nt" or not 1 <= args.min_search <= args.max_search or args.runs_per_character < 1:
@@ -509,7 +563,7 @@ def main():
         if len(args.characters) != 1 or args.runs_per_character != 1:
             parser.error("--resume requires exactly one character and run")
         args.resume=args.resume.resolve(strict=True)
-    if args.combat_only:
+    if args.combat_only and not args.local_menus:
         if not args.resume:
             parser.error("--combat-only requires a saved battle via --resume")
         args.max_battles=1
@@ -518,18 +572,17 @@ def main():
         args.models = args.models.resolve(strict=True)
         args.inference_python = args.inference_python.resolve(strict=True)
         for role in args.characters:
-            candidates = sorted((p for p in args.models.glob("*.pt") if p.name.upper().startswith(role)),
-                                key=lambda p: p.stat().st_mtime, reverse=True)
-            if not candidates:
+            args.weights[role] = model_for(args.models, role, args.game_mode)
+            if not args.weights[role]:
                 parser.error(f"No local model for {role} in {args.models}")
-            args.weights[role] = candidates[0]
     args.output.mkdir(parents=True, exist_ok=True)
     batch = args.output.resolve() / dt.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     batch.mkdir()
     probe = compile_probe(args, batch, ROOT / "tests/SoloBatch/ResearchProbe.cs")
     with args.package.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    build = {"package": str(args.package), "sha256": digest, "game": str(args.game)}
+    build = {"package": str(args.package), "sha256": digest, "game": str(args.game),
+             "release": json.loads((args.game/"release_info.json").read_bytes())}
     if args.baselib:
         build["baselib"] = manifest["version"]
     write_json(batch / "build.json", build)

@@ -49,6 +49,7 @@ internal sealed class PotionFront<T>
 {
     internal PotionRoute<T>[] Rows {get;private set;}=Array.Empty<PotionRoute<T>>();
     internal void ReplaceDisplay(Func<T,T> replace)=>Rows=Rows.Select(r=>r with {Value=replace(r.Value)}).ToArray();
+    internal void RemoveWhere(Predicate<T> remove)=>Rows=Rows.Where(r=>!remove(r.Value)).ToArray();
     internal void Clear()=>Rows=Array.Empty<PotionRoute<T>>();
     internal bool Offer(PotionCost cost,T value,Comparison<T> compare)
     {

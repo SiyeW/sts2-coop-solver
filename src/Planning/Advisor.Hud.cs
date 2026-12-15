@@ -680,7 +680,15 @@ internal sealed partial class Advisor
                 if(root!=null && ReferenceEquals(board,room))
                     openingHistory.Record(meter,opening.Visits,opening,openingEnd?.RemainingEnemyHp);
                 if(liveSide.root!=null && ReferenceEquals(liveSide.board,room))
-                    liveHistory.Record(liveSide.meter,liveSide.meter.NewActions,realtime,liveEnd?.RemainingEnemyHp);
+                {
+                    // Chart the same verified result shown during playback, even when
+                    // a new background search has only published a weaker candidate.
+                    var visible=!liveSide.routeDiverged && raw.LiveHold!=LiveRouteHold.Unverified &&
+                        playback?.Line is {Verified:not null,Plan:{} activePlan}
+                        ?PlaybackBest(realtime,activePlan)
+                        :realtime;
+                    liveHistory.Record(liveSide.meter,liveSide.meter.NewActions,visible,liveEnd?.RemainingEnemyHp);
+                }
                 var openingProbe=raw.Hidden || openingMenuIds.Count==0?null:openingMenuProbe;
                 if(openingProbe!=null)
                 {

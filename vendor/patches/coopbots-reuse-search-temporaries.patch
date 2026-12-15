@@ -1,0 +1,323 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotRolloutEvaluator.Team.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotRolloutEvaluator.Team.cs
+@@ -6,6 +6,28 @@
+         HotTeamPotionPolicies.Actor Actor, FastTurnContext Context, int Priority);
+ 
+     private static bool PlayTeamPilotTurn(
++        ref CombatHotState state, ref HotColdSidecar? cold, ref CombatHotState preStepState,
++        HotExecScratch scratch, HotAction[] actionBuf, HotChoiceSelection[] choiceOptBuf,
++        Span<HotChoiceSelection> stepChoices, HotTeamPotionPolicies policies, RolloutPilotKind pilot,
++        bool recordTrace, HotRolloutTraceStep[] traceSteps, HotChoiceSelection[] traceChoices,
++        ref int totalSteps, ref int traceStepCount, ref int traceChoiceCount)
++    {
++        if (scratch.Pilot?.Active == true)
++            return RunPilot(ref state,ref cold,ref preStepState,scratch,actionBuf,choiceOptBuf,stepChoices,
++                policies,pilot,recordTrace,traceSteps,traceChoices,ref totalSteps,ref traceStepCount,ref traceChoiceCount);
++        var buffer=scratch.Pilot??=new HotTeamState.PilotBuffer();
++        buffer.Begin();
++        bool actual;
++        try
++        {
++            actual=RunPilot(ref state,ref cold,ref preStepState,scratch,actionBuf,choiceOptBuf,stepChoices,
++                policies,pilot,recordTrace,traceSteps,traceChoices,ref totalSteps,ref traceStepCount,ref traceChoiceCount);
++        }
++        finally { buffer.Finish(cold?.Team); }
++        return actual;
++    }
++
++    private static bool RunPilot(
+         ref CombatHotState state, ref HotColdSidecar? cold, ref CombatHotState preStepState,
+         HotExecScratch scratch, HotAction[] actionBuf, HotChoiceSelection[] choiceOptBuf,
+         Span<HotChoiceSelection> stepChoices, HotTeamPotionPolicies policies, RolloutPilotKind pilot,
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotExecScratch.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotExecScratch.cs
+@@ -93,6 +93,7 @@
+     // after side-start effects and orb passives, without committing the prefix twice.
+     internal HotTeamState? PlayerSetupResumeWorld;
+     internal HotTeamState.RoundWorkspace? RoundWorkspace;
++    internal HotTeamState.PilotBuffer? Pilot;
+ 
+     internal Action<byte,int,HotPotionDef,bool,bool>? ObservePotion;
+     internal Action<byte,string,bool,int>? ObserveRevival;
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotOpeningMenu.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotOpeningMenu.cs
+@@ -46,7 +46,14 @@
+         if (openingMenus == null)
+             return;
+         int seat = state.PlayerSeat;
+-        openingMenuIndex = Array.FindIndex(openingMenus, menu => menu.PlayerSeat == seat && menu.SourceId == source);
++        openingMenuIndex = -1;
++        for (int i = 0; i < openingMenus.Length; i++)
++        {
++            var menu = openingMenus[i];
++            if (menu.PlayerSeat != seat || menu.SourceId != source) continue;
++            openingMenuIndex = i;
++            break;
++        }
+         if (openingMenuIndex < 0)
+             return;
+ 
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamRoundWorkspace.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamRoundWorkspace.cs
+@@ -14,6 +14,12 @@
+         private int count;
+         private int preservedRows;
+         private bool active;
++        internal readonly object?[] TemporarySeats=new object?[64];
++        internal int NextSeat;
++
++        // Private to this scratch lane. A checkpoint handed to replay leaves
++        // the cache permanently, even when two seats pause in the same stage.
++        internal HotTeamState? SetupBuffer;
+ 
+         internal int Count => count;
+ 
+@@ -22,6 +28,7 @@
+             if (active)
+                 throw new InvalidOperationException("A combat scratch lane already owns a party round.");
+             active = true;
++            NextSeat=0;
+             count = 0;
+             preservedRows = 0;
+             return new Scope(this);
+@@ -67,6 +74,12 @@
+             public void Dispose()
+             {
+                 if (owner is null) return;
++                if (owner.SetupBuffer is {} spare)
++                {
++                    Array.Clear(spare.seats);
++                    spare.monsterLogs = null;
++                    spare.roundWorkspace = null;
++                }
+                 owner.count = 0;
+                 owner.active = false;
+             }
+@@ -89,7 +102,28 @@
+         if (roundWorkspace is null)
+             return this;
+         roundWorkspace.PreserveRows();
+-        return CopyRoundState();
++        var copy = roundWorkspace.SetupBuffer;
++        if (copy == null || copy.seats.Length != seats.Length || copy.enemies.Length != enemies.Length)
++            return roundWorkspace.SetupBuffer = CopyRoundState();
++        seats.CopyTo(copy.seats, 0);
++        enemies.CopyTo(copy.enemies, 0);
++        copy.roundWorkspace = roundWorkspace;
++        copy.playerEndSettled = playerEndSettled;
++        copy.beforeOpeningSetup = beforeOpeningSetup;
++        copy.searchTurn = searchTurn;
++        copy.roster = roster;
++        copy.rosterCount = rosterCount;
++        copy.runRng = runRng;
++        copy.history = history;
++        copy.stolenLoot = stolenLoot;
++        copy.nextCreatureId = nextCreatureId;
++        copy.round = round;
++        copy.side = side;
++        copy.outcome = outcome;
++        copy.terminalTurn = terminalTurn;
++        copy.flags = flags;
++        copy.monsterLogs = monsterLogs;
++        return copy;
+     }
+ 
+     private HotTeamState CopyRoundState()
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
+@@ -46,6 +46,54 @@
+     private const int PlayerRng = (int)HotRngStream.NonCombatGeneration;
+ 
+     private Seat[] seats;
++
++
++    // One owner per scratch. No row can be reused within the same pilot turn.
++    internal sealed class PilotBuffer
++    {
++        private readonly HotTeamState?[] slots = new HotTeamState?[24];
++        private int count;
++        internal bool Active { get; private set; }
++        internal void Begin()
++        {
++            if (Active) throw new InvalidOperationException("Nested pilot");
++            Active = true;
++        }
++        internal HotTeamState? Take(HotTeamState source)
++        {
++            if (!Active || count == slots.Length) return null;
++            ref var slot = ref slots[count++];
++            if (slot == null || slot.seats.Length != source.seats.Length)
++                slot = source.CopyRoundState();
++            else
++                source.seats.CopyTo(slot.seats,0);
++            slot.roundWorkspace = null;
++            slot.beforeOpeningSetup = false;
++            slot.playerEndSettled = source.playerEndSettled;
++            slot.searchTurn = source.searchTurn;
++            return slot;
++        }
++        internal void Finish(HotTeamState? result)
++        {
++            // Ready/undo branches can also share an enemy array by shallow clone.
++            for (int i=0; i<count; i++)
++            {
++                var item = slots[i];
++                if (item == null) continue;
++                if (result != null && (ReferenceEquals(item,result) ||
++                    ReferenceEquals(item.enemies,result.enemies) ||
++                    ReferenceEquals(item.seats,result.seats)))
++                    slots[i] = null;
++                else
++                {
++                    Array.Clear(item.seats);
++                    item.monsterLogs = null;
++                }
++            }
++            count = 0;
++            Active = false;
++        }
++    }
+     private bool playerEndSettled;
+     private bool beforeOpeningSetup;
+     private int searchTurn;
+@@ -610,7 +684,8 @@
+         next = this;
+         // Only the round-local copy may be updated in place. A rejected
+         // transition discards it without touching the published parent.
+-        var updated = roundWorkspace is null ? (Seat[])seats.Clone() : seats;
++        var temp = roundWorkspace is null ? scratch?.Pilot?.Take(this) : null;
++        var updated = temp?.seats ?? (roundWorkspace is null ? (Seat[])seats.Clone() : seats);
+         Span<HotPower> currentEnemyPowers = stackalloc HotPower[HotLimits.MaxPowers];
+         int currentCount = CopyEnemyPowers(in state, currentEnemyPowers);
+         var after = currentEnemyPowers[..currentCount];
+@@ -659,9 +734,15 @@
+                 bool turnToEnemy = surroundedFacing.HasValue && previous.HasSurrounded;
+                 // OneForAll enumerates CombatState.Players, including downed teammates.
+                 // Plot, Yoga and normal team grants only affect living players.
+-                bool grant = grants && scratch!.AlliedPowerGrants!.Any(change =>
+-                    (change.Target < 0 || change.Target == seat) &&
+-                    (previous.Alive || change.Power == HotPowerId.OneForAllPower && change.CardSource));
++                bool grant = false;
++                if (grants)
++                    foreach (var change in scratch!.AlliedPowerGrants!)
++                    {
++                        if (change.Target >= 0 && change.Target != seat) continue;
++                        if (!previous.Alive && !(change.Power == HotPowerId.OneForAllPower && change.CardSource)) continue;
++                        grant = true;
++                        break;
++                    }
+                 bool cleanup = removeGuarded || (removeCovered && previous.CoveredBy != 0) ||
+                     (expireCover && (previous.HasIntercept || previous.CoveredBy != 0)) ||
+                     (lostCover & CoopBots.Kernel.TeamCoverState.SeatBit(seat)) != 0;
+@@ -726,7 +807,12 @@
+         }
+ 
+         var branch = this;
+-        if (roundWorkspace is null)
++        if (temp != null)
++        {
++            temp.UpdateShared(in state,cold);
++            branch = temp;
++        }
++        else if (roundWorkspace is null)
+         {
+             branch = new HotTeamState(updated, in state, cold)
+             {
+@@ -964,6 +1050,49 @@
+             old.HasSurrounded == hasSurrounded && old.SoulSource == soulSource && old.WatchedSeats == watchedSeats &&
+             old.WatchesAttacks == watchesAttacks && old.HasUnderworld == hasUnderworld && old.HookMask == hookMask)
+             return old;
++        // Working seats are never handed out twice during one transition.
++        // FreezeRound makes a record copy before the workspace is released.
++        if (workspace!=null && workspace.NextSeat<workspace.TemporarySeats.Length)
++        {
++            int i=workspace.NextSeat++;
++            if(workspace.TemporarySeats[i] is not Seat tmp)
++            {
++                var first=new Seat(rules, bytes, localCold, poweredHits, alive, pending, participates && alive,
++            ready, canUndo && alive, filledPotions,
++            RootPotionsUsed: previousSeat?.RootPotionsUsed ?? 0,
++            ExplicitPotionsUsed: previousSeat?.ExplicitPotionsUsed ?? 0,
++            OptionalPotionCost: previousSeat?.OptionalPotionCost ?? 0,
++            OptionalPotionsUsed: previousSeat?.OptionalPotionsUsed ?? 0,
++            WorkspaceRow: workspaceRow, HasTank: hasTank, HasIntercept: hasIntercept, CoveredBy: coveredBy, HasSurrounded: hasSurrounded, SoulSource: soulSource, WatchedSeats: watchedSeats, WatchesAttacks: watchesAttacks, HasUnderworld: hasUnderworld, HookMask: hookMask);
++                workspace.TemporarySeats[i]=first;
++                return first;
++            }
++            tmp.Rules=rules;
++            tmp.Bytes=bytes;
++            tmp.Cold=localCold;
++            tmp.PoweredHits=poweredHits;
++            tmp.Alive=alive;
++            tmp.PendingSetup=pending;
++            tmp.Participates=participates && alive;
++            tmp.Ready=ready;
++            tmp.CanUndo=canUndo && alive;
++            tmp.FilledPotions=filledPotions;
++            tmp.RootPotionsUsed=previousSeat?.RootPotionsUsed ?? 0;
++            tmp.ExplicitPotionsUsed=previousSeat?.ExplicitPotionsUsed ?? 0;
++            tmp.OptionalPotionCost=previousSeat?.OptionalPotionCost ?? 0;
++            tmp.OptionalPotionsUsed=previousSeat?.OptionalPotionsUsed ?? 0;
++            tmp.WorkspaceRow=workspaceRow;
++            tmp.HasTank=hasTank;
++            tmp.HasIntercept=hasIntercept;
++            tmp.CoveredBy=coveredBy;
++            tmp.HasSurrounded=hasSurrounded;
++            tmp.SoulSource=soulSource;
++            tmp.WatchedSeats=watchedSeats;
++            tmp.WatchesAttacks=watchesAttacks;
++            tmp.HasUnderworld=hasUnderworld;
++            tmp.HookMask=hookMask;
++            return tmp;
++        }
+         return new Seat(rules, bytes, localCold, poweredHits, alive, pending, participates && alive,
+             ready, canUndo && alive, filledPotions,
+             RootPotionsUsed: previousSeat?.RootPotionsUsed ?? 0,
+@@ -1001,7 +1130,36 @@
+         return mask;
+     }
+ 
++    // Only pure seat data can be cached. Team projections must never keep a
++    // search tree alive here. Record copies preserve the same array identities.
++    private readonly record struct LogPair(HotColdSidecar? Local, HotColdSidecar Combined);
++    [ThreadStatic] private static LogPair[]? logPairs;
++    [ThreadStatic] private static int logCursor;
++
+     private static HotColdSidecar? WithMonsterLogs(HotColdSidecar? cold, HotMonsterStateLogOverflow[]? logs)
++    {
++        if (ReferenceEquals(cold?.MonsterLogs, logs)) return cold;
++        if (cold?.Team != null || cold?.TeamEvaluation != null || cold is { IsEmpty: true } ||
++            cold?.MonsterLogs != null && logs != null || logs is { Length: 0 })
++            return ReplaceLogs(cold, logs);
++
++        var pairs = logPairs ??= new LogPair[4];
++        if (logs == null)
++        {
++            foreach (ref readonly var item in pairs.AsSpan())
++                if (ReferenceEquals(item.Combined, cold)) return item.Local;
++            return ReplaceLogs(cold, null);
++        }
++        foreach (ref readonly var item in pairs.AsSpan())
++            if (ReferenceEquals(item.Local, cold) && ReferenceEquals(item.Combined?.MonsterLogs, logs))
++                return item.Combined;
++        var combined = ReplaceLogs(cold, logs)!;
++        pairs[logCursor] = new LogPair(cold, combined);
++        logCursor = (logCursor + 1) & 3;
++        return combined;
++    }
++
++    private static HotColdSidecar? ReplaceLogs(HotColdSidecar? cold, HotMonsterStateLogOverflow[]? logs)
+     {
+         if (cold == null)
+             return logs == null ? null : new HotColdSidecar(MonsterLogs: logs);
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs
+@@ -191,6 +191,8 @@
+                         scratch.PreserveTeamChoice(in view, cold, rules, PlanChoiceTiming.PlayerTurnStart);
+                         return false;
+                     }
++                    if (checkpoint?.roundWorkspace is {} owner)
++                        owner.SetupBuffer = null;
+                     (setupStarts ??= new HotTeamState?[PlayerCount])[seat] = checkpoint;
+                 }
+                 else

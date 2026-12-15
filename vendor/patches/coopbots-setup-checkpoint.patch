@@ -1,0 +1,43 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs
+@@ -139,7 +139,9 @@
+                 {
+                     rules = beforeSetup.Read(seat, ref view, out cold);
+                     scratch.PlayerSetupResumeWorld = current;
+-                    scratch.TeamActionState = current;
++                    // Repeat only the pre-choice portion in its own world. Hooks may
++                    // commit a projection before the first blocking selection.
++                    scratch.TeamActionState = beforeSetup;
+                     try
+                     {
+                         if (!HotCombatEngine.StepTeamPlayerStart(HotCombatEngine.PlayerStartStage.Setup,
+@@ -172,6 +174,9 @@
+                     rules = current.Read(seat, ref view, out cold);
+                 }
+ 
++                // Setup can commit to the mutable workspace during drawing, before
++                // StepTeamPlayerStart reports a choice. Preserve the pre-draw rows.
++                var checkpoint = setup ? current.PreserveBeforeSetup() : null;
+                 var remaining = setup ? default : choices[used..];
+                 int beforeCount = current.roundWorkspace is null ? -1 : CopyEnemyPowers(in view, before);
+                 scratch.TeamActionState = current;
+@@ -186,7 +191,7 @@
+                         scratch.PreserveTeamChoice(in view, cold, rules, PlanChoiceTiming.PlayerTurnStart);
+                         return false;
+                     }
+-                    (setupStarts ??= new HotTeamState?[PlayerCount])[seat] = current.PreserveBeforeSetup();
++                    (setupStarts ??= new HotTeamState?[PlayerCount])[seat] = checkpoint;
+                 }
+                 else
+                 {
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotExecScratch.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotExecScratch.cs
+@@ -146,6 +146,8 @@
+         PlayerSetupResumeWorld = null;
+         resumeAfterChoiceGroup = false;
+         int seat = state.PlayerSeat;
++        TeamActionState = party;
++        SwitchedTeamProjection = false;
+         party.Read(seat, ref state, out cold);
+     }
+ 

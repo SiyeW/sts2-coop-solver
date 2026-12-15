@@ -16,7 +16,7 @@ python -B scripts/multi-batch.py --game "D:/SteamLibrary/steamapps/common/Slay t
 - 每战从 100 万到 300 万次搜索中抽取开打门槛。搜索穷尽或触及内存上限时可以提前执行。短测可用 `--max-battles 1 --min-search 10000 --max-search 15000`。默认继续到通关、战败或明确的阻塞点。
 - `--stall-seconds 100` 设置无进展超时，`--run-seconds 7200` 设置单局总时限。异常局结束后继续后面的组合。
 
-启动前检查测试包里的模组清单和内核。整局测试和声明了 RitsuLib 依赖的测试包默认在本地和创意工坊中选择版本较新的 RitsuLib。用 `--ritsu "<RitsuLib 目录>"` 可固定依赖版本，便于对照新旧包。每场检查各端的求解面板是否在可视区域内、具有非零尺寸，并将发出的战斗动作与各端实际收到的动作逐一核对。无界面运行时检查的是游戏控件状态，无法验证最终渲染像素。
+启动前检查测试包里的模组清单和内核。整局测试和声明了 RitsuLib 依赖的测试包默认在本地和创意工坊中选择版本较新的 RitsuLib。用 `--ritsu "<RitsuLib 目录>"` 可固定依赖版本，便于对照新旧包。每场检查各端的求解面板是否在可视区域内、具有非零尺寸，并将发出的战斗动作与各端实际收到的动作逐一核对。同一动作下，各端记录的选牌内容、顺序和次数也必须一致。出现 `action-pick-desync` 时可按战斗编号和动作编号查看各端记录。无界面运行时检查的是游戏控件状态，无法验证最终渲染像素。
 
 ## 局外决策
 
@@ -60,6 +60,6 @@ python -B tests/MultiBatch/replay-inputs.py inputs.json --game "<游戏目录>" 
 
 用同一份本地联机存档运行 `--resume "<战斗存档>" --combat-only --render-host --benchmark-seconds 100 --cores 4 --memory 2500 --keep-trace`。房主以固定分辨率渲染，队员无界面运行。测试在首个盘面维持搜索，期间不出牌。加上 `--benchmark-idle` 可在同一盘面测量关闭搜索时的帧耗时。压缩日志里的 `frame-samples` 每五秒记录逐帧耗时、垃圾回收停顿、搜索量和搜索树占用。依次运行各包，避免它们抢占同一台电脑的资源。
 
-普通运行配置使用 128 MiB 的转移缓存、30 毫秒的让出算力检查间隔，以及每秒 6,500 次转换的控速预算。对照时可设 `COOP_BATCH_SHORT_WAVES=0` 使用原来的较长搜索批次，或设 `COOP_BATCH_TRANSITIONS_PER_SECOND=0` 关闭控速。实测搜索量以压缩日志和 HUD 上的计数为准。
+发布版不编译每秒转换次数限速逻辑。已完成动作的缓存计入用户配置的搜索树总上限，开局与实战搜索仍每 30 毫秒检查一次算力分配。仅在定义了 `COOP_BENCHMARK` 的专用对照构建中，可同时设置 `COOP_BATCH_EVENTS` 和 `COOP_BATCH_TRANSITIONS_PER_SECOND=6500` 复现旧版限速。
 
 `pwsh -NoProfile -File tests/MultiBatch/test-packed-compaction.ps1 -KernelSource "<已生成的内核源码目录>"` 核对单块回收、未搬动的句柄、哈希冲突判重和取消路径。批次间回收默认开启，从 128 KiB 的盘面数据起检查是否有可回收的已停止写入数据块。实机批测可用 `COOP_BATCH_PACKED_COMPACTION_KIB=262144` 对照 256 MiB 的检查阈值，通过 `search_packed_compaction` 日志核对每次处理的数据块和搬动的字节数。原有的回合结束及退出时的回收照常运行。

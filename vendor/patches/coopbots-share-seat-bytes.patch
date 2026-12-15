@@ -1,0 +1,56 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamRoundWorkspace.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamRoundWorkspace.cs
+@@ -110,6 +110,31 @@
+         return CopyEnemyPowers(in stored, powers);
+     }
+ 
++    // Only the immutable bytes may be shared. Each seat keeps its own
++    // sidecar, rules, counters and IDs. A collision or collection is a miss.
++    [ThreadStatic] private static byte[]? seatScratch;
++    [ThreadStatic] private static WeakReference<byte[]>?[]? recentSeats;
++
++    private static byte[] PackSeat(ref CombatHotState state, ref HotColdSidecar? cold)
++    {
++        int size = HotStatePacker.ComputePackedSize(in state);
++        if (seatScratch == null || seatScratch.Length < size)
++            seatScratch = new byte[Math.Max(4096, size)];
++        var bytes = seatScratch.AsSpan(0, size);
++        HotStatePacker.Pack(ref state, ref cold, bytes, canonicalize: false);
++        var hash = new HashCode();
++        hash.AddBytes(bytes);
++        var table = recentSeats ??= new WeakReference<byte[]>?[4096];
++        int index = hash.ToHashCode() & (table.Length - 1);
++        var entry = table[index];
++        if (entry != null && entry.TryGetTarget(out var value) && bytes.SequenceEqual(value))
++            return value;
++        byte[] copy = bytes.ToArray();
++        if (entry == null) table[index] = new WeakReference<byte[]>(copy);
++        else entry.SetTarget(copy);
++        return copy;
++    }
++
+     private void FreezeRound()
+     {
+         if (roundWorkspace is not { } workspace) return;
+@@ -120,8 +145,7 @@
+             if (seat.WorkspaceRow < 0) continue;
+             workspace.Restore(seat.WorkspaceRow, ref local);
+             var localCold = seat.Cold;
+-            var bytes = new byte[HotStatePacker.ComputePackedSize(in local)];
+-            HotStatePacker.Pack(ref local, ref localCold, bytes, canonicalize: false);
++            var bytes = PackSeat(ref local, ref localCold);
+             seats[i] = seat with { Bytes = bytes, Cold = localCold, WorkspaceRow = -1 };
+         }
+         roundWorkspace = null;
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
+@@ -991,8 +991,7 @@
+         byte[] bytes = [];
+         if (workspaceRow < 0)
+         {
+-            bytes = new byte[HotStatePacker.ComputePackedSize(in state)];
+-            HotStatePacker.Pack(ref state, ref localCold, bytes, canonicalize: false);
++            bytes = PackSeat(ref state, ref localCold);
+         }
+         int filledPotions = 0;
+         for (int slot = 0; slot < state.PotionSlotCount; slot++)

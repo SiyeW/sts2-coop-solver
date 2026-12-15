@@ -217,7 +217,7 @@ internal sealed partial class Advisor
                 if(System.Environment.GetEnvironmentVariable("COOP_BATCH_EVENTS")!=null)
                     RouteTrace.Write("menu_search_root",new {
                         move=Move.Key,Move.Seat,Move.Slot,Move.Target,compact=Compact!=null,CompactError,
-                        menus=known.Select(x=>new {x.Key.Owner,x.Value.Offer.Min,x.Value.Offer.Max,x.Value.Offer.Options}).ToArray()
+                        menus=known.Select(x=>new {x.Key.Owner,x.Key.Ordinal,x.Key.End,slots=x.Value.Answer?.Slots,x.Value.Offer.Min,x.Value.Offer.Max,x.Value.Offer.Options}).ToArray()
                     });
                 Probe=new(Root,Move,MenuMeter,memory,Compact,CompactError,
                     known.Length==0?null:choices=>MatchesObservedMenus(known,choices),Battle,Before);
@@ -530,6 +530,11 @@ internal sealed partial class Advisor
         nextChoicePaint=System.Environment.TickCount64+100;
         foreach(var s in WaitingChoices)
         {
+            // The game keeps the action alive until its animation finishes. Once the last
+            // receipt arrived, do not search the completed menu again. A chained prompt
+            // registers its own native key and resumes with the confirmed prefix.
+            if(s.ObservedMenus.Count>0 && !nativeChoices.Values.Any(p=>ReferenceEquals(p,s)) &&
+                s.Action is PlayCardAction or UsePotionAction)continue;
             RefreshVisibleOffer(s);
             if(s.AutoMenus is {} committed)
             {
@@ -647,7 +652,10 @@ internal sealed partial class Advisor
                 observed=observed with {ConfirmedMenu=confirmed};
             }
             bool rejected=rejectedRouteChoices.Remove(action);
-            observed=observed with {AutoPlayed=!rejected && ReferenceEquals(playback?.Pending,action),
+            if(stoppedAction is {} sent && (rejected || !ReferenceEquals(sent.Action,action) ||
+                !ReferenceEquals(sent.Room,hudRoom)))stoppedAction=null;
+            var dispatched=ReferenceEquals(playback?.Pending,action)?playback?.Line:stoppedAction?.Line;
+            observed=observed with {AutoPlayed=!rejected && dispatched!=null,
                 FollowedShownGuide=!rejected && recordedInputs.TryGetValue(action,out var record) &&
                     record is {Expected:not null,Followed:true}};
             try{FinishBattleRecord(action,observed,rejected);}
@@ -677,7 +685,7 @@ internal sealed partial class Advisor
             {
                 int round=observed.Kind=="end"?endActionRounds.GetValueOrDefault(observed.Seat):
                     observed.Kind=="undo" && hudRoom!=null?RouteTurnClock.Current(hudRoom):0;
-                var saved=observed.AutoPlayed && playback?.Line is {Index:>0} auto?
+                var saved=observed.AutoPlayed && dispatched is {Index:>0} auto?
                     auto.Steps.ElementAtOrDefault(auto.Index-1)?.Input:null;
                 if(saved==null && input?.Root is {} origin && observed.ConfirmedMenu is {Steps.Length:>0} confirmedLine)
                     saved=SavedStep.From(origin,confirmedLine.Steps[0],confirmedLine.Recipes.FirstOrDefault());

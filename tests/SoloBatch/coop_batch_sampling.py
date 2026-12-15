@@ -45,7 +45,7 @@ def classify(frame, legal):
         table, item = int(action[ActionCol.SRC_TABLE]), int(action[ActionCol.SRC_ROW])
         if table == Table.OPTIONS and 0 <= item < len(options):
             entry = options[item]
-            if entry[OptionCol.KIND] == OptionKind.EVENT_OPTION and entry[OptionCol.KEY_ID] == 1:
+            if os.getenv("COOP_BATCH_CATALOG") and entry[OptionCol.KIND] == OptionKind.EVENT_OPTION and entry[OptionCol.KEY_ID] == 1:
                 special.add(row)
             table, item = int(entry[OptionCol.REF_TABLE]), int(entry[OptionCol.REF_ROW])
         if (
@@ -54,8 +54,15 @@ def classify(frame, legal):
             and (action[ActionCol.VERB] == Verb.PICK_OFFER_CARD or kind == Kind.SHOP)
         ):
             card = int(cards[item, CardCol.CARD_ID])
-            if card == 1 or card in multiplayer_cards():
+            if os.getenv("COOP_BATCH_CATALOG") and (card == 1 or card in multiplayer_cards()):
                 special.add(row)
+    if kind == Kind.SHOP and os.getenv("COOP_BATCH_GAME_MODE") == "Blitz":
+        # The six entries all have key 1. Exclude Proceed while any pick is available.
+        offers = {row for row in legal if actions[row][ActionCol.VERB] == Verb.CHOOSE_OPTION
+                  and actions[row][ActionCol.SRC_TABLE] == Table.OPTIONS
+                  and options[int(actions[row][ActionCol.SRC_ROW])][OptionCol.KIND] == OptionKind.SHOP_ENTRY}
+        if offers:
+            return "BLITZ_SHOP", offers
     return kind.name, special
 
 
@@ -63,6 +70,7 @@ def prioritize(actions, frame=None, character=None):
     legal = {action["row"]: index for index, action in enumerate(actions) if not action["banned"]}
     if not legal:
         raise ValueError("Advisor returned no legal action")
+    kind = "UNKNOWN"
     metadata = {}
     special = set()
     if frame is not None:
@@ -71,10 +79,18 @@ def prioritize(actions, frame=None, character=None):
         kind, special = classify(frame, legal)
         metadata.update(kind=kind, character=character, step=frame.step_id)
     first = actions[0]["row"]
+    base = float(os.getenv("COOP_BATCH_TEMPERATURE","1"))
+    temp = (1 + (base-1)*0.15 if kind in ("MAP","REST") else
+            1 + (base-1)*0.55 if kind in ("SHOP","EVENT") else base)
+    metadata.update(temperature=temp)
+    if kind == "BLITZ_SHOP":
+        legal = {k:v for k,v in legal.items() if k in special}
+        metadata.update(fallback="blitz-uniform")
     regular = [row for row in legal if row not in special]
     weights = [actions[legal[row]]["prob"] for row in regular]
     if any(not math.isfinite(p) or p < 0 for p in weights):
         raise ValueError("Advisor returned an invalid probability")
+    weights = [p**(1/temp) for p in weights]
     mass = 0.0
     if special:
         mass = _rng.uniform(0.10, 0.40) if regular else 1.0
@@ -84,7 +100,7 @@ def prioritize(actions, frame=None, character=None):
         chance = mass / len(special)
     elif sum(weights) > 0:
         selected = _rng.choices(regular, weights=weights, k=1)[0]
-        chance = (1 - mass) * actions[legal[selected]]["prob"] / sum(weights)
+        chance = (1 - mass) * weights[regular.index(selected)] / sum(weights)
     elif frame is not None:
         selected = _rng.choice(regular)
         chance = (1 - mass) / len(regular)

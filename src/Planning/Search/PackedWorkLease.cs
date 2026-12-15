@@ -9,10 +9,14 @@ namespace CoopSolver;
 // With one CPU its weighted queue alternates waves between the two searches.
 internal sealed class PackedWorkLease(bool follow, Func<bool,bool> canRun, SearchTreeMemory memory)
 {
-    private static readonly int measuredRate=int.TryParse(
-        Environment.GetEnvironmentVariable("COOP_BATCH_TRANSITIONS_PER_SECOND"),out int rate)?Math.Max(0,rate):6500;
+#if COOP_BENCHMARK
+    // Only opt-in benchmark runs may pace transitions across all workers.
+    private static readonly int measuredRate=!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("COOP_BATCH_EVENTS"))
+        && int.TryParse(
+        Environment.GetEnvironmentVariable("COOP_BATCH_TRANSITIONS_PER_SECOND"),out int rate)?Math.Max(0,rate):0;
     private static readonly object measuredRateGate=new();
     private static long measuredNext;
+#endif
     private sealed class Slice(string? checkpoint)
     {
         internal readonly string? Checkpoint=checkpoint;
@@ -27,7 +31,9 @@ internal sealed class PackedWorkLease(bool follow, Func<bool,bool> canRun, Searc
     private Slice? waiting;
     private Slice? current;
     private long queuedTicks;
+#if COOP_BENCHMARK
     private long measuredWork;
+#endif
     private int grants;
     internal (string State,long ElapsedMs,int WaveCount) Snapshot()
     {
@@ -47,8 +53,9 @@ internal sealed class PackedWorkLease(bool follow, Func<bool,bool> canRun, Searc
         activeTime.Stop();
         Release(checkpoint);
         token.ThrowIfCancellationRequested();
+#if COOP_BENCHMARK
         WaitForMeasuredRate(newTransitions,token);
-
+#endif
         var slice=new Slice(checkpoint);
         lock(gate)
         {
@@ -65,6 +72,7 @@ internal sealed class PackedWorkLease(bool follow, Func<bool,bool> canRun, Searc
         activeTime.Start();
     }
 
+#if COOP_BENCHMARK
     private void WaitForMeasuredRate(long transitions,CancellationToken token)
     {
         long delta=transitions-measuredWork;
@@ -83,7 +91,7 @@ internal sealed class PackedWorkLease(bool follow, Func<bool,bool> canRun, Searc
         int delayMs=(int)Math.Min(int.MaxValue,Math.Ceiling((next-now)*1000d/Stopwatch.Frequency));
         if(token.WaitHandle.WaitOne(delayMs))token.ThrowIfCancellationRequested();
     }
-
+#endif
     internal void Wake()
     {
         lock(gate)QueueWaiting();

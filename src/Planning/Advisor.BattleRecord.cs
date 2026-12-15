@@ -171,12 +171,12 @@ internal sealed partial class Advisor
         recordedInputs.Add(action,new(round,move,expected,followed,beforeReady));
     }
 
-    private void RecordBattlePick(PendingHand source,uint id,Player player,NativeAutoMenu.ConfirmedAnswer answer,KernelChoice? choice)
+    private void RecordBattlePick(PendingHand source,uint id,Player player,IEnumerable<MegaCrit.Sts2.Core.Models.CardModel> selected,KernelChoice? choice)
     {
         if(recordRoom==null)return;
         int seat=recordRoom.Players.ToList().FindIndex(p=>p==player)+1;
         if(seat<=0)return;
-        var cards=answer.Slots.Select(slot=>answer.Offered.Cards[slot]).Select(card=>
+        var cards=selected.Select(card=>
             CardPresentation.Capture(card,KernelSession.LiveCardStateKey(card))).ToArray();
         var pick=new HudPick(seat,cards,HudPick.IsDiscard(choice),HudPick.Describe(choice));
         // Turn-start receipts arrive after EndTurn was removed from recordedInputs.

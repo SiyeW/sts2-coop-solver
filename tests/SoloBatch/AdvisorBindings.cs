@@ -7,6 +7,25 @@ using MegaCrit.Sts2.Core.Entities.Cards;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Models.Relics;
 
+internal static class HeadlessEventAnimation
+{
+    // PunchOff runs a repeating visual-only fight until the room closes.
+    // In headless mode all its animation waits can complete synchronously.
+    // Leave event choices, outcomes and real combat untouched.
+    internal static void Install(Harmony harmony)
+    {
+        if(Godot.DisplayServer.GetName()!="headless")return;
+        var target=AccessTools.Method("MegaCrit.Sts2.Core.Models.Events.PunchOff:PunchEachOther");
+        if(target?.ReturnType==typeof(Task) && target.GetParameters().Length==0)
+            harmony.Patch(target,prefix:new HarmonyMethod(typeof(HeadlessEventAnimation),nameof(SkipLoop)));
+    }
+    private static bool SkipLoop(ref Task __result)
+    {
+        __result=Task.CompletedTask;
+        return false;
+    }
+}
+
 // A shop card still reads its creation result after a scene timer. A fast
 // purchase can remove that entry first. Only delay the isolated AI, and
 // leave the game's task and all exception reporting intact.
@@ -48,3 +67,152 @@ public static class AdvisorBindings
     }
 }
 #endif
+
+// Only runs in isolated games without a compatible advisor, outside combat.
+internal static class BatchMenu
+{
+    private static long next;
+    private static System.Random? rng;
+    private static Task? purchase;
+    private static ulong visitedShop;
+    private static string lastMenuWait="";
+    private static readonly HashSet<ulong> tried=new();
+    private static ulong previous;
+    private static int repeats;
+    private static ulong lastProceed,departedProceed;
+    private static readonly bool enabled=System.Environment.GetEnvironmentVariable("COOP_BATCH_LOCAL_MENUS")=="1";
+
+    public static void Tick(string key,System.Action<string,object> log,bool treasureOnly=false)
+    {
+        if((!enabled && !treasureOnly) || System.Environment.TickCount64<next)return;
+        next=System.Environment.TickCount64+620;
+        if(rng==null)
+        {
+            int hash=73;
+            foreach(char c in key)hash=unchecked(hash*31+c);
+            rng=new System.Random(hash);
+        }
+        // Mend opens the native target selector, not a clickable menu.
+        // The local-menu loop also runs in the lobby, before NRun exists.
+        if(!treasureOnly && MegaCrit.Sts2.Core.Nodes.Rooms.NRestSiteRoom.Instance is {} camp &&
+            camp.IsVisibleInTree() && MegaCrit.Sts2.Core.Nodes.NRun.Instance?.GlobalUi?.TargetManager
+                is { IsInSelection:true } targeting)
+        {
+            var allies=new List<MegaCrit.Sts2.Core.Nodes.RestSite.NRestSiteCharacter>();
+            foreach(var character in camp.Characters)
+                if(character.IsVisibleInTree() && targeting.AllowedToTargetNode(character))allies.Add(character);
+            if(allies.Count==0)return;
+            var ally=allies[rng.Next(allies.Count)];
+            targeting.OnNodeHovered(ally);
+            if(!targeting.IsInSelection ||
+                !object.ReferenceEquals(AccessTools.Property(targeting.GetType(),"HoveredNode").GetValue(targeting),ally))return;
+            log("sample-menu",new {screen="RestSite",button="MendTarget",choices=allies.Count,path=ally.GetPath().ToString()});
+            AccessTools.Method(targeting.GetType(),"FinishTargeting",new[]{typeof(bool)}).Invoke(targeting,new object[]{false});
+            return;
+        }
+        var map=MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapScreen.Instance;
+        var overlay=MegaCrit.Sts2.Core.Nodes.Screens.Overlays.NOverlayStack.Instance?.Peek() as Godot.Node;
+        bool travel=map?.IsOpen==true;
+        Godot.Node root=travel ? map! : overlay ?? ((Godot.SceneTree)Godot.Engine.GetMainLoop()).Root;
+        if(!travel && overlay?.GetType().Name=="NChooseABundleSelectionScreen" &&
+            AccessTools.Field(overlay.GetType(),"_bundleRow").GetValue(overlay) is Godot.Control row && row.IsVisibleInTree())
+        {
+            var bundles=new List<Godot.Control>();
+            foreach(var child in row.GetChildren())
+                if(child is Godot.Control bundle && bundle.IsVisibleInTree() && bundle.GetType().Name=="NCardBundle")
+                    bundles.Add(bundle);
+            if(bundles.Count==0)return;
+            var selected=bundles[rng.Next(bundles.Count)];
+            log("sample-menu",new {screen=overlay.GetType().Name,button="NCardBundle",choices=bundles.Count,path=selected.GetPath().ToString()});
+            AccessTools.Method(overlay.GetType(),"OnBundleClicked").Invoke(overlay,new object[]{selected});
+            return;
+        }
+        var options=new List<MegaCrit.Sts2.Core.Nodes.GodotExtensions.NClickableControl>();
+        var slots=new List<MegaCrit.Sts2.Core.Nodes.Screens.Shops.NMerchantSlot>();
+        var shop=MegaCrit.Sts2.Core.Nodes.Rooms.NMerchantRoom.Instance;
+        var stock=shop?.Inventory;
+        bool shopping=stock?.IsOpen==true && !travel && (overlay==null || overlay==stock);
+        if(purchase?.IsCompleted==true)
+        {
+            purchase.GetAwaiter().GetResult();
+            purchase=null;
+        }
+        int best=0;
+        void Visit(Godot.Node node)
+        {
+            if(node is Godot.CanvasItem item && !item.IsVisibleInTree())return;
+            if(shopping && node is MegaCrit.Sts2.Core.Nodes.Screens.Shops.NMerchantSlot slot &&
+                slot.Entry is { IsStocked:true } entry && (entry.EnoughGold || slot.GetType().Name=="NBlitzMerchantSlot") &&
+                !tried.Contains(slot.GetInstanceId()))slots.Add(slot);
+            if(node is MegaCrit.Sts2.Core.Nodes.GodotExtensions.NClickableControl button && button.IsEnabled)
+            {
+                var name=node.GetType().Name;
+                if(treasureOnly && name!="NTreasureRoomRelicHolder")return;
+                // After a map vote the departing room remains visible while the next room loads.
+                if(name=="NProceedButton" && button.GetInstanceId()==departedProceed)return;
+                int rank=travel ? (node is MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapPoint &&
+                    AccessTools.Property(node.GetType(),"IsTravelable")?.GetValue(node) is true ? 10:0) :
+                    name switch {
+                        "NConfirmButton" or "NMiscConfirmButton"=>9,
+                        "NRewardButton" or "NEventOptionButton" or "NRestSiteButton" or "NTreasureButton" or "NTreasureRoomRelicHolder"=>7,
+                        "NCardHolderHitbox" or "NRelicBasicHolder" when overlay!=null=>6,
+                        "NCardRewardAlternativeButton" or "NChoiceSelectionSkipButton"=>3,
+                        "NMerchantButton" or "NBlitzMerchantButton" when shop!=null && visitedShop!=shop.GetInstanceId()=>5,
+                        "NProceedButton"=>2,
+                        _=>0
+                    };
+                if(rank>0 && button.GetInstanceId()==previous && repeats>=3)rank=1;
+                if(rank>best){options.Clear();best=rank;}
+                if(rank>0 && rank==best)options.Add(button);
+            }
+            for(int i=0;i<node.GetChildCount();i++)Visit(node.GetChild(i));
+        }
+        Visit(root);
+        if(shopping)
+        {
+            if(purchase!=null)return;
+            visitedShop=shop!.GetInstanceId();
+            var offer=stock!.Inventory!;
+            bool blitz=AccessTools.Property(offer.GetType(),"IsBlitzShop")?.GetValue(offer) is true;
+            if(slots.Count>0 && (!blitz || AccessTools.Property(offer.GetType(),"BlitzChoicesRemaining")?.GetValue(offer) is >0))
+            {
+                var choice=slots[rng.Next(slots.Count)];
+                tried.Add(choice.GetInstanceId());
+                log("sample-menu",new {screen="Merchant",button=choice.GetType().Name,choices=slots.Count,blitz});
+                purchase=AccessTools.Method(choice.GetType(),"OnSelected").Invoke(choice,null) as Task;
+            }
+            else AccessTools.Method(stock.GetType(),"Close").Invoke(stock,null);
+            return;
+        }
+        if(options.Count==0)
+        {
+            if(shop!=null && !travel && shop.IsVisibleInTree())
+            {
+                string wait=$"{shop.GetInstanceId()}:{overlay?.GetType().Name}:{stock?.IsOpen}:{visitedShop==shop.GetInstanceId()}";
+                if(lastMenuWait!=wait)
+                {
+                    lastMenuWait=wait;
+                    log("menu-wait",new {screen="Merchant",wait});
+                    if(overlay==null && stock?.Inventory!=null && !stock.IsOpen && visitedShop!=shop.GetInstanceId())
+                    {
+                        log("sample-menu",new {screen="Merchant",button="OpenInventory",choices=1});
+                        AccessTools.Method(shop.GetType(),"OpenInventory").Invoke(shop,null);
+                    }
+                }
+            }
+            return;
+        }
+        var pick=options[rng.Next(options.Count)];
+        repeats=pick.GetInstanceId()==previous?repeats+1:1;
+        previous=pick.GetInstanceId();
+        if(pick.GetType().Name=="NProceedButton")lastProceed=previous;
+        if(travel)departedProceed=lastProceed;
+        log("sample-menu",new {screen=root.GetType().Name,button=pick.GetType().Name,choices=options.Count,path=pick.GetPath().ToString()});
+        if(pick.GetType().Name=="NCardHolderHitbox")
+        {
+            var holder=pick.GetParent();
+            AccessTools.Method(holder.GetType(),"EmitPressed").Invoke(holder,null);
+        }
+        else pick.ForceClick();
+    }
+}

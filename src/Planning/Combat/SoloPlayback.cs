@@ -46,6 +46,9 @@ internal sealed partial class Advisor
         internal readonly HashSet<SeedRoute> Tried=new(ReferenceEqualityComparer.Instance);
     }
     private Playback? playback;
+    // Stopping disables dispatch immediately. The executor can still finish
+    // the one action already sent. Keep no menu automation or replay iterator.
+    private (CombatState Room,GameAction Action,AutoLine Line)? stoppedAction;
     private OpeningResult? playbackCandidate;
     private string? playbackNotice;
     private Advisor LiveSource=>sharedOpening?this:liveAdvisor!;
@@ -58,8 +61,10 @@ internal sealed partial class Advisor
         var result=playbackCandidate;
         return PlaybackCanUse(result)?result:null;
     }
-    private void StopPlayback(string? reason=null)
+    private void StopPlayback(string? reason=null,bool manual=false)
     {
+        stoppedAction=manual && playback is {Pending:{} sent,Line:{Verified:not null} active} current
+            ?(current.Room,sent,active):null;
         if(playback is {} run)
         {
             TraceRoute(run.Room,"auto_play_stopped",new {reason,step=run.Line?.Index,pending=run.Pending?.Id});
@@ -93,7 +98,8 @@ internal sealed partial class Advisor
     }
     private void TogglePlayback()
     {
-        if(playback!=null){StopPlayback();return;}
+        if(playback!=null){StopPlayback(manual:true);return;}
+        stoppedAction=null;
         var room=hudRoom;var source=LiveSource;
         if(hudNet?.Type==NetGameType.Singleplayer && room?.Players.Count==1 &&
             PlaybackMenu() is {} pending && NativeAutoMenu.Current() is {} menu)
@@ -198,10 +204,23 @@ internal sealed partial class Advisor
 
     private InteractiveSearch.Line? PlaybackContinuation(KernelSession actual)
     {
-        if(playback?.Line is not {Verified:{} route} run ||
+        var handoff=stoppedAction;
+        stoppedAction=null;
+        var candidate=playback?.Line??(handoff is {} sent && ReferenceEquals(sent.Room,hudRoom)?sent.Line:null);
+        if(candidate is not {Verified:{} route} run ||
             run.Index==0 || run.Index>=run.Steps.Count ||
             !string.Equals(SlCache.Witness(actual),run.Steps[run.Index].Witness,StringComparison.Ordinal))return null;
         return TrimRoundSuffix(route,run.Index,requireSameEnding:false);
+    }
+
+    private static HudBest PlaybackBest(HudBest realtime,HudPlan plan)
+    {
+        var party=plan.BattleParty??plan.Party;
+        bool sameLoss=realtime.Outcome==plan.Outcome &&
+            realtime.Party.Select(seat=>seat.ToEnd).SequenceEqual(party.Select(seat=>seat.ToEnd));
+        return (sameLoss?realtime:realtime.WithoutRoute()) with {
+            Party=party,Outcome=plan.Outcome,End=plan.End,Goal=plan.BattleGoal??plan.Goal
+        };
     }
 
     private HudFrame WithPlaybackRoute(HudFrame frame,int round)
@@ -209,11 +228,7 @@ internal sealed partial class Advisor
         if(frame.Hidden || frame.RouteDiverged || frame.LiveHold==LiveRouteHold.Unverified ||
             playback?.Line is not {Plan:{} plan} line || frame.Realtime==null)return frame;
         var party=plan.BattleParty??plan.Party;
-        bool sameLoss=frame.Realtime.Outcome==plan.Outcome &&
-            frame.Realtime.Party.Select(seat=>seat.ToEnd).SequenceEqual(party.Select(seat=>seat.ToEnd));
-        var row=(sameLoss?frame.Realtime:frame.Realtime.WithoutRoute()) with {
-            Party=party,Outcome=plan.Outcome,End=plan.End,Goal=plan.BattleGoal??plan.Goal
-        };
+        var row=PlaybackBest(frame.Realtime,plan);
         // The playback plan may still start several rounds ago. Already lost
         // HP is a lower bound for this position, even when the search has moved on.
         if(party is [{ToEnd:int total} seat] && total==PastLoss(seat.Id) && line.RemainingLoss==0 &&

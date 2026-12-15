@@ -1,0 +1,72 @@
+--- a/src/CoopBots.Kernel/Vendor/Engine/Common/PredictionExtensions.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/Common/PredictionExtensions.cs
+@@ -71,7 +71,10 @@
+         CardPoolModel cardPool,
+         CardMultiplayerConstraint multiplayerConstraint)
+     {
+-        return cardPool.GetUnlockedCards(player.UnlockState, multiplayerConstraint);
++        var unlocked = cardPool.GetUnlockedCards(player.UnlockState, multiplayerConstraint);
++        return player.RunState.GameMode == MegaCrit.Sts2.Core.Runs.GameMode.Blitz
++            ? unlocked.Where(static card => card.IsAllowedInBlitz)
++            : unlocked;
+     }
+ 
+     public static IEnumerable<CardModel> GetUnlockedCharacterCards(
+--- a/src/CoopBots.Kernel/Vendor/Search/RootCombatCardGenerationPoolSnapshot.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/RootCombatCardGenerationPoolSnapshot.cs
+@@ -204,13 +204,13 @@
+             .ToArray();
+         // These callers use CardPoolModel.GetUnlockedCards directly. Preserve that source
+         // and each caller's predicate before the original combat/player-count filtering.
+-        CardModel[] nonBasicAndAncient = cardPool.GetUnlockedCards(player.UnlockState, multiplayerConstraint)
++        CardModel[] nonBasicAndAncient = player.GetUnlockedCards(cardPool, multiplayerConstraint)
+             .Where(static card => card.Rarity is not (CardRarity.Basic or CardRarity.Ancient))
+             .FilterForCombatAndPlayerCount(multiplayerConstraint).ToArray();
+-        CardModel[] powers = cardPool.GetUnlockedCards(player.UnlockState, multiplayerConstraint)
++        CardModel[] powers = player.GetUnlockedCards(cardPool, multiplayerConstraint)
+             .Where(static card => card.Type == CardType.Power)
+             .FilterForCombatAndPlayerCount(multiplayerConstraint).ToArray();
+-        CardModel[] common = cardPool.GetUnlockedCards(player.UnlockState, multiplayerConstraint)
++        CardModel[] common = player.GetUnlockedCards(cardPool, multiplayerConstraint)
+             .Where(static card => card.Rarity == CardRarity.Common)
+             .FilterForCombatAndPlayerCount(multiplayerConstraint).ToArray();
+         HashSet<CardModel> canonicalPoolCards = new(
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Extensions/CombatCardGenerationExtensions.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Extensions/CombatCardGenerationExtensions.cs
+@@ -203,7 +203,7 @@
+         {
+             return new(cached, alreadyEligible: true, multiplayerConstraint);
+         }
+-        IEnumerable<CardModel> unlocked = pool.GetUnlockedCards(player.UnlockState, multiplayerConstraint);
++        IEnumerable<CardModel> unlocked = player.GetUnlockedCards(pool, multiplayerConstraint);
+         IEnumerable<CardModel> options = selection switch
+         {
+             CharacterCombatGenerationPool.NonBasicAndAncient => unlocked.Where(
+--- a/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
++++ b/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
+@@ -305,6 +305,14 @@
+                 {
+                     bool active = session.Combat.IsPaleBlueDotActivated(pale);
+                     EvidenceText?.Append(";pale=").Append(active);
++                }
++                else if (power is MonologuePower monologue)
++                {
++                    // At settled boundaries the per-card latch is empty. The two
++                    // counters control the next card and the end-of-turn rollback.
++                    EvidenceText?.Append(";monologue=")
++                        .Append(monologue.DynamicVars.Strength.IntValue).Append('/')
++                        .Append(monologue.DynamicVars[MonologuePower.strengthAppliedKey].IntValue);
+                 }
+                 else if (power is NightmarePower nightmare)
+                 {
+--- a/src/CoopBots.Kernel/KernelTurns.cs
++++ b/src/CoopBots.Kernel/KernelTurns.cs
+@@ -225,6 +225,8 @@
+ 
+     private bool CompleteReadySideBoundary(int maxRounds, out string boundary)
+     {
++        // Requests from auto-plays during settlement belong to the ending turn.
++        _ = Combat.ConsumePlayerTurnEndRequests();
+         // The enemy phase is a settled boundary. If rounds remain in the search
+         // budget, start the next player turn outside the end-turn choice scope
+         // and keep searching (P1-2); otherwise stop as a resolved terminal node.
