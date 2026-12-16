@@ -123,6 +123,9 @@ if ($Profile -eq 'stable') {
     $patches += Join-Path $patchDirectory 'coopbots-stable-tyranny.patch'
     $patches += Join-Path $patchDirectory 'coopbots-stable-suck.patch'
 }
+$patches += Join-Path $patchDirectory 'coopbots-count-rounds.patch'
+$patches += Join-Path $patchDirectory 'coopbots-retained-count.patch'
+$patches += Join-Path $patchDirectory 'coopbots-branch-wins.patch'
 if ($extraPatch) { $patches += $extraPatch }
 
 $kernelProject = 'src/CoopBots.Kernel/CoopBots.Kernel.csproj'

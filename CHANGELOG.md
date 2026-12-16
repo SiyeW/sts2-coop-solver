@@ -1,5 +1,31 @@
 # 更新记录
 
+## 0.10.56
+
+<div lang="zh-CN">
+
+### 简体中文
+
+1. 优化了实战最优的搜索结果复用机制，偏离路线后可更快获得新的推荐；
+2. 修正了实战最优计算总量的统计方式；
+3. 优化了用药路线的评估与推荐逻辑，减少不必要的药水消耗；
+4. 优化了连续选牌时的动作列表与战斗记录显示；
+5. 修复了部分战斗环境下的计算错误。
+
+</div>
+
+<div lang="en">
+
+### English
+
+1. Live search now reuses previous results to recommend a new route more quickly after you deviate from the plan.
+2. Fixed the total search count shown for the current position.
+3. Improved how routes are evaluated and recommended to reduce unnecessary potion use.
+4. Improved the action list and combat log when making consecutive card selections.
+5. Fixed calculation errors in some combat situations.
+
+</div>
+
 ## 0.10.55
 
 <div lang="zh-CN">
