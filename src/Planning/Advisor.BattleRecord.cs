@@ -346,7 +346,8 @@ internal sealed partial class Advisor
         var deviations=authority?.ToDictionary(entry=>entry.ActionId,entry=>entry.Expected);
         HudRecordedAction FromHost(HudRecordedAction action)=>deviations!=null && action.ActionId is uint id
             ?action with {Expected=deviations.GetValueOrDefault(id)}:action;
-        var awaitingChoice=recordedInputs.Where(item=>openChoices.TryGetValue(item.Key,out var choice) && choice.Waiting)
+        var awaitingChoice=recordedInputs.Where(item=>openChoices.TryGetValue(item.Key,out var choice) &&
+            (choice.Waiting || choice.HasChoiceSequence))
             .Select(item=>item.Value).ToLookup(input=>input.Round);
         var rounds=recordedRounds.Where(r=>r.Actions.Count>0).ToList();
         foreach(var pending in awaitingChoice)

@@ -393,6 +393,7 @@ internal sealed partial class Advisor
             ReferenceEquals(pending,turnStartPending) && !pending.EndMenus.Contains(key) && hudRoom!=null)
             run.AnsweredRound=RouteTurnClock.Current(hudRoom);
         CheckVisibleChoice(pending,player,id,result,observedAnswer);
+        pending.AnsweredMenus.Add(key);
         RecordConfirmedMenu(pending,key,player,result,observedAnswer);
         // Future prompts in this same action can only use the choices already made.
         // The completed action is still eligible for its existing route receipt.
@@ -422,12 +423,7 @@ internal sealed partial class Advisor
         // pile indices on receipt as well as when highlighting a local choice.
         if(expected!=null && ChoiceLayout.For(expected)==null)
             ChoiceLayout.Attach(expected,candidates![0].Layout);
-        if(expected==null)
-        {
-            var active=pending.ActiveRecommendations.Where(choice=>choice.Owner==player.NetId && !IsEndChoice(choice)).ToArray();
-            if(active.Length==1)expected=active[0];
-        }
-        return expected;
+        return expected??pending.Remaining((player.NetId,id)).FirstOrDefault();
     }
 
     private void CheckVisibleChoice(PendingHand pending,Player player,uint id,NetPlayerChoiceResult result,
@@ -732,18 +728,40 @@ internal sealed partial class Advisor
             var potionName=potion==null?null:HudName.From(pending.Potion?.Title);
             var active=pending.ObservedMenus.Where(menu=>nativeChoices.TryGetValue(menu,out var owner) &&
                 ReferenceEquals(owner,pending)).ToArray();
-            var visible=active.Length>0?active:potionName!=null?pending.ObservedMenus.TakeLast(1):
-                Enumerable.Empty<(ulong Owner,uint Id)>();
-            foreach(var menu in visible)
+            // Keep the same action in the list before, between and after its menus.
+            // An empty suffix still masks the parent until its action finishes.
+            bool inline=action is PlayCardAction or UsePotionAction;
+            void Queue(ulong owner,int seat,bool mismatch=false)
             {
-                bool beforeNextTurn=pending.EndMenus.Contains(menu);
-                int ordinal=pending.ObservedMenus.TakeWhile(opened=>opened!=menu).Count(opened=>
-                    opened.Owner==menu.Owner && pending.EndMenus.Contains(opened)==beforeNextTurn);
-                var remaining=(pending.AutoMenus??pending.ActiveRecommendations).Where(pick=>
-                    pick.Owner==menu.Owner && IsEndChoice(pick)==beforeNextTurn && pick.Options is {Count:>0})
-                    .Skip(ordinal).ToArray();
-                var choice=active.Length==0?null:remaining.FirstOrDefault();
+                int done=pending.AnsweredMenus.Count(k=>k.Owner==owner);
+                var planned=pending.Sequence.Where(c=>c.Owner==owner && c.Options is {Count:>0})
+                    .Skip(done).Select(c=>HudPick.From(seat,c)).ToArray();
+                if(planned.Length==0 && done==0)
+                    planned=pending.PresentedPicks?.Where(p=>p.Seat==seat).ToArray()??Array.Empty<HudPick>();
+                if(planned.Length==0 && done==0 && !mismatch)return;
+                prompts.Add(new(action.OwnerId,owner,potionName,potion==null?-1:checked((int)potion.PotionIndex),
+                    null,false,true,CardId:(action as PlayCardAction)?.CardModelId.Entry,
+                    QueuedPicks:mismatch || rejectedRouteChoices.Contains(action)?Array.Empty<HudPick>():planned));
+            }
+            if(inline && (pending.HasChoiceSequence || pending.AnsweredMenus.Count>0))
+                for(int i=0;i<room.Players.Count;i++)
+                {
+                    ulong owner=room.Players[i].NetId;
+                    if(!active.Any(k=>k.Owner==owner))Queue(owner,i+1);
+                }
+            foreach(var menu in active)
+            {
+                var remaining=pending.Remaining(menu).ToArray();
+                var choice=remaining.FirstOrDefault();
                 if(choice!=null && !NativeAutoMenu.MatchesVisibleOffer(choice))choice=null;
+                if(inline && choice==null)
+                {
+                    // The ID can be reserved before the grid is mounted. Never
+                    // issue a highlight or autopick for an unverified offer.
+                    Queue(menu.Owner,room.Players.ToList().FindIndex(p=>p.NetId==menu.Owner)+1,
+                        NativeAutoMenu.Current()!=null);
+                    continue;
+                }
                 if(choice==null && potionName==null && action is not PlayCardAction)continue;
                 // Only the first choice is actionable. Keep the rest of this player's
                 // sequence visible until the corresponding native menus are answered.

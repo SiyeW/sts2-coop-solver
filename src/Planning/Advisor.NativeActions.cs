@@ -130,7 +130,7 @@ internal sealed partial class Advisor
         if(plan==null || progress==null)return progress;
         var pending=PendingChoices.Where(choice=>ReferenceEquals(choice.PresentationPlan,plan) &&
                 choice.PresentationStep.HasValue && progress.Steps.Contains(choice.PresentationStep.Value) &&
-                (choice.ObservedMenus.Count<choice.PresentationChoices ||
+                (choice.AnsweredMenus.Count<choice.PresentationChoices ||
                  choice.ObservedMenus.Any(menu=>nativeChoices.TryGetValue(menu,out var owner) && ReferenceEquals(owner,choice))))
             .Select(choice=>choice.PresentationStep!.Value).Distinct().ToArray();
         return pending.Length==0?progress:progress with {PendingChoiceSteps=pending};
@@ -230,6 +230,8 @@ internal sealed partial class Advisor
         internal HudPlan? PresentationPlan;
         internal int? PresentationStep;
         internal int PresentationChoices;
+        internal HudPick[]? PresentedPicks;
+        internal readonly HashSet<(ulong Owner,uint Id)> AnsweredMenus=new();
         internal bool Waiting;
         internal PotionModel? Potion;
         internal readonly List<(ulong Owner,uint Id)> ObservedMenus=new();
@@ -296,6 +298,14 @@ internal sealed partial class Advisor
         }
         internal KernelChoice[] ActiveRecommendations=System.Array.Empty<KernelChoice>();
         internal KernelChoice[]? AutoMenus;
+        internal bool HasChoiceSequence=>PresentationChoices>0 || AutoMenus is {Length:>0} || Choices.Length>0;
+        internal KernelChoice[] Sequence=>AutoMenus??(Waiting?ActiveRecommendations:Choices);
+        internal IEnumerable<KernelChoice> Remaining((ulong Owner,uint Id) key)
+        {
+            var position=MenuPosition(key);
+            return Sequence.Where(c=>c.Owner==position.Owner && IsEndChoice(c)==position.End &&
+                c.Options is {Count:>0}).Skip(position.Ordinal);
+        }
         internal KernelChoice? AutoChoice((ulong Owner,uint Id) key)
         {
             var position=MenuPosition(key);
@@ -461,6 +471,7 @@ internal sealed partial class Advisor
                 pending.PresentationPlan=plan;
                 pending.PresentationStep=started;
                 pending.PresentationChoices=count;
+                pending.PresentedPicks=actionMove.InlinePicks().ToArray();
             }
         }
         if(tapeInputs.Count!=0 && exchange!=null && source!=null && !SelectingHand &&
@@ -487,6 +498,8 @@ internal sealed partial class Advisor
             return;
         }
         openChoices.Add(action,pending);
+        if(pending.HasChoiceSequence)
+        {battleRecord=null;nextHud=0;}
         action.BeforePausedForPlayerChoice+=OnChoiceWaiting;
         action.AfterFinished+=FinishChoice;
         action.BeforeCancelled+=FinishChoice;
@@ -520,7 +533,7 @@ internal sealed partial class Advisor
     {
         if(s.Waiting)return;
         s.Waiting=true;nextChoicePaint=0;nextHud=0;battleRecord=null;
-        s.ActiveRecommendations=s.AutoMenus??(s.Display!=null?s.Choices:System.Array.Empty<KernelChoice>());
+        s.ActiveRecommendations=s.AutoMenus??(s.Display!=null || s.PresentationPlan!=null?s.Choices:System.Array.Empty<KernelChoice>());
     }
     private long nextChoicePaint;
     private void RefreshChoice()
@@ -588,7 +601,7 @@ internal sealed partial class Advisor
             }
             if(s.KeepsBetterRoute(answer?.Route))answer=null;
             var choices=answer?.Route?.HasVerifiedRoute==true?answer.Choices:
-                s.Rendered?.Ending?.Verified==true?HandChoiceProbe.FirstChoices(s.Rendered):s.Display!=null?s.Choices:System.Array.Empty<KernelChoice>();
+                s.Rendered?.Ending?.Verified==true?HandChoiceProbe.FirstChoices(s.Rendered):s.Display!=null || s.PresentationPlan!=null?s.Choices:System.Array.Empty<KernelChoice>();
             if(!s.Accepts(choices))choices=System.Array.Empty<KernelChoice>();
             s.ActiveRecommendations=choices;
 
@@ -608,7 +621,7 @@ internal sealed partial class Advisor
     private void FinishChoice(GameAction action)
     {
         if(!openChoices.Remove(action,out var s))return;
-        if(s.Waiting)battleRecord=null;
+        if(s.Waiting || s.HasChoiceSequence)battleRecord=null;
         action.BeforePausedForPlayerChoice-=OnChoiceWaiting;action.AfterFinished-=FinishChoice;action.BeforeCancelled-=FinishChoice;
         // Cross-player potion choices can outlive the throwing player's action.
         bool branched=s.Potion!=null && action.State==GameActionState.Finished;

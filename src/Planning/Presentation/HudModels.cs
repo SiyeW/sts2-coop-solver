@@ -223,10 +223,15 @@ internal sealed record HudPotionPrompt(ulong Actor,ulong Chooser,HudName? Potion
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     bool BeforeCombatActions=false,uint? NativeChoiceId=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    HudPick[]? FollowingPicks=null)
+    HudPick[]? FollowingPicks=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    HudPick[]? QueuedPicks=null)
 {
     internal string? Text()
     {
+        // A receipt can arrive several frames before the next selector opens.
+        // Queued picks are display-only, never a contract for native input.
+        if(QueuedPicks!=null)return string.Join(Ui.Text("ui.086"),QueuedPicks.Select(p=>p.Text(p.Seat)));
         if(Cards==null)return null;
         var current=HudPick.Selection(Cards,Discard?HudChoiceIntent.Discard:HudPick.Describe(Contract));
         if(FollowingPicks is not {Length:>0})return current;
@@ -247,7 +252,7 @@ internal sealed record HudPotionMenu(int Round,HudSeat[] Party,HudPotionPrompt[]
         var verified=new List<HudPotionPrompt>();
         foreach(var prompt in Prompts)
         {
-            if(prompt.Chooser!=chooser){verified.Add(prompt);continue;}
+            if(prompt.Chooser!=chooser || prompt.QueuedPicks!=null){verified.Add(prompt);continue;}
             if(prompt.Contract is not {} contract || contract.Owner!=chooser)
             {verified.Add(prompt with {Cards=null,Contract=null});continue;}
             ChoiceLayout.Attach(contract,prompt.Layout);
@@ -260,8 +265,8 @@ internal sealed record HudPotionMenu(int Round,HudSeat[] Party,HudPotionPrompt[]
     internal static bool Same(HudPotionMenu? left,HudPotionMenu? right)=>ReferenceEquals(left,right) ||
         left!=null && right!=null && left.Round==right.Round && left.Party.SequenceEqual(right.Party) &&
         left.Prompts.Length==right.Prompts.Length && left.Prompts.Zip(right.Prompts).All(pair=>
-            (pair.First with {Cards=null,Contract=null,Layout=null,FollowingPicks=null})==
-            (pair.Second with {Cards=null,Contract=null,Layout=null,FollowingPicks=null}) &&
+            (pair.First with {Cards=null,Contract=null,Layout=null,FollowingPicks=null,QueuedPicks=null})==
+            (pair.Second with {Cards=null,Contract=null,Layout=null,FollowingPicks=null,QueuedPicks=null}) &&
             pair.First.Contract?.Timing==pair.Second.Contract?.Timing && pair.First.Text()==pair.Second.Text());
 
     internal Dictionary<int,int> StartedSteps(IEnumerable<(int Step,HudMove? Move)> moves,HudSeat[] seats,
@@ -272,7 +277,7 @@ internal sealed record HudPotionMenu(int Round,HudSeat[] Party,HudPotionPrompt[]
         for(int i=0;i<Prompts.Length;i++)
         {
             var prompt=Prompts[i];
-            if(prompt.Cards==null)continue;
+            if(prompt.Cards==null && prompt.QueuedPicks==null)continue;
             var matched=actions.Where(action=>!steps.ContainsKey(action.Step) && prompt.Matches(action.Move,seats)).ToArray();
             int pending=progress?.Round==Round?progress.PendingChoiceSteps?
                 .FirstOrDefault(step=>matched.Any(action=>action.Step==step),-1)??-1:-1;

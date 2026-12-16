@@ -16,6 +16,32 @@ internal static class SearchWorkerClient
     internal static long PackedBytes(Guid layout)
         =>Volatile.Read(ref current)?.PackedBytes(layout)??0;
 
+    // Run on the planning dispatcher. A hash hit is only a candidate:
+    // require a complete native replay against the actual new position.
+    internal static InteractiveSearch.Line? BranchWin(PackedGameplaySearch.Input input,CoopBots.Kernel.KernelSession board)
+    {
+        if(input.Battle==null || input.Policy.RequiredFirst!=null || input.Policy.RootChoiceFilter!=null ||
+            Volatile.Read(ref current) is not {Active:true} connection)return null;
+        try
+        {
+            var result=connection.BranchWin(input);
+            if(result?.CombatOutcome!=CoopBots.Kernel.ReferenceHot.HotCombatOutcome.Victory)return null;
+            var line=PackedRouteReplay.Convert(board,result,out var failure);
+            bool accepted=failure==null && line is {Ending:{Verified:true,Victory:true},Risks.Length:0};
+            if(Environment.GetEnvironmentVariable("COOP_BATCH_EVENTS")!=null)
+                RouteTrace.Write("branch_win",new {accepted,failure,steps=line?.Steps.Length});
+            return accepted?line:null;
+        }
+        catch(Exception error) when(error is not OutOfMemoryException)
+        {
+            RouteTrace.Write("branch_win_rejected",new {reason=error.GetBaseException().Message});
+            return null;
+        }
+    }
+
+    internal static int CountRetained(PackedGameplaySearch.Input input,CancellationToken stop)
+        =>Volatile.Read(ref current) is {Active:true} connection?connection.CountRetained(input,stop):0;
+
     internal static void UpdateMemory(Wire.Memory memory,Action<bool>? complete=null)
     {
         var worker=Volatile.Read(ref current);
@@ -53,6 +79,12 @@ internal static class SearchWorkerClient
             if(ExecutionContext.IsFlowSuppressed())thread.Start();
             else using(ExecutionContext.SuppressFlow())thread.Start();
         }
+
+        internal CoopBots.Kernel.ReferenceHot.SolverResult? BranchWin(PackedGameplaySearch.Input input)
+            =>worker.BranchWin(input);
+
+        internal int CountRetained(PackedGameplaySearch.Input input,CancellationToken stop)
+            =>worker.CountRetained(input,stop);
 
         internal long PackedBytes(Guid layout)
             =>Volatile.Read(ref footprints).FirstOrDefault(item=>item.Layout==layout)?.Bytes??0;

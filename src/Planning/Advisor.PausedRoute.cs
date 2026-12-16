@@ -54,8 +54,43 @@ internal sealed partial class Advisor
     private bool pausedRouteRead;
     private SeedRoute? checkedOpeningSeed;
 
+    // A paused root may already have a verified suffix, independently of the
+    // worker graph. Count the graph once per position, even in that case.
+    private sealed class PausedWork
+    {
+        internal readonly System.Threading.CancellationTokenSource Stop=new();
+        internal readonly PackedGameplaySearch.Input? Input;
+        internal volatile int Count=-1;
+
+        internal PausedWork(SimulationMeter position,PackedGameplaySearch.Input? input)
+        {
+            Input=input;
+            if(input==null){Count=0;return;}
+            var token=Stop.Token;
+            System.Threading.Tasks.Task.Run(()=>{
+                try
+                {
+                    int inherited=SearchWorkerClient.CountRetained(input,token);
+                    token.ThrowIfCancellationRequested();
+                    // The meter belongs to this position, including after resume.
+                    position.ObserveInherited(inherited);
+                    Count=inherited;
+                }
+                catch(OperationCanceledException) when(token.IsCancellationRequested){}
+                catch(Exception error) when(error is not OutOfMemoryException)
+                {
+                    Count=0;
+                    RouteTrace.Write("paused_count_error",new {error=error.Message});
+                }
+            },token);
+        }
+    }
+    private PausedWork? pausedWork;
+
     private void CancelPausedRoute()
     {
+        pausedWork?.Stop.Cancel();
+        pausedWork=null;
         if(pausedRoute!=null)pausedRoute.Cancelled=true;
         pausedRoute=null;pausedRouteRead=false;
         checkedOpeningSeed=null;
@@ -63,7 +98,12 @@ internal sealed partial class Advisor
 
     private void UpdatePausedRoute()
     {
-        if(root==null || capturedWitness==null || savedResult?.Ending?.Verified==true)return;
+        if(root==null || capturedWitness==null)return;
+        var suffix=pendingSuffix??(pendingCheckVisible?shownLine:null);
+        if(!ReferenceEquals(boundRoot,root) && pausedWork==null)
+            pausedWork=new(meter,PackedGameplaySearch.Capture(board,root,suffix,memory:owner?.Memory,
+                battle:owner?.packedBattle,retainedOnly:true));
+        if(savedResult?.Ending?.Verified==true)return;
         if(pausedRouteRead)
         {
             // The opening worker can find a continuation after the live
@@ -74,14 +114,14 @@ internal sealed partial class Advisor
             checkedOpeningSeed=seed;
             int used=battle.MatchedPrefix(position,seed);
             if(used<0 || used>=seed.Steps.Length)return;
-            CancelPausedRoute();
+            // Only the seed changed. Keep the same root count and packed input.
+            pausedRoute=null;
+            pausedRouteRead=false;
         }
         if(pausedRoute==null)
         {
             checkedOpeningSeed=owner?.exchange?.OpeningRoute;
-            var suffix=pendingSuffix??(pendingCheckVisible?shownLine:null);
-            var packed=PackedGameplaySearch.Capture(board,root,suffix,memory:owner?.Memory,
-                battle:owner?.packedBattle,retainedOnly:true);
+            var packed=pausedWork?.Input;
             pausedRoute=new PausedRoute(root,suffix,owner?.exchange,livePosition,owner?.SeedDirectory,capturedWitness,
                 earlyOpeningSeed??owner?.localRoutes?.ForPosition(capturedWitness)?.Seed,packed);
         }
@@ -170,6 +210,11 @@ internal sealed partial class Advisor
                 },()=>OrderConfirmed=true))yield return tick;
             }
             if(RequestedSuffixVerified && Result?.Ending is {Verified:true})yield break;
+            if(Packed!=null && SearchWorkerClient.BranchWin(Packed,board) is {} cached)
+            {
+                Keep(cached,board);
+                yield return true;
+            }
             if(position!=null && battle!=null)
             {
                 int seen=0;

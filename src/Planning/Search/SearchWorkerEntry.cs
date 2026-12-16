@@ -143,22 +143,60 @@ internal static class SearchWorkerEntry
                     entry=(command.Battle,new Layout(root,command.MemoryLimit));
                     graphs.Add(command.Layout,entry);
                 }
-                var basis=entry.Layout.Basis;
-                if(root.RootCold?.Team is {} team)
-                {
-                    var rebound=basis.RootCold?.Team is {} prior?team.RebindEquivalentRules(prior):null;
-                    if(rebound==null)throw new InvalidDataException("Party rules changed for a retained search");
-                    var state=root.RootState;
-                    var rules=rebound.ReadForSearch(ref state,out var cold);
-                    root=new(rules,state,cold);
-                }
-                else if(Hot.HotRuleLayout.FirstDifference(basis.Rules,root.Rules)==null)
-                    root=root with {Rules=basis.Rules};
-                else throw new InvalidDataException("Rules changed for a retained search");
+                root=BindRules(entry.Layout.Basis,root);
                 entry.Layout.SetLimit(command.MemoryLimit);
                 Interlocked.Increment(ref entry.Layout.Active);
                 return(entry.Layout,root);
             }
+        }
+
+        private static Hot.HotRootBundle BindRules(Hot.HotRootBundle basis,Hot.HotRootBundle root)
+        {
+            if(root.RootCold?.Team is {} team)
+            {
+                var rebound=basis.RootCold?.Team is {} prior?team.RebindEquivalentRules(prior):null;
+                if(rebound==null)throw new InvalidDataException("Party rules changed for a retained search");
+                var state=root.RootState;
+                var rules=rebound.ReadForSearch(ref state,out var cold);
+                root=new(rules,state,cold);
+            }
+            else if(Hot.HotRuleLayout.FirstDifference(basis.Rules,root.Rules)==null)
+                root=root with {Rules=basis.Rules};
+            else throw new InvalidDataException("Rules changed for a retained search");
+            return root;
+        }
+
+        internal Hot.SolverResult? BranchWin(PackedGameplaySearch.Input input)
+        {
+            if(input.Battle is not {} battle)return null;
+            Layout layout;
+            lock(graphsGate)
+            {
+                if(!graphs.TryGetValue(battle.LayoutId,out var entry) || entry.Battle!=battle.BattleId ||
+                    entry.Layout.Retired)return null;
+                layout=entry.Layout;
+            }
+            var bundle=BindRules(layout.Basis,input.Root.HotRoot);
+            return layout.Graph.FindWin(input.Root,input.Names,input.Damage,input.Policy,bundle);
+        }
+
+        // Use exactly the same reachable-edge accounting as an active root.
+        // Never create a layout, start the solver or take a search lease here.
+        internal int CountRetained(PackedGameplaySearch.Input input,CancellationToken stop)
+        {
+            if(input.Battle is not {} battle)return 0;
+            Layout layout;
+            lock(graphsGate)
+            {
+                if(!graphs.TryGetValue(battle.LayoutId,out var entry) || entry.Battle!=battle.BattleId ||
+                    entry.Layout.Retired)return 0;
+                layout=entry.Layout;
+            }
+            stop.ThrowIfCancellationRequested();
+            var root=BindRules(layout.Basis,input.Root.HotRoot);
+            var reader=layout.Graph.Open(record:false);
+            reader.CountRetained(root,stop);
+            return reader.InheritedTransitions;
         }
 
         private Wire.Message Ask(long id,Job job,Wire.Message request)

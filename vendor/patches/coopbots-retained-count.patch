@@ -1,0 +1,183 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotExecutionGraph.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotExecutionGraph.cs
+@@ -182,6 +182,7 @@
+         internal HotHash128 Hash { get; } = hash;
+         internal HotTeamState.ContinuationKey? Continuation { get; } = cold?.Team?.GetContinuationKey();
+         internal long Bytes;
++        internal long Serial;
+         internal LinkedListNode<Parent>? Retention;
+         internal Parent? NextCollision;
+         internal ImageId Image { get; } = packed;
+@@ -197,7 +198,8 @@
+         internal HotChoiceSelection[] Choices;
+         internal ImageId Image;
+         internal HotColdSidecar? Cold;
+-        internal HotHash128? ChildHash;
++        internal HotHash128 ChildHash;
++        internal long MatchedSerial;
+         internal ushort RootPotionBit;
+         internal int Next;
+     }
+@@ -261,9 +263,33 @@
+     }
+     private readonly EdgePool pool=new();
+ 
++    // Monotonic IDs, not pool slots. Gaps from eviction or another branch
++    // cost no storage for untouched pages. Each reader owns its own bits.
++    private sealed class SeenIds
++    {
++        private readonly Dictionary<long,ulong[]> pages=new();
++        internal int Count {get;private set;}
++        internal SeenIds(long[] initial)
++        {
++            foreach(long id in initial)Add(id);
++        }
++        internal void Clear(){pages.Clear();Count=0;}
++        internal bool Add(long id)
++        {
++            long page=id>>12;
++            if(!pages.TryGetValue(page,out var bits))pages.Add(page,bits=new ulong[64]);
++            ref ulong word=ref bits[(int)(id>>6)&63];
++            ulong mask=1UL<<((int)id&63);
++            if((word&mask)!=0)return false;
++            word|=mask;
++            Count++;
++            return true;
++        }
++    }
++
+     internal sealed class Reader(HotExecutionGraph graph,long search,bool record,long[] retainedRootWork)
+     {
+-        private readonly HashSet<long> inherited = new(retainedRootWork);
++        private readonly SeenIds inherited = new(retainedRootWork);
+         private readonly object frontierGate=new();
+         private Func<long>? trimFrontier;
+         private bool betweenWaves;
+@@ -332,7 +358,7 @@
+             var hash=HotHash.ComputeHash(packed,cold);
+             var start=FindReplayParent(root.Rules,hash,packed,cold);
+             var pending=new Stack<Parent>();
+-            var visited=new HashSet<Parent>();
++            var visited=new SeenIds([]);
+             for(int attempt=0;attempt<2;attempt++)
+             {
+                 long revision;
+@@ -343,7 +369,7 @@
+                     revision=graph.evictionRevision;
+                 }
+                 pending.Clear();visited.Clear();
+-                pending.Push(start);visited.Add(start);
++                pending.Push(start);visited.Add(start.Serial);
+                 int scanned=0;
+                 while(pending.TryPop(out var parent))
+                 {
+@@ -358,10 +384,20 @@
+                             ref var edge=ref graph.pool.At(id);
+                             if(edge.Search>=search)continue;
+                             inherited.Add(edge.Id);
+-                            var childHash=edge.ChildHash??=HotHash.ComputeHash(graph.DecodeImage(edge.Image),edge.Cold,includeTeamPotionAccounting:false);
+-                            if(graph.parents.TryGetValue(childHash,out var candidates) &&
+-                                graph.Find(candidates,graph.DecodeImage(edge.Image),edge.Cold) is {} child && visited.Add(child))
+-                                pending.Push(child);
++                            if(edge.MatchedSerial<0)
++                            {
++                                edge.ChildHash=HotHash.ComputeHash(graph.DecodeImage(edge.Image),edge.Cold,includeTeamPotionAccounting:false);
++                                edge.MatchedSerial=0;
++                            }
++                            var childHash=edge.ChildHash;
++                            if(!graph.parents.TryGetValue(childHash,out var candidates))continue;
++                            // Skip comparison only for the very same verified parent.
++                            // Hash collisions and recycled slots still require equality.
++                            var child=edge.MatchedSerial==candidates.Serial ? candidates :
++                                graph.FindEncoded(candidates,edge.Image,edge.Cold);
++                            if(child==null)continue;
++                            edge.MatchedSerial=child.Serial;
++                            if(visited.Add(child.Serial))pending.Push(child);
+                         }
+                     }
+                 }
+@@ -395,10 +431,10 @@
+ 
+         internal void RecordCommitted(HotRules rules, HotHash128 parentHash, ReadOnlySpan<byte> parentPacked,
+             HotColdSidecar? parentCold, HotAction action, ReadOnlySpan<HotChoiceSelection> choices,
+-            ReadOnlySpan<byte> childPacked, HotColdSidecar? childCold, HotTeamState? teamBeforeCosts, bool isRoot)
++            HotHash128 childHash, ReadOnlySpan<byte> childPacked, HotColdSidecar? childCold, HotTeamState? teamBeforeCosts, bool isRoot)
+         {
+             if (record)
+-                graph.Save(rules,parentHash,parentPacked,parentCold,action,choices,search,childPacked,childCold,teamBeforeCosts,isRoot);
++                graph.Save(rules,parentHash,parentPacked,parentCold,action,choices,search,childHash,childPacked,childCold,teamBeforeCosts,isRoot);
+         }
+ 
+         internal HotStepResult Step(Parent parent, ref CombatHotState state, ref HotColdSidecar? cold,
+@@ -467,6 +503,21 @@
+         => cold?.Team is {HasPotionAccounting:true}
+             ? HotHash.ComputeHash(packed,cold,includeTeamPotionAccounting:false) : exact;
+ 
++    // This graph has one deterministic lossless encoding. Compare the
++    // encoded bytes under the same gate as the lookup; no scratch unpack.
++    private Parent? FindEncoded(Parent group,ImageId image,HotColdSidecar? cold)
++    {
++        var encoded=pages[image.Page-1]!.Read(image.Slot);
++        for(Parent? parent=group;parent!=null;parent=parent.NextCollision)
++        {
++            var other=parent.Image;
++            if((image==other || encoded.SequenceEqual(pages[other.Page-1]!.Read(other.Slot))) &&
++                HotColdSidecar.StructuralEquals(cold,parent.Cold,includeTeamPotionAccounting:false))
++                return parent;
++        }
++        return null;
++    }
++
+     private Parent? Find(Parent group, ReadOnlySpan<byte> packed, HotColdSidecar? cold)
+     {
+         for (Parent? parent=group; parent!=null; parent=parent.NextCollision)
+@@ -603,7 +654,7 @@
+ 
+     private void Save(HotRules activeRules, HotHash128 parentHash, ReadOnlySpan<byte> parentPacked,
+         HotColdSidecar? parentCold, HotAction action, ReadOnlySpan<HotChoiceSelection> choices, long search,
+-        ReadOnlySpan<byte> childPacked, HotColdSidecar? childCold, HotTeamState? teamBeforeCosts, bool isRoot)
++        HotHash128 childHash, ReadOnlySpan<byte> childPacked, HotColdSidecar? childCold, HotTeamState? teamBeforeCosts, bool isRoot)
+     {
+         if (!ReferenceEquals(rules, activeRules))
+             return;
+@@ -614,14 +665,15 @@
+             var parent = group == null ? null : Find(group,parentPacked,parentCold);
+             long charge=childPacked.Length+144+choices.Length*16L+EstimateColdBytes(childCold,teamBeforeCosts);
+             if (parent==null)
+-                charge+=parentPacked.Length+264+EstimateColdBytes(parentCold);
++                charge+=parentPacked.Length+272+EstimateColdBytes(parentCold);
+             long cacheLimit = retentionLimit?.Invoke() ?? ByteLimit;
+             if (charge>cacheLimit-bytes)
+                 return;
+ 
+             if (parent==null)
+             {
+-                parent=new Parent(parentHash,SharePacked(parentPacked),parentCold);
++                // The first edge ID is never recycled, even after eviction.
++                parent=new Parent(parentHash,SharePacked(parentPacked),parentCold){Serial=nextEdge+1};
+                 parent.Retention=retentionOrder.AddLast(parent);
+                 // The common case needs no separate list or backing array.
+                 parent.NextCollision=group;
+@@ -650,7 +702,10 @@
+             ushort rootPotionBit=action.Kind==HotActionKind.UsePotion && parentCold?.Team is {} actorTeam
+                 ? actorTeam.RootPotionBit(action) : (ushort)0;
+             int added=pool.Add(new Edge{Id=++nextEdge,Choices=choices.ToArray(),Image=SharePacked(childPacked),
+-                Cold=childCold,Search=search,RootPotionBit=rootPotionBit});
++                Cold=childCold,Search=search,RootPotionBit=rootPotionBit,
++                // Solo admission already hashed this exact image. Team replay
++                // strips potion accounting, so compute that hash lazily once.
++                ChildHash=childHash,MatchedSerial=childCold?.Team==null?0:-1});
+             if(tail==0)parent.Actions.Add(action,added);
+             else pool.At(tail).Next=added;
+             parent.Bytes+=charge;
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotParallelExpander.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotParallelExpander.cs
+@@ -657,7 +657,7 @@
+                     var selections = staged.ChoiceCount == 0 ? default
+                         : ws.StagedChoices.AsSpan(staged.ChoiceOffset,staged.ChoiceCount);
+                     recorder.RecordCommitted(rules,parentNode.Hash,mainStateArena.GetSpan(parentNode.StateHandle),
+-                        parentNode.Cold,staged.Action,selections,stagedBytes,staged.Cold,staged.TeamBeforeCosts,
++                        parentNode.Cold,staged.Action,selections,staged.Hash,stagedBytes,staged.Cold,staged.TeamBeforeCosts,
+                         parentNode.ParentId<0);
+                 }
+ 

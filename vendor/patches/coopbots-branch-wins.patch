@@ -1,0 +1,180 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotExecutionGraph.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotExecutionGraph.cs
+@@ -6,6 +6,98 @@
+ /// </summary>
+ internal sealed class HotExecutionGraph(HotRules rules, Func<long> byteLimit, Func<long>? retentionLimit = null)
+ {
++    // One immutable action trace per improving victory, shared by all
++    // positions on that path. No arena nodes or game objects survive.
++    private sealed class WinTrace(HotAction[] actions,HotChoiceSelection[][] choices,HotRouteKey rank,long charge)
++    {
++        internal readonly HotAction[] Actions=actions;
++        internal readonly HotChoiceSelection[][] Choices=choices;
++        internal readonly HotRouteKey Rank=rank;
++        internal readonly long Charge=charge;
++        internal int References;
++    }
++    private readonly record struct WinHint(WinTrace Trace,int Offset);
++    private readonly object hintGate=new();
++    private readonly Dictionary<HotHash128,WinHint> hints=new();
++    private readonly Queue<HotHash128> shallow=new(),deep=new();
++    private long hintBytes;
++
++    private void Forget(HotHash128 board)
++    {
++        if(!hints.Remove(board,out var old))return;
++        hintBytes-=192;
++        if(--old.Trace.References==0)hintBytes-=old.Trace.Charge;
++    }
++
++    private void RememberWin(HotNodeArena arena,int id,in HotRouteKey rank,in HotSearchPolicy policy)
++    {
++        if(!rank.Won)return;
++        long limit=Math.Min(4L<<20,ByteLimit/128);
++        if(limit<65536)return;
++        lock(hintGate)
++        {
++            WinTrace? trace=null;
++            int depth=0;
++            for(int cursor=id;cursor>=0 && depth<512;)
++            {
++                var step=arena.Path(cursor);
++                if(step.ParentId<0)return;
++                cursor=step.ParentId;
++                depth++;
++                var parent=arena.Path(cursor);
++                var board=parent.Hash;
++                // Rollout steps can have no packed state. Keep their actions
++                // in the trace but never merge them on a default hash.
++                if(board==default)continue;
++                bool exists=hints.TryGetValue(board,out var known);
++                if(exists && !HotRouteQuality.IsBetter(rank,known.Trace.Rank,policy))continue;
++                if(trace==null)
++                {
++                    var path=HotPlanMaterializer.CaptureTrace(arena,id);
++                    long charge=256+16L*path.Actions.Length;
++                    foreach(var picks in path.Choices)
++                        if(picks.Length>0)charge+=32+8L*picks.Length;
++                    if(charge>limit/2)return;
++                    trace=new(path.Actions,path.Choices,rank,charge);
++                }
++                int offset=trace.Actions.Length-depth;
++                if(exists)Forget(board);
++                else (offset<=2?shallow:deep).Enqueue(board);
++                if(trace.References++==0)hintBytes+=trace.Charge;
++                hints[board]=new(trace,offset);
++                hintBytes+=192;
++                // Reclaim older deep positions first, reserving space for
++                // the choices most likely to be played on the next turn.
++                while(hintBytes>limit)
++                {
++                    var queue=deep.Count>0 && shallow.Count<=512 ? deep : shallow;
++                    Forget(queue.Dequeue());
++                }
++            }
++        }
++    }
++
++    internal SolverResult? FindWin(CombatRootSnapshot root,SolverDisplayNames names,BattleDamageSnapshot damage,
++        SearchPolicySnapshot policy,HotRootBundle bundle)
++    {
++        var state=bundle.RootState;
++        var cold=bundle.RootCold;
++        HotStatePacker.CanonicalizeForPack(ref state,ref cold);
++        byte[] packed=new byte[HotStatePacker.ComputePackedSize(in state)];
++        HotStatePacker.Pack(ref state,ref cold,packed,canonicalize:false,rules:bundle.Rules);
++        var hash=HotHash.ComputeHash(packed,cold);
++        WinHint hint;
++        lock(hintGate)if(!hints.TryGetValue(hash,out hint))return null;
++        var trace=hint.Trace;
++        var rank=trace.Rank;
++        var costs=HotPotionPolicy.BuildRootSlotCosts(root,in state,bundle.Rules,policy.PotionStrategy.Thresholds);
++        var hot=new HotSearchPolicy(root,damage,policy,bundle.Rules,in state,costs);
++        var metrics=default(HotMaterializeMetrics) with {SearchedTurns=Math.Max(1,rank.CombatEndedTurn-root.StartTurnNumber+1)};
++        return HotPlanMaterializer.MaterializeFromSteps(root,names,damage,policy,bundle,in hot,costs,
++            trace.Actions.AsSpan(hint.Offset),new ArraySegment<HotChoiceSelection[]>(trace.Choices,hint.Offset,
++                trace.Actions.Length-hint.Offset),in rank,in metrics);
++    }
++
+     private readonly object gate = new();
+     private readonly Dictionary<HotHash128, Parent> parents = [];
+     private readonly LinkedList<Parent> retentionOrder = [];
+@@ -15,9 +107,9 @@
+     private long nextSearch,nextEdge,evictionRevision;
+     private Parent? liveRoot;
+ 
+-    internal long PackedBytes => Interlocked.Read(ref bytes)+Interlocked.Read(ref activeFrontierBytes);
+-
+-    internal long RetainedBytes => Interlocked.Read(ref bytes);
++    internal long PackedBytes => Interlocked.Read(ref hintBytes)+Interlocked.Read(ref bytes)+Interlocked.Read(ref activeFrontierBytes);
++
++    internal long RetainedBytes => Interlocked.Read(ref hintBytes)+Interlocked.Read(ref bytes);
+     private long ByteLimit => byteLimit();
+     internal Reader Open(bool record = true) => Open([],record);
+     internal Reader Open(long[] retainedRootWork, bool record = true)
+@@ -128,6 +220,16 @@
+                 parent.Actions.Clear();
+             }
+             bytes-=removed;
++            if(removed<target)
++            {
++                lock(hintGate)
++                {
++                    long before=hintBytes;
++                    while(removed+before-hintBytes<target && (deep.Count!=0 || shallow.Count!=0))
++                        Forget((deep.Count!=0?deep:shallow).Dequeue());
++                    removed+=before-hintBytes;
++                }
++            }
+             return removed;
+         }
+     }
+@@ -341,6 +443,10 @@
+         {
+             long previous=Interlocked.Exchange(ref frontierBytes,current);
+             if(previous!=current)Interlocked.Add(ref graph.activeFrontierBytes,current-previous);
++        }
++        internal void RememberWin(HotNodeArena arena,int id,in HotRouteKey rank,in HotSearchPolicy policy)
++        {
++            if(record)graph.RememberWin(arena,id,rank,policy);
+         }
+         internal bool Records => record;
+         internal long ReusedCalls => Interlocked.Read(ref reused);
+@@ -667,7 +773,7 @@
+             if (parent==null)
+                 charge+=parentPacked.Length+272+EstimateColdBytes(parentCold);
+             long cacheLimit = retentionLimit?.Invoke() ?? ByteLimit;
+-            if (charge>cacheLimit-bytes)
++            if (charge>cacheLimit-bytes-hintBytes)
+                 return;
+ 
+             if (parent==null)
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotRouteQuality.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotRouteQuality.cs
+@@ -123,6 +123,7 @@
+     public readonly bool CanStopAtHpTarget;
+     public readonly bool IncludeTurnSetup;
+     internal readonly HotOpeningMenu[]? OpeningMenus;
++    internal readonly HotExecutionGraph.Reader? WinReader;
+     internal readonly HotAction? RequiredFirst;
+     internal readonly HotRootChoiceFilter? RootChoiceFilter;
+     internal readonly Action<string>? ObserveCapacityFailure;
+@@ -160,6 +161,7 @@
+         in CombatHotState rootState,
+         short[] rootSlotStrategicCosts,Func<HotNodeArena,int,HotRouteKey,bool>? validateTerminal=null)
+     {
++        WinReader=policy.RetainedExecution;
+         this.validateTerminal=validateTerminal;
+         ObserveBranchFailure=policy.ObserveBranchFailure;
+         ConfiguredPotionPolicy = policy.PotionPolicy;
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs
+@@ -2575,6 +2575,8 @@
+ 
+             bool improves=!hasVictory || HotRouteQuality.IsBetter(in key,in bestVictoryKey,in hotPolicy,includeOptionalPotionCost:true);
+             if(improves && !hotPolicy.AcceptTerminal(nodeArena,nid,in key))continue;
++            if((node.Flags & HotNodeFlags.HasRisk)==0)
++                hotPolicy.WinReader?.RememberWin(nodeArena,nid,in key,in hotPolicy);
+             alternatives?.Observe(nodeArena,nid,in node,in key,in hotPolicy,verified:improves);
+             if(improves)
+             {

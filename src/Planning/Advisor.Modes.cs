@@ -164,7 +164,13 @@ internal sealed partial class Advisor
         exchange?.PublishOpening(savedResult?.Seed);
         pendingSuffix=TakeOpeningRoute(live,root!);
         FreezeOpeningInput(live);
-        meter=new();if(retained!=null)meter.Retain(retained.Visits);
+        meter=new();
+        if(retained!=null)
+        {
+            meter.Retain(retained.Visits);
+            // Retained work predates this battle's fresh meter and its memory samples.
+            liveHistory.Record(retained,retained.Visits,null,null);
+        }
         nextHud=0;
     }
 

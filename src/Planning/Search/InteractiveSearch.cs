@@ -286,6 +286,12 @@ internal sealed class InteractiveSearch
                 if (retained.PackedResult!=null && requestedSuffixVerified && line.PackedResult == request.Suffix?.PackedResult)
                     line = line with { PackedResult = continuation };
             }
+            if(request.Follow && line?.Ending?.Victory!=true &&
+                SearchWorkerClient.BranchWin(input,request.Root) is {} cached)
+            {
+                Consider(cached);
+                OfferPackedOption(request.Root,cached);
+            }
             // A suspended partial wave still owns its working set. Let it
             // finish to a trimmable boundary, respecting pause and cancellation.
             var lease=new PackedWorkLease(request.Follow,

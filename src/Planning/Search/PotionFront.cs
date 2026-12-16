@@ -11,7 +11,7 @@ internal sealed record PotionCost(int Loss,int Deaths,int Theft,SpentPotion[] Bo
 {
     public int[]? SeatLoss {get;init;}
     public int? EnemyHp {get;init;}
-    internal int Metric=>EnemyHp??Cost;
+    internal int Metric=>EnemyHp??(Goal==null?Loss:Cost);
     public int Cost=>Loss-VictoryReturn;
     internal int Count=>Bottles.Length;
     internal string Key=>(Goal==null?"":$"goal:{Goal.Kind}:{Goal.Lost}:{Goal.Escaped}/")+string.Join("/",Bottles.Select(b=>$"{b.Seat}:{b.Id}"));
@@ -37,7 +37,7 @@ internal sealed record PotionCost(int Loss,int Deaths,int Theft,SpentPotion[] Bo
     {
         if(EnemyHp.HasValue!=other.EnemyHp.HasValue)return !EnemyHp.HasValue;
         if(EnemyHp.HasValue)return Count<other.Count && Metric<=other.Metric;
-        if(Goal==null && other.Goal==null)return Tier(other)<0 || Tier(other)==0 && Count<other.Count && Cost<=other.Cost;
+        if(Goal==null && other.Goal==null)return Tier(other)<0 || Tier(other)==0 && Count<other.Count && Loss<=other.Loss;
         if(Goal==null || other.Goal==null || Goal.Kind!=other.Goal.Kind)return false;
         int objective=Goal.CompareLoss(other.Goal);
         return Deaths<other.Deaths || Deaths==other.Deaths && objective<=0 && Count<=other.Count && Cost<=other.Cost &&

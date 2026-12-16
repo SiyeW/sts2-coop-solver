@@ -1,0 +1,28 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotParallelExpander.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotParallelExpander.cs
+@@ -650,9 +650,9 @@
+                 };
+ 
+                 int childNodeId = nodeArena.AddNode(in childNode);
+-                // Solo end-turn lookahead executes split phases, outside Step.
+-                if (isOngoing && ws.RetainedExecution is { Records:true } recorder &&
+-                    (staged.Action.Kind != HotActionKind.EndTurn || parentNode.Cold?.Team != null))
++                // Include solo round boundaries in reachability. These links
++                // are counted but never replayed as a single engine step.
++                if (isOngoing && ws.RetainedExecution is { Records:true } recorder)
+                 {
+                     var selections = staged.ChoiceCount == 0 ? default
+                         : ws.StagedChoices.AsSpan(staged.ChoiceOffset,staged.ChoiceCount);
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotExecutionGraph.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotExecutionGraph.cs
+@@ -405,6 +405,10 @@
+             HotRules rules, HotExecScratch scratch, HotAction action, ReadOnlySpan<HotChoiceSelection> choices,
+             bool reuseCurrent=false)
+         {
++            // Solo turn lookahead uses split phases, so its committed child
++            // only links the retained graph for traversal, not replay.
++            if (action.Kind==HotActionKind.EndTurn && parent.Cold?.Team==null)
++                return HotCombatEngine.Step(ref state, ref cold, rules, scratch, action, choices);
+             Edge found = default;
+             ReadOnlySpan<byte> decoded=default;
+             lock (graph.gate)

@@ -54,9 +54,75 @@ internal sealed partial class Advisor
         :Array.Empty<OpeningResult>();
 
     private readonly List<(OpeningResult Route,PausedRoute Job)> potionReplays=new();
+    private readonly Dictionary<OpeningResult,int> nextPotionStep=new(ReferenceEqualityComparer.Instance);
+    private (OpeningResult Source,PausedRoute Job)? omittedPotion;
+    private object? checkedPotionRows;
+
+    // Only deliberate uses have a step to omit. Automatic revivals are outcomes:
+    // let the game trigger them again, then compare the complete per-seat ledger.
+    private static bool NoExtraResources(OpeningResult prior,OpeningResult candidate)
+    {
+        static IEnumerable<string> Items(OpeningResult route)
+        {
+            foreach(var step in route.Seed!.Steps)
+                if(step.Slot>=0)yield return $"{step.Seat}:use:{step.Id}";
+            foreach(var seat in route.Hud!.Party)
+            {
+                if(seat.DiesAtEnd)yield return $"{seat.Id}:dead";
+                foreach(var e in DeathSaves.Events(route.Hud.Rounds,seat.Id))
+                    yield return $"{seat.Id}:revive:{e.Potion}:{e.Source}";
+            }
+        }
+        return AllowedItems(Items(prior),Items(candidate));
+    }
+
+    private void CheckPotionUses()
+    {
+        if(omittedPotion is {} pending)
+        {
+            var (previous,job)=pending;
+            if(!job.Done)return;
+            omittedPotion=null;
+            if(ReferenceEquals(job.Root,root) && job.Result is {Ending:{Verified:true,Victory:true},Risks.Length:0} line &&
+                potions.Rows.Any(row=>ReferenceEquals(row.Value.Result,previous)))
+            {
+                var original=SavedCost(previous);
+                var result=RouteRecord(line);
+                var cost=SavedCost(result);
+                if(result.IsPotionRoute && cost.Goal==original.Goal && cost.Tier(original)==0 &&
+                    cost.Loss<=original.Loss && cost.Count<original.Count &&
+                    NoExtraResources(previous,result) && potions.Offer(cost,new(result,line),CompareDisplay))
+                {
+                    if((owner??this).exchange is {} battle && (Follow?livePosition:battle.At(0)) is {} position)
+                        battle.OfferAlternative(position,result.Seed!);
+                    (owner??this).nextHud=0;
+                }
+            }
+        }
+        if(ReferenceEquals(checkedPotionRows,potions.Rows))return;
+        foreach(var prior in nextPotionStep.Keys.ToArray())
+            if(!potions.Rows.Any(row=>ReferenceEquals(row.Value.Result,prior)))nextPotionStep.Remove(prior);
+        foreach(var row in potions.Rows)
+        {
+            var result=row.Value.Result;
+            if(row.Value.Line==null || row.Cost.EnemyHp!=null || row.Cost.Count==0 || !result.IsPotionRoute)continue;
+            var seed=result.Seed!;
+            int i=nextPotionStep.GetValueOrDefault(result);
+            while(i<seed.Steps.Length && seed.Steps[i].Slot<0)i++;
+            nextPotionStep[result]=i+1;
+            if(i>=seed.Steps.Length || seed.Steps.Length<=1)continue;
+            var shorter=seed with {Steps=seed.Steps.Where((_,index)=>index!=i).ToArray()};
+            omittedPotion=(result,new PausedRoute(root!,null,null,null,null,"",localSeed:shorter));
+            return;
+        }
+        checkedPotionRows=potions.Rows;
+    }
+
     private void ResetPotionRoot()
     {
         foreach(var item in potionReplays)item.Job.Cancelled=true;
+        if(omittedPotion is {} pending)pending.Job.Cancelled=true;
+        omittedPotion=null;checkedPotionRows=null;nextPotionStep.Clear();
         potionReplays.Clear();
         potions.Clear();displayedPotion=null;potionRoot=root;lastOffers=lastPromotions=lastSaved=null;
     }
@@ -145,6 +211,7 @@ internal sealed partial class Advisor
         if(SearchPresentation is {} snapshot)
             Import(snapshot.Options,ref lastOffers,true);
         if(!Follow)Import(exchange?.OpeningOptions,ref lastPromotions,false);
+        CheckPotionUses();
         if(upgrade is {Line:{} line})RenderLine(line,upgrade.Result);
         else if(!ReferenceEquals(before,potions.Rows) && savedResult is {IsPotionRoute:true} best &&
             (Follow?capturedWitness:openingWitness) is {} witness && !(owner??this).FollowingHost)
@@ -191,6 +258,15 @@ internal sealed partial class Advisor
             PotionCost[] DisplayOptions()=>rows.Select(r=>r.Cost with {SeatLoss=r.Value.Result.Hud!.Party
                 .Select(s=>(s.ToEnd??0)+(suffix?PastLoss(s.Id):0)).ToArray()}).ToArray();
             bool preserveAutomatic=(!current || choice==null) && source.shownLine?.PackedResult!=null;
+            // The packed primary includes the value of keeping consumables.
+            // The automatic menu promises actual HP lost, including the played prefix.
+            if(preserveAutomatic && row.Outcome=="胜" && row.Goal==null && rows.Length>0 &&
+                rows[0].Cost.Goal==null && row.Party.All(p=>p.ToEnd.HasValue))
+            {
+                int loss=row.Party.Sum(p=>p.ToEnd!.Value);
+                preserveAutomatic=rows[0].Cost.Loss>loss ||
+                    rows[0].Cost.Loss==loss && rows[0].Cost.Count>=row.Party.Sum(p=>p.Potions);
+            }
             var picked=selection.Pick(rows,keepCurrentAutomatic:preserveAutomatic);
             if(picked==null)
             {

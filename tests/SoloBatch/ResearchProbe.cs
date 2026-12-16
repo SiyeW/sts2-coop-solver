@@ -23,6 +23,7 @@ using MegaCrit.Sts2.Core.Nodes.Screens.MainMenu;
 using MegaCrit.Sts2.Core.Random;
 using MegaCrit.Sts2.Core.Rooms;
 using MegaCrit.Sts2.Core.Runs;
+using MegaCrit.Sts2.Core.GameActions;
 using MegaCrit.Sts2.Core.Saves;
 using MegaCrit.Sts2.Core.Settings;
 using MegaCrit.Sts2.Core.Unlocks;
@@ -57,7 +58,88 @@ public static class ResearchProbe
         })+"\n");
     }
 
-    private static void ObserveAdvisor(object __instance)=>advisor=__instance;
+    private static object? checkedMenuFrame;
+    private static object? checkedWork;
+    private static readonly bool pausePlayback=Environment.GetEnvironmentVariable("COOP_BATCH_PAUSE_PLAYBACK")=="1";
+    private static bool testedMeter;
+    private static void CheckPositionMeter(object side)
+    {
+        if(testedMeter || Read(side,"root") is not {} root || Read(side,"meter") is not {} actual)return;
+        testedMeter=true;
+        object NewMeter()
+        {
+            var m=Activator.CreateInstance(actual.GetType(),true)!;
+            Invoke(m,"BeginRoot",root,null,false);
+            return m;
+        }
+        var first=NewMeter();
+        Invoke(first,"ObserveInherited",100L);
+        Invoke(first,"SetPackedTransitions",root,25L,20L);
+        long before=(long)Read(first,"Actions")!;
+        Invoke(first,"SetPackedTransitions",root,30L,0L);
+        long after=(long)Read(first,"Actions")!;
+        var next=NewMeter();
+        Invoke(next,"ObserveInherited",4L);
+        Invoke(next,"SetPackedTransitions",root,3L,4L);
+        long advanced=(long)Read(next,"Actions")!;
+        Log("meter-reclamation",new {before,after,advanced});
+        if(before!=125 || after!=130 || advanced!=7)System.Threading.Interlocked.Increment(ref errors);
+    }
+    private static void ObserveAdvisor(object __instance)
+    {
+        advisor=__instance;
+        // Sample the rendered data together, before the next native receipt
+        // invalidates the battle record. Keep this check in the test mod only.
+        if(phase!=2 || Read(advisor,"hudFrame") is not {} frame || ReferenceEquals(frame,checkedMenuFrame))return;
+        checkedMenuFrame=frame;
+        if(pausePlayback && Read(advisor,"searchEnabled") is false &&
+            Read(advisor,"sharedOpening") is false && Read(frame,"Live") is true &&
+            Read(frame,"Plan")!=null && Read(frame,"RouteDiverged") is not true &&
+            Read(frame,"Realtime") is {} liveRow && Read(liveRow,"WorkPending") is false &&
+            Read(liveRow,"Visits") is long visible && Read(advisor,"liveAdvisor") is {} side &&
+            Read(side,"pausedWork") is {} sample && Read(sample,"Count") is int retained && retained>=0 &&
+            Read(advisor,"playback") is {} run &&
+            Read(run,"Line") is {} route && Read(route,"Verified")!=null &&
+            Read(route,"Steps") is ICollection steps && Read(route,"Index") is int index && index<steps.Count &&
+            Read(side,"waitingForStable") is false && Read(side,"ForecastMenu")==null)
+        {
+            CheckPositionMeter(side);
+            bool firstSample=!ReferenceEquals(checkedWork,sample);
+            checkedWork=sample;
+            int suffixLength=steps.Count-index;
+            long measured=(long)Read(Read(side,"meter"),"Actions")!;
+            if(firstSample || Read(frame,"PotionMenu")!=null)
+                Log("paused-route",new {round=Read(frame,"Round"),index,visible,retained,suffixLength,
+                    menu=Read(frame,"PotionMenu")!=null,chart=Read(frame,"LiveChartVisits"),rate=Read(liveRow,"Rate")});
+            if(visible!=measured || visible!=retained || Read(liveRow,"Rate") is not 0L)
+            {
+                System.Threading.Interlocked.Increment(ref errors);
+                Log("paused-count-error",new {visible,measured,retained,suffixLength});
+            }
+        }
+        if(Read(frame,"Live") is not true || Read(frame,"RouteDiverged") is true ||
+            Read(advisor,"openChoices") is not IDictionary open || open.Count==0)return;
+        foreach(DictionaryEntry entry in open)
+        {
+            if(Read(entry.Value,"AutoMenus") is not Array {Length:>1} choices ||
+                Read(entry.Key,"CardModelId") is not {} card)continue;
+            int total=choices.Cast<object>().Count(c=>Read(c,"Options") is ICollection {Count:>0});
+            if(total<2 || Read(Read(entry.Value,"AnsweredMenus"),"Count") is not int done)continue;
+            var id=Read(card,"Entry") as string;
+            var prompt=(Read(Read(frame,"PotionMenu"),"Prompts") as Array)?.Cast<object>()
+                .FirstOrDefault(p=>Equals(Read(p,"CardId"),id));
+            int remaining=(Read(prompt,"QueuedPicks") as Array)?.Length ??
+                (Read(prompt,"Cards")==null?0:1+((Read(prompt,"FollowingPicks") as Array)?.Length??0));
+            var round=(Read(Read(advisor,"battleRecord"),"Rounds") as Array)?.Cast<object>().LastOrDefault();
+            var move=Read((Read(round,"Actions") as Array)?.Cast<object>().LastOrDefault(),"Move");
+            int recorded=Equals(Read(Read(move,"Card"),"Id"),id)?(Read(move,"Picks") as Array)?.Length??0:-1;
+            if(remaining+done!=total || recorded!=done)
+            {
+                System.Threading.Interlocked.Increment(ref errors);
+                Log("choice-progress-error",new {id,total,done,remaining,recorded});
+            }
+        }
+    }
     private static void AllowHud(ref bool __result)=>__result=true;
     private static bool OwnsCombat()
     {
@@ -71,8 +153,15 @@ public static class ResearchProbe
         return !OwnsCombat() && ShopAnimationGate.Ready();
     }
 
+    private static volatile bool alternativeAccepted,offGuide;
     private static void WatchTrace(string kind,object data)
     {
+        if(kind=="branch_win")
+        {
+            alternativeAccepted|=Read(data,"accepted") is true;
+            Log(kind,data);
+        }
+        if(kind=="action" && Read(Read(data,"detail"),"followed") is false)offGuide=true;
         if(kind=="live_display" && Read(Read(data,"detail"),"SearchError") is string {Length:>0} error)
         {
             System.Threading.Interlocked.Increment(ref errors);
@@ -340,6 +429,8 @@ public static class ResearchProbe
                             powers=creature.Powers.Select(power=>new {id=power.Id.Entry,power.Amount}).ToArray()});
                     }
                     var opening=Read(frame,"Opening");
+                    // Only compare settled snapshots of the same position. The
+                    // chart spans successive roots and cannot be the live counter.
                     var choiceProbe=Read(advisor,"openingMenuProbe");
                     long count=Read(opening,"Visits") is long visits?visits:0;
                     if(Read(Read(choiceProbe,"Meter"),"Actions") is long choosingVisits)
@@ -407,11 +498,71 @@ public static class ResearchProbe
                         {
                             if(Invoke(advisor,"PlaybackSelection")!=null)
                             {
+                                // Optional deterministic branch test in a resumed solo battle.
+                                // By default pause search before sending a non-recommended card.
+                                if(Environment.GetEnvironmentVariable("COOP_BATCH_BRANCH_CARD") is {Length:>0} cardId)
+                                {
+                                    uint targetId=uint.Parse(Setting("BRANCH_TARGET"));
+                                    bool running=Environment.GetEnvironmentVariable("COOP_BATCH_BRANCH_RUNNING")=="1";
+                                    if(!running)
+                                    {
+                                        if(Read(advisor,"searchEnabled") is true)
+                                            AccessTools.Field(advisorType,"requested").SetValue(advisor,true);
+                                        long deadline=Environment.TickCount64+5000;
+                                        while(Read(advisor,"searchEnabled") is true && Environment.TickCount64<deadline)await Frame();
+                                        if(Read(advisor,"searchEnabled") is not false)throw new TimeoutException("Search did not pause");
+                                    }
+                                    var card=actor.PlayerCombatState!.Hand.Cards.First(c=>c.Id.Entry==cardId);
+                                    var enemy=combat.Enemies.Single(e=>e.CombatId==targetId);
+                                    alternativeAccepted=offGuide=false;
+                                    long sent=Environment.TickCount64;
+                                    RunManager.Instance.ActionQueueSynchronizer.RequestEnqueue(new PlayCardAction(card,enemy));
+                                    bool found=false;
+                                    long firstWin=-1;
+                                    bool expect=Setting("BRANCH_EXPECT_WIN")=="1";
+                                    long resumedAt=0;
+                                    long atResume=-1,latest=-1;
+                                    while(Environment.TickCount64-sent<5000)
+                                    {
+                                        await Frame();
+                                        long tick=Environment.TickCount64;
+                                        var shown=Read(advisor,"hudFrame");
+                                        var live=Read(shown,"Realtime");
+                                        if(Read(live,"WorkPending") is true || Read(live,"Visits") is not long branchVisits)continue;
+                                        latest=branchVisits;
+                                        bool won=Read(live,"Outcome") is "胜" && Read(shown,"Plan")!=null &&
+                                            Read(shown,"RouteDiverged") is false;
+                                        if(resumedAt==0)
+                                        {
+                                            if(!Equals(Read(advisor,"searchEnabled"),running))throw new Exception("Unexpected search state");
+                                            if(offGuide && alternativeAccepted && won && !found)
+                                            {
+                                                found=true;firstWin=tick-sent;
+                                                Log(running?"branch-active":"branch-before-resume",new {cardId,targetId,firstWin,branchVisits,rate=Read(live,"Rate"),
+                                                    loss=Read((Read(live,"Party") as Array)?.Cast<object>().FirstOrDefault(),"ToEnd")});
+                                            }
+                                            if(tick-sent<1800)continue;
+                                            if(!offGuide || found!=expect || (!expect && won) || (!running && !Equals(Read(live,"Rate"),0L)))
+                                                throw new Exception($"Branch mismatch: offGuide={offGuide}, found={found}, won={won}");
+                                            atResume=latest;resumedAt=tick;
+                                            if(running)continue;
+                                            AccessTools.Field(advisorType,"requested").SetValue(advisor,true);
+                                        }
+                                        else if(tick-resumedAt>=1800 && latest>atResume && won)break;
+                                    }
+                                    if(resumedAt==0 || latest<=atResume || Read(Read(Read(advisor,"hudFrame"),"Realtime"),"Outcome") is not "胜")
+                                        throw new Exception("No winning continuation after resume");
+                                    Log("run-end",new {outcome="branch",completed=1,failed,errors,offGuide,found,firstWin,atResume,latest});
+                                    break;
+                                }
                                 Invoke(advisor,"TogglePlayback");
                                 attempted=Read(advisor,"playback")!=null;
                                 if(attempted)
                                 {
                                     phase=2;lastPlaybackActivity=now;
+                                    checkedWork=null;
+                                    if(pausePlayback && Read(advisor,"searchEnabled") is true)
+                                        AccessTools.Field(advisorType,"requested").SetValue(advisor,true);
                                     lastAction=RunManager.Instance.ActionQueueSet.NextActionId;
                                     Log("playback-start",new {work,target,exhausted,atMemory,lowCommit,stalled,timedOut});
                                     if(work<target && !exhausted && !atMemory && (stalled || timedOut))

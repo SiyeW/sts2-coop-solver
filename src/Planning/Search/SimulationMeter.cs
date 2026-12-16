@@ -64,6 +64,19 @@ internal sealed class SimulationMeter
     }
     private long retained;
     internal void Retain(long count)=>Interlocked.Add(ref retained,count);
+    // A position is recounted on advancement only. A reader resuming on
+    // the same position can see fewer retained edges after reclamation.
+    internal void ObserveInherited(long count)=>Raise(ref retained,count);
+    private static void Raise(ref long value,long count)
+    {
+        long seen=Interlocked.Read(ref value);
+        while(count>seen)
+        {
+            long prior=Interlocked.CompareExchange(ref value,count,seen);
+            if(prior==seen)return;
+            seen=prior;
+        }
+    }
     internal sealed class Counter
     {
         internal long Plays,Potions,Ends;
@@ -87,8 +100,8 @@ internal sealed class SimulationMeter
         internal volatile bool WorkPending;
         internal void SetPacked(long count,long inherited)
         {
-            Interlocked.Exchange(ref PackedTransitions,count);
-            Interlocked.Exchange(ref PackedInherited,inherited);
+            Raise(ref PackedTransitions,count);
+            Raise(ref PackedInherited,inherited);
         }
         internal void PublishPacked(long count,long inherited)
         {

@@ -423,6 +423,10 @@ internal sealed partial class Advisor
         if(side.Follow && party.Length!=0)
             party=BattleParty(party,side.livePosition?.PastRevives);
         var forecast=side.Follow?side.ForecastMenu:null;
+        // Read completion before the meter so a count published concurrently
+        // cannot appear as a settled zero for a frame.
+        int retained=side.Follow && forecast==null && ReferenceEquals(side.board,room)
+            ?side.pausedWork?.Count??0:0;
         long work=current?side.meter.Actions:0;
         if(side.Follow && ReferenceEquals(side.board,room) && side.root!=null)
             work=side.meter.Actions;
@@ -462,9 +466,9 @@ internal sealed partial class Advisor
             ProofCoverage:sameResult?snapshot!.ProofCoverage:null,Goal:plan?.BattleGoal??plan?.Goal)
             {AnyPotionLossFloor=lossBounds.AnyPotion,NoPotionLossFloor=lossBounds.NoPotion,
                 HpLossProven=lossBounds.AnyPotion>0 && ProvesHpLoss(ending,plan,lossBounds.AnyPotion),
-                WorkPending=forecast?.Probe!=null?forecast.MenuMeter.WorkPending:side.Follow && searchEnabled && side.running && !waiting &&
+                WorkPending=retained<0 || (forecast?.Probe!=null?forecast.MenuMeter.WorkPending:side.Follow && searchEnabled && side.running && !waiting &&
                 (side.meter.WorkPending || current && !ReferenceEquals(side.boundRoot,side.root)) &&
-                side.engine?.IsExhausted!=true};
+                side.engine?.IsExhausted!=true)};
     }
 
     // Display proof for the HP-loss metric. This does not certify the worker's
@@ -689,11 +693,20 @@ internal sealed partial class Advisor
                         :realtime;
                     liveHistory.Record(liveSide.meter,liveSide.meter.NewActions,visible,liveEnd?.RemainingEnemyHp);
                 }
+                // A menu can have its own search while the board meter is idle.
+                // Read it once per update, before rendering the host and guest views.
+                if(liveSide.ForecastMenu is {} forecastChoice)
+                    liveHistory.Record(forecastChoice.MenuMeter,forecastChoice.MenuMeter.NewActions,null,null);
+                if(nativeChoices.Count!=0 || openChoices.Count!=0 || potionHooks.Count!=0 || turnStartPending!=null)
+                    foreach(var player in room.Players)
+                        if(ChoiceFor(player.NetId) is {} activeChoice)
+                            liveHistory.Record(activeChoice.MenuMeter,activeChoice.MenuMeter.NewActions,null,null);
                 var openingProbe=raw.Hidden || openingMenuIds.Count==0?null:openingMenuProbe;
                 if(openingProbe!=null)
                 {
                     // Before combat actions, both summaries report the same opening-choice search for the whole team.
                     long visits=openingProbe.Meter.Actions;
+                    liveHistory.Record(openingProbe.Meter,openingProbe.Meter.NewActions,null,null);
                     long rate=openingProbe.Meter.Rate(now,searchEnabled && !openingProbe.Finished && !Memory.Waiting());
                     raw=raw with {
                         Opening=raw.Opening is {} firstRow?firstRow with {Visits=visits,Rate=rate,WorkPending=false}:null,
@@ -717,7 +730,11 @@ internal sealed partial class Advisor
                         var party=display?.Party.Select(seat=>seat with {ToEnd=seat.ToEnd+PastLoss(seat.Id),
                             Potions=seat.Potions+(exchange?.UsedPotions(seat.Id)??0)+DeathSaves.AutomaticBottles(liveAdvisor?.livePosition?.PastRevives,seat.Id)}).ToArray()
                             ??Array.Empty<HudSeat>();
-                        liveRow=liveRow with {Visits=pending.MenuMeter.Actions,
+                        // An in-flight selection is still part of the current move.
+                        // Without a menu search its empty meter has no new root to report.
+                        long menuWork=pending.MenuMeter.Actions;
+                        bool keepRoot=!searchEnabled && menuWork==0 && liveSide.pausedWork!=null;
+                        liveRow=liveRow with {Visits=keepRoot?liveRow.Visits:menuWork,
                             Rate=pending.MenuMeter.Rate(now,searchEnabled && SearchCapacity.OpeningPercent<100 &&
                                 pending.Probe is {Finished:false} && !Memory.Waiting()),
                             Party=party,Pv=null,Round=routeTurn,End=display?.End,Outcome=display?.Outcome??"",
