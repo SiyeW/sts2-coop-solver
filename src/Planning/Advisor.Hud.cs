@@ -556,7 +556,7 @@ internal sealed partial class Advisor
             openingHistory.Clear();ClearLiveHistory();guestOpeningHistory.Clear();guestLiveHistory.Clear();remoteHistoryRevision=-1;remoteDiverged=false;
             lastSharedLiveHistory=null;
             StopPlayback();ClearCaptureWarnings();tickError=null;archiveError=null;liveAdvisor!.archiveError=null;
-            openingChanges.Reset();liveChanges.Reset();
+            openingChanges.Reset();liveChanges.Reset();lossRoom=null;
             openingPotion.Manual=livePotion.Manual=null;hudRoom=room;hudNet=net;hudFrame=null;pauseReason=null;nextHud=0;hud?.Hide();
             combatHighlights?.Clear();
             window?.Panel.ResetLiveDisplay();

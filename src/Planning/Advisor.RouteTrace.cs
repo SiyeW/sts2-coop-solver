@@ -103,8 +103,44 @@ internal sealed partial class Advisor
 
     private long traceLastProgressAt,traceLastVisitCount,traceLastStallAt;
     private int? traceLastLiveRoot;
+    private CombatState? lossRoom;
+    private int? lastDisplayedLoss;
+    private int increasesRecorded;
+    private void ObserveDisplayedLoss(CombatState room,HudFrame frame)
+    {
+        if(!ReferenceEquals(lossRoom,room))
+        {
+            lossRoom=room;lastDisplayedLoss=null;increasesRecorded=0;
+        }
+        if(frame.RouteDiverged || frame.EarlyEndDeparture || livePotion.Manual!=null)
+        {
+            lastDisplayedLoss=null;
+            return;
+        }
+        if(increasesRecorded>=8 || frame.Hidden || frame.Realtime is not {Outcome:"胜" or "败",Checking:false,Party.Length:>0} row)return;
+        int loss=0;
+        foreach(var seat in row.Party)
+        {
+            if(seat.ToEnd is not int n)return;
+            loss+=n;
+        }
+        if(lastDisplayedLoss is int prior && (row.Outcome=="败" || loss>prior))
+        {
+            increasesRecorded++;
+            var source=sharedOpening?this:liveAdvisor;
+            TraceRoute(room,"live_loss_increase",new {
+                encounter=room.Encounter?.Id.Entry,prior,loss,row.Outcome,row.End,row.Round,
+                bySeat=row.Party.Select(s=>new {s.ToEnd,past=PastLoss(s.Id),s.Potions}).ToArray(),
+                generation=source?.generation,pending=source?.pendingCheckVisible,
+                failed=source?.SearchPresentation?.SuffixFailed,verified=source?.SearchPresentation?.RequestedSuffixVerified,
+                error=source?.CurrentWorkerError,frame.LiveSettling
+            });
+        }
+        lastDisplayedLoss=row.Outcome=="胜"?loss:null;
+    }
     private void TraceHud(CombatState room,HudFrame frame)
     {
+        ObserveDisplayedLoss(room,frame);
         if(!RouteTrace.Detailed)return;
         var side=sharedOpening?this:liveAdvisor!;
         long now=Environment.TickCount64;

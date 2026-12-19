@@ -50,6 +50,8 @@
   "ui.045": "Nessuna pozione",
   "ui.046": "Rianima +{0}",
   "ui.047": "Auto (più vicino alla vittoria)",
+  "route.auto_goal": "Auto (prima l’obiettivo)",
+  "route.goal_pending": "Obiettivo non raggiunto",
   "ui.048": "Auto (minima perdita PV)",
   "ui.049": "Perdita PV —",
   "ui.050": "Perdita PV ",

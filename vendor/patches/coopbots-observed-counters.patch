@@ -1,0 +1,43 @@
+--- a/src/CoopBots.Kernel/Vendor/Prediction/CardPileOnPlaySupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/CardPileOnPlaySupport.cs
+@@ -11,4 +11,7 @@
+ internal static class CardPileOnPlaySupport
+ {
++    [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Field, Name = "_timesPlayedThisCombat")]
++    private static extern ref int Plays(UpMySleeve card);
++
+     public static void Apply(
+         CombatPredictionSimulator simulator,
+@@ -46,5 +49,7 @@
+                 if (simulator.HasPendingChoice)
+                     return;
+-                playedCard.MutablePreview.EnergyCost.AddThisCombat(-1);
++                var preview = (UpMySleeve)playedCard.MutablePreview;
++                Plays(preview)++;
++                preview.EnergyCost.AddThisCombat(-1);
+                 break;
+         }
+--- a/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
++++ b/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
+@@ -621,5 +621,7 @@
+             {
+                 EvidenceText?.Append(";lifecycle=").Append(name).Append('=');
+-                if (name == "_knownEnemies")
++                if (name == "_returnToHandNextTurn" && ReadField(session.Combat, name) is HashSet<PredictedCard> { Count: 0 })
++                    AppendValue(null, 0);
++                else if (name == "_knownEnemies")
+                     AppendValue(session.Combat.KnownEnemies.Where(creature => !IsCompletedDeparted(creature)).ToArray(), 0);
+                 else if (name == "_deathPhases")
+--- a/src/CoopBots.Kernel/Vendor/Runtime/ContinuationStamp.cs
++++ b/src/CoopBots.Kernel/Vendor/Runtime/ContinuationStamp.cs
+@@ -589,5 +589,9 @@
+                 if (!SemanticStateFieldPolicy.IsSemantic(power, dynamicVar.Key, dynamicVar.Value))
+                     continue;
+-                text.Append(dynamicVar.Key).Append('=').Append(dynamicVar.Value.BaseValue);
++                var amount = dynamicVar.Value.BaseValue;
++                if (simulator != null && power is CacophonyPower cacophony && dynamicVar.Key == "Cards")
++                    amount = simulator.StateStore.Peek(cacophony, static p =>
++                        new CoopBots.Kernel.Vendor.Engine.InCombat.Mirrors.Hooks.Card.CacophonyPredictionState(p)).CardsDrawn;
++                text.Append(dynamicVar.Key).Append('=').Append(amount);
+                 if (dynamicVar.Value is StringVar stringVar)
+                     text.Append(':').Append(stringVar.StringValue);

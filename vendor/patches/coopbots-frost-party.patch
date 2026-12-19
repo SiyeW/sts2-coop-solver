@@ -1,0 +1,53 @@
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Orbs/FrostOrbMirrors.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Orbs/FrostOrbMirrors.cs
+@@ -32,7 +32,8 @@
+         if (context.Simulator.HasPendingChoice)
+             return completedTargets;
+ 
+-        if (!orb.Owner.Creature.HasPower<HibernatePower>())
++        if (context.State.CombatState is not SimulatedCombatState combat ||
++            combat.GetAmount<HibernatePower>(orb.Owner.Creature) <= 0)
+         {
+             return completedTargets;
+         }
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Orbs.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Orbs.cs
+@@ -4,6 +4,20 @@
+ 
+ internal static partial class HotCombatEngine
+ {
++    private static void GainFrostOrbBlock(ref CombatHotState state, ref HotColdSidecar? cold,
++        HotRules rules, HotExecScratch scratch, int block)
++    {
++        GainBlock(ref state, ref cold, rules, scratch, 0, block, isCardBlock: false);
++        if (state.TeamSize <= 1 || scratch.NeedsChoice ||
++            GetPowerAmountById(in state, rules, 0, HotPowerId.HibernatePower) <= 0)
++            return;
++        HotTeamState.ApplyToLivingPlayers(ref state, ref cold, rules, scratch, block,
++            static (ref CombatHotState player, ref HotColdSidecar? playerCold,
++                HotRules playerRules, HotExecScratch work, int amount) =>
++                GainBlock(ref player, ref playerCold, playerRules, work, 0, amount, isCardBlock: false),
++            includeCaster: false);
++    }
++
+     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+     internal static HotOrbId GetOrbId(HotRules rules, byte orbTypeId)
+     {
+@@ -351,7 +365,7 @@
+                 case HotOrbId.Frost:
+                 {
+                     evokedTargetSlot = 0;
+-                    GainBlock(ref s, ref cold, rules, scratch, targetSlot: 0, baseAmount: evokeVal, isCardBlock: false);
++                    GainFrostOrbBlock(ref s, ref cold, rules, scratch, evokeVal);
+                     break;
+                 }
+ 
+@@ -444,7 +458,7 @@
+                 case HotOrbId.Frost:
+                 {
+                     int blk = ModifyOrbValue(in s, rules, orbId, 2);
+-                    GainBlock(ref s, ref cold, rules, scratch, targetSlot: 0, baseAmount: blk, isCardBlock: false);
++                    GainFrostOrbBlock(ref s, ref cold, rules, scratch, blk);
+                     break;
+                 }
+ 

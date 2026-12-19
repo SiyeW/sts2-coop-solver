@@ -50,6 +50,8 @@
   "ui.045": "Tanpa ramuan",
   "ui.046": "Bangkit +{0}",
   "ui.047": "Oto (paling dekat menang)",
+  "route.auto_goal": "Otomatis (utamakan tujuan)",
+  "route.goal_pending": "Tujuan belum tercapai",
   "ui.048": "Oto (HP hilang minimum)",
   "ui.049": "HP hilang —",
   "ui.050": "HP hilang ",

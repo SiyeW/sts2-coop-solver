@@ -1,0 +1,11 @@
+--- a/src/CoopBots.Kernel/Vendor/Prediction/CardEffectSpecRegistry.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/CardEffectSpecRegistry.cs
+@@ -348,6 +348,8 @@
+             case LegionOfBone when combat is ICombatPredictionEffectSink summonSink:
+                 foreach (MegaCrit.Sts2.Core.Entities.Players.Player recipient in combat.Players)
+                 {
++                    if (!simulator.State.GetCreature(recipient.Creature).IsAlive)
++                        continue;
+                     summonSink.SummonOsty(simulator, recipient, card.DynamicVars["Summon"].IntValue);
+                     if (simulator.HasPendingChoice)
+                         return true;

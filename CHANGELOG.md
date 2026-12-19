@@ -1,5 +1,27 @@
 # 更新记录
 
+## 0.10.61
+
+<div lang="zh-CN">
+
+### 简体中文
+
+1. 修复了部分战斗环境的模拟错误。
+2. 修复了多人战斗中按照推荐路线操作，实战最优战损仍可能异常升高的问题。
+3. 修复了实战最优找到更优路线后，开局最优未能及时更新的问题。
+
+</div>
+
+<div lang="en">
+
+### English
+
+1. Fixed simulation errors in some combat situations.
+2. Fixed an issue where predicted HP loss could unexpectedly increase in multiplayer even when following the recommended route.
+3. Fixed a delay in updating the best route from the start of combat when a better route was found from the current position.
+
+</div>
+
 ## 0.10.56
 
 <div lang="zh-CN">

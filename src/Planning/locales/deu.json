@@ -50,6 +50,8 @@
   "ui.045": "Keine Tränke",
   "ui.046": "Wiederbelebung +{0}",
   "ui.047": "Auto (am nächsten am Sieg)",
+  "route.auto_goal": "Auto (Ziel zuerst)",
+  "route.goal_pending": "Ziel verfehlt",
   "ui.048": "Auto (geringster LP-Verlust)",
   "ui.049": "LP-Verlust —",
   "ui.050": "LP-Verlust ",

@@ -50,6 +50,8 @@
   "ui.045": "Sem poções",
   "ui.046": "Reviver +{0}",
   "ui.047": "Auto (mais perto da vitória)",
+  "route.auto_goal": "Auto (priorizar objetivo)",
+  "route.goal_pending": "Objetivo não atingido",
   "ui.048": "Auto (menor perda de PV)",
   "ui.049": "Perda PV —",
   "ui.050": "Perda PV ",

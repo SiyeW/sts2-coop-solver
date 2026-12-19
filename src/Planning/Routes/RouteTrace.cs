@@ -34,7 +34,7 @@ internal static class RouteTrace
         if(File.Exists(path) || File.Exists(path+".previous"))Schedule();
     }
     internal static bool Records(string kind)=>Detailed ||
-        kind is "advisor_error" or "search_error" or "search_worker_disconnected" or "retained_route_error";
+        kind is "advisor_error" or "search_error" or "search_worker_disconnected" or "retained_route_error" or "live_suffix_difference" or "live_loss_increase" or "opening_promotion_failed";
     private static TraceRoot Root(KernelSession root)=>roots.GetValue(root,_=>new(Interlocked.Increment(ref nextRoot)));
     internal static int? RootId(KernelSession? root)=>root==null?null:Root(root).Id;
     internal static bool SampleReplayError(KernelSession root,string reason)

@@ -69,8 +69,9 @@ internal sealed partial class Advisor
                 if(!position.Reusable || advance.Cancelled)return;
                 var priorCards=source.PlanningState(seats).CardIdentities();
                 var checkedTail=RoundSuffix(route,position,priorCards,seats);
-                var suffix=playedTail!=null && (checkedTail==null ||
-                    RouteComparison.CompareLines(playedTail,checkedTail)>=0)?playedTail:checkedTail;
+
+
+                var suffix=checkedTail is {Ending.Verified:true}?checkedTail:playedTail??checkedTail;
                 advance.Position=new(next,position,priorCards,packed,AdvanceActivity(source,next),suffix);
             }
             catch(Exception error) when(error is not OutOfMemoryException)
@@ -92,18 +93,24 @@ internal sealed partial class Advisor
         return TrimRoundSuffix(route,start,requireSameEnding:false);
     }
 
-    private InteractiveSearch.Line? SuffixAfterObservedRound(Played closing)
+    private InteractiveSearch.Line? SuffixAfterObservedRound(Played closing,InteractiveSearch.Line? displayed)
     {
 
 
 
-        if(root is not {} origin || shownLine is not {Ending.Verified:true} line ||
-            (completedInputs.Count==0 && line.Trail.Length!=0))return null;
+
+
+        var line=displayed is {Ending.Verified:true}?displayed:shownLine;
+        if(root is not {} origin || line is not {Ending.Verified:true})return null;
         int end=Array.FindIndex(line.Steps,StartsTurn);
         if(end<0 || end+1>=line.Steps.Length || completedInputs.Count+1!=end+1)return null;
         var inputs=completedInputs.Append(closing).ToArray();
         if(ConsumeLanePrefixes(line,origin,Array.Empty<int>(),inputs)?.Length!=end+1)return null;
-        return TrimRoundSuffix(line,end+1,requireSameEnding:true);
+
+
+        var recovered=line.Rounds?.FirstOrDefault(r=>r.Round==origin.TurnNumber)?.Recovered?.Sum()??0;
+        return TrimRoundSuffix(line,end+1,requireSameEnding:true) with
+            {TrimmedRecovery=line.TrimmedRecovery+recovered};
     }
 
     private static InteractiveSearch.Line TrimRoundSuffix(InteractiveSearch.Line route,int start,bool requireSameEnding)
@@ -222,6 +229,10 @@ internal sealed partial class Advisor
 
         bool followedPlayback=completedInputs is [{AutoPlayed:true}] && controller.PlaybackContinuation(actual)!=null;
         bool departed=!followedPlayback && next.Suffix==null && HasDepartureEvidence(shownLine,previous,completedInputs);
+
+
+        if(!departed && next.Suffix?.Ending==null && shownLine is {Ending.Verified:true,Ending.Victory:true})
+            return false;
         if(departed)
         {
             controller.StopPlaybackForDeparture();

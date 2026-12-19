@@ -50,6 +50,8 @@
   "ui.045": "Bez mikstur",
   "ui.046": "Wskrzeszenie +{0}",
   "ui.047": "Auto (najbliżej wygranej)",
+  "route.auto_goal": "Auto (najpierw cel)",
+  "route.goal_pending": "Cel nieosiągnięty",
   "ui.048": "Auto (min. utrata PŻ)",
   "ui.049": "Utrata PŻ —",
   "ui.050": "Utrata PŻ ",

@@ -12,7 +12,7 @@ internal sealed partial class Advisor
 {
     private InteractiveSearch? engine;
     private KernelSession? boundRoot;
-    private string? CurrentWorkerError=>SearchPresentation?.Error;
+    private string? CurrentWorkerError=>SearchPresentation?.Error??pausedRoute?.SuffixIssue;
     private int generation;
     private InteractiveSearch.Output? presentedSearch;
     private InteractiveSearch.Output? SearchPresentation =>

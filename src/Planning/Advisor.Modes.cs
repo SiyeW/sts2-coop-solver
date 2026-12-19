@@ -489,7 +489,12 @@ internal sealed partial class Advisor
         string? witness=Follow?capturedWitness:openingWitness;
         if(result.Seed is {Terminal:true} seed && witness!=null && local.battleKey!=null && !local.FollowingHost)
         {
-            if(Follow && livePosition!=null)local.exchange?.PublishLive(livePosition,seed);
+            if(Follow && local.exchange is {} battle)
+            {
+                var current=livePosition??battle.Current(witness);
+                if(current!=null)battle.PublishLive(current,seed);
+                else if(seed.Won)battle.Failure("No recorded position for live victory at "+witness);
+            }
             bool opening=!Follow || witness==local.openingWitness;
             if(opening)
             {
