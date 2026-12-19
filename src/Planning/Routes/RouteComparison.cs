@@ -7,24 +7,27 @@ namespace CoopSolver;
 internal static class RouteComparison
 {
     internal static double HealthValue(TerminalRecord ending)
-        => ending.PostCombatHp.Sum()+ending.RankedVictoryRelicHeal-ending.ConsumablePreservationPremium;
-    internal static int Compare(TerminalRecord a,TerminalRecord b)
+        => ending.PostCombatHp.Sum()-ending.ConsumablePreservationPremium;
+    internal static int Compare(TerminalRecord a,TerminalRecord b,GoalResult? goalA=null,GoalResult? goalB=null)
     {
         if(a is {Victory:false,Verified:true} && b is {Victory:false,Verified:true} && a.RemainingEnemyHp!=b.RemainingEnemyHp)
             return b.RemainingEnemyHp.CompareTo(a.RemainingEnemyHp);
         if(a is not {Victory:true,Verified:true} || b is not {Victory:true,Verified:true})
             return TerminalComparer.Compare(a,b,KernelPotionPolicy.Objective);
+        int objective=GoalResult.ComparePriority(goalB??GoalResult.For(b),goalA??GoalResult.For(a));
+        if(objective!=0)return objective;
         int theft=b.OutstandingStolenResource.CompareTo(a.OutstandingStolenResource);
         if(theft!=0)return theft;
         int hp=HealthValue(a).CompareTo(HealthValue(b));
         if(hp!=0)return hp;
         int bottles=b.ResourcesConsumed.CompareTo(a.ResourcesConsumed);
-        return bottles!=0?bottles:a.PostCombatHp.Sum().CompareTo(b.PostCombatHp.Sum());
+        return bottles;
     }
 
-    internal static int ComparePlans(TerminalRecord a,int stepsA,TerminalRecord b,int stepsB,HudRoundHp[]? roundsA=null,HudRoundHp[]? roundsB=null)
+    internal static int ComparePlans(TerminalRecord a,int stepsA,TerminalRecord b,int stepsB,HudRoundHp[]? roundsA=null,HudRoundHp[]? roundsB=null,
+        GoalResult? goalA=null,GoalResult? goalB=null)
     {
-        int primary=Compare(a,b);
+        int primary=Compare(a,b,goalA,goalB);
         if(primary!=0 || !a.Victory || !b.Victory || a.ResourcesConsumed!=b.ResourcesConsumed ||
             a.ConsumablePreservationPremium!=b.ConsumablePreservationPremium || !a.PostCombatHp.SequenceEqual(b.PostCombatHp))
             return primary;
@@ -49,19 +52,13 @@ internal static class RouteComparison
     internal static int CompareRecommendations(TerminalRecord a,int stepsA,TerminalRecord b,int stepsB,
         HudRoundHp[]? roundsA=null,HudRoundHp[]? roundsB=null,GoalResult? goalA=null,GoalResult? goalB=null)
     {
-        if(!SearchCapacity.KeepEqualRecommendations)return ComparePlans(a,stepsA,b,stepsB,roundsA,roundsB);
-        int primary=Compare(a,b);
+        if(!SearchCapacity.KeepEqualRecommendations)return ComparePlans(a,stepsA,b,stepsB,roundsA,roundsB,goalA,goalB);
+        int primary=Compare(a,b,goalA,goalB);
         if(primary!=0 || !a.Victory || !b.Victory)return primary;
-        goalA??=GoalResult.For(a);goalB??=GoalResult.For(b);
-        if(goalA!=null && goalB!=null && goalA.Kind==goalB.Kind)
-        {
-            int objective=goalB.CompareLoss(goalA);
-            if(objective!=0)return objective;
-        }
         if(roundsA!=null && roundsB!=null && a.PostCombatHp.SequenceEqual(b.PostCombatHp))
         {
             int lossA=roundsA.Sum(round=>round.Loss.Sum()),lossB=roundsB.Sum(round=>round.Loss.Sum());
-            if(lossA!=lossB)return ComparePlans(a,stepsA,b,stepsB,roundsA,roundsB);
+            if(lossA!=lossB)return ComparePlans(a,stepsA,b,stepsB,roundsA,roundsB,goalA,goalB);
         }
         return 0;
     }

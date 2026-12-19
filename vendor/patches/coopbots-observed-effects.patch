@@ -1,0 +1,67 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs
+@@ -3618,5 +3618,5 @@
+                 if (ownerSlot == 0)
+                 {
+-                    int selfDmg = s.Powers[powerIdx].Aux0 > 0 ? s.Powers[powerIdx].Aux0 : 1;
++                    int selfDmg = s.Powers[powerIdx].Aux0;
+                     DealDamage(ref s, ref cold, rules, scratch, dealerSlot: 0, targetSlot: 0, baseDamage: selfDmg, isPoweredAttack: false, isUnblockable: true);
+                     if (!scratch.NeedsChoice && (s.Player.Flags & HotCreatureFlags.Alive) != 0)
+@@ -3628,5 +3628,5 @@
+                 if (ownerSlot == 0)
+                 {
+-                    int selfDmg = s.Powers[powerIdx].Aux0 > 0 ? s.Powers[powerIdx].Aux0 : 1;
++                    int selfDmg = s.Powers[powerIdx].Aux0;
+                     DealDamage(ref s, ref cold, rules, scratch, dealerSlot: 0, targetSlot: 0, baseDamage: selfDmg, isPoweredAttack: false, isUnblockable: true);
+                 }
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotFoolTarot.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotFoolTarot.cs
+@@ -2015,5 +2015,5 @@
+                 if (hook == HotHookMask.BeforeHandDraw)
+                 {
+-                    int sadnessCount = power.Aux0 > 0 ? power.Aux0 : 1;
++                    int sadnessCount = power.Aux0;
+                     AddFixedCardsToHand(ref s, ref cold, rules, scratch, HotCustomCardId.Sadness, sadnessCount);
+                     return true;
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Damage/AfterDamageReceivedMirrors.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Damage/AfterDamageReceivedMirrors.cs
+@@ -70,5 +70,9 @@
+         registry.Register<HardenedShellPower>(HandleHardenedShellPower);
+         registry.RegisterIgnored<LagavulinMatriarch>();
+-        registry.RegisterIgnored<LavaLamp>();
++        registry.Register<LavaLamp>(static (relic, context) =>
++        {
++            if (context.Target == relic.Owner.Creature && context.Result.UnblockedDamage > 0)
++                context.StateStore.Get(relic, () => new LampDamageState(relic)).TookDamage = true;
++        });
+         registry.Register<InfernoPower>(HandleInfernoPower);
+         registry.Register<PersonalHivePower>(HandlePersonalHivePower);
+@@ -371,4 +375,10 @@
+ }
+ 
++internal sealed class LampDamageState(LavaLamp relic) : IPredictionStateForkable
++{
++    public bool TookDamage = relic.TookDamageThisCombat;
++    public object Fork(PredictionForkContext context) => MemberwiseClone();
++}
++
+ internal sealed class DemonTonguePredictionState(DemonTongue relic) : IPredictionStateForkable
+ {
+--- a/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
++++ b/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
+@@ -362,4 +362,6 @@
+                 // Lazy creation of its redundant wrapper is not semantic state.
+                 if (entry.StateType.Name == "PowerAmountPredictionState") continue;
++                // Rendered at the relic field, including before the first damage event.
++                if (entry.Value is LampDamageState) continue;
+                 if (entry.Model is SlothPower && entry.Address is not null
+                     && entry.StateType == typeof(CounterPredictionState)) continue;
+@@ -846,5 +848,7 @@
+             {
+                 if (!CheckingReferences) EvidenceText?.Append('/').Append(type.Name).Append('.').Append(field.Name).Append('=');
+-                AppendValue(field.GetValue(value), depth + 1);
++                if (value is MegaCrit.Sts2.Core.Models.Relics.LavaLamp lamp && field.Name == "_tookDamageThisCombat")
++                    AppendValue(session.simulator.StateStore.Peek(lamp, static r => new LampDamageState(r)).TookDamage, depth + 1);
++                else AppendValue(field.GetValue(value), depth + 1);
+             }
+         }

@@ -1,0 +1,51 @@
+--- a/src/CoopBots.Kernel/KernelTurns.cs
++++ b/src/CoopBots.Kernel/KernelTurns.cs
+@@ -11,6 +11,18 @@
+ 
+ public sealed partial class KernelSession
+ {
++    // PoisonPower.AfterSideTurnStart belongs to the new history window,
++    // including when player setup resumed from a pending choice.
++    private bool StartPlayerSide(Creature[] participants, bool decrementPlating, bool isExtraTurn)
++    {
++        if (!Combat.TriggerSideTurnStart(simulator, CombatSide.Player, participants, decrementPlating, isExtraTurn))
++            return false;
++        int start = simulator.History.Entries.Count;
++        if (!CorePowerSupport.TriggerPoison(simulator, Combat, participants)) return false;
++        TriggeredPowerSupport.CompensateHistorySince(simulator, Combat, start);
++        return true;
++    }
++
+     private HashSet<ulong> ready = new();
+     private HashSet<ulong> extraTurnParticipants = new();
+     private string? roundBoundary;
+@@ -416,7 +428,7 @@
+         // reached completion/pause. Rampart runs after every completed
+         // MercuryHourglass, while a setup paused BEFORE its relic resumes
+         // after Rampart and can correctly have its damage blocked.
+-        if (!Combat.TriggerSideTurnStart(simulator, CombatSide.Player, participants,
++        if (!StartPlayerSide(participants,
+                 Combat.GetPlayerTurnNumber(activePlayers.FirstOrDefault() ?? players[0]) != 1, isExtraTurn)) return false;
+         if (!SettleDeaths()) return false;
+         foreach (var player in activePlayers)
+@@ -694,9 +706,6 @@
+         }
+         if (!CorePowerSupport.TriggerEnemySideTurnEndEffects(simulator, Combat, Combat.Enemies.ToArray()) || !SettleDeaths()) return EnemyPhaseFail("enemy-side-turn-end");
+         if (Combat.BattlewornDummyTimedOut) return EnemyPhaseFail("dazed-timed-out");
+-        poisonStart = simulator.History.Entries.Count;
+-        if (!CorePowerSupport.TriggerPoison(simulator, Combat, partyTargets)) return EnemyPhaseFail("poison-player-side");
+-        TriggeredPowerSupport.CompensateHistorySince(simulator, Combat, poisonStart);
+         foreach (var p in players) { Combat.ClearNoDraw(p.Creature); Combat.RecordRelicRoundDamage(simulator, p, historyStart); }
+         if (!SettleDeaths()) return EnemyPhaseFail("settle-deaths-end");
+         if (!Over()) Combat.PrepareMonsterMovesForNextRound(simulator, performed);
+--- a/src/CoopBots.Kernel/KernelPartySetup.cs
++++ b/src/CoopBots.Kernel/KernelPartySetup.cs
+@@ -252,7 +252,7 @@
+         Combat.SetActionChoiceTiming(PlanChoiceTiming.PlayerTurnStart);
+         try
+         {
+-            if (!Combat.TriggerSideTurnStart(simulator, CombatSide.Player, players.Select(p => p.Creature).ToArray(),
++            if (!StartPlayerSide(players.Select(p => p.Creature).ToArray(),
+                     Combat.GetPlayerTurnNumber(players[0]) != 1, isExtraTurn) || !SettleDeaths()) return false;
+             foreach (var player in players) EnchantmentLifecycleSupport.TriggerAfterTurnStartOrbs(simulator, player);
+             foreach (var player in players.Where(p => Hp(p.Creature) > 0))

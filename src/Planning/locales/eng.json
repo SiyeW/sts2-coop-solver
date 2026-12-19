@@ -50,6 +50,8 @@
   "ui.045": "No potions",
   "ui.046": "Revive +{0}",
   "ui.047": "Auto (closest to victory)",
+  "route.auto_goal": "Auto (goal first)",
+  "route.goal_pending": "Goal unmet",
   "ui.048": "Auto (least HP loss)",
   "ui.049": "HP loss —",
   "ui.050": "HP loss ",

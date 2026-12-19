@@ -1,0 +1,15 @@
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.CardLifecycle.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.CardLifecycle.cs
+@@ -144,5 +144,4 @@
+     {
+         Creature owner = card.Preview.Owner.Creature;
+-        (_cardsPlayedThisTurn ??= [])[owner] = GetCardsPlayedThisTurn(owner) + 1;
+         if (card.Preview is Fetch)
+             GetFetchCardsPlayedThisTurn().Add(card.Original);
+@@ -208,4 +207,6 @@
+         if (!cardPlay.IsFirstInSeries)
+             return;
++        // Match the native CardPlaysStarted series count, including automatic plays.
++        (_cardsPlayedThisTurn ??= [])[owner] = GetCardsPlayedThisTurn(owner) + 1;
+         (_cardPlaySeriesStartedThisTurn ??= [])[owner] = GetCardPlaySeriesStartedThisTurn(owner) + 1;
+         if (!cardPlay.IsAutoPlay)

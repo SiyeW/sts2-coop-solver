@@ -47,7 +47,7 @@ internal sealed partial class Advisor
         var bottles=steps.Where(s=>s.Slot>=0).Select(s=>new SpentPotion(s.Seat,s.Id))
             .Concat(plan.Party.SelectMany(s=>DeathSaves.Events(plan.Rounds,s.Id).Where(e=>e.Potion).Select(e=>new SpentPotion(e.Seat,e.Source))))
             .OrderBy(b=>b.Seat).ThenBy(b=>b.Id,StringComparer.Ordinal).ToArray();
-        return new(plan.Party.Sum(s=>s.ToEnd??0),result.Ending!.IrreversibleLoss,result.Ending.OutstandingStolenResource,bottles,result.Ending.Victory && plan.Party.Length>1?plan.Party.Count(s=>s.DiesAtEnd):0,plan.Goal){EnemyHp=result.Ending.Victory?null:result.Ending.RemainingEnemyHp};
+        return new(plan.Party.Sum(s=>s.ToEnd??0),result.Ending!.IrreversibleLoss,result.Ending.OutstandingStolenResource,bottles,plan.Goal){EnemyHp=result.Ending.Victory?null:result.Ending.RemainingEnemyHp};
     }
     private OpeningResult[] PotionSnapshot()=>root!=null && ReferenceEquals(potionRoot,root)
         ?potions.Rows.Select(row=>row.Value.Result).Where(result=>result.IsPotionRoute).ToArray()
@@ -230,7 +230,7 @@ internal sealed partial class Advisor
             Loss=lost+row.Cost.Loss,
             Goal=row.Value.Result.Hud?.BattleGoal??row.Cost.Goal,
             Bottles=prefix.Concat(row.Cost.Bottles).OrderBy(b=>b.Seat).ThenBy(b=>b.Id,StringComparer.Ordinal).ToArray()
-        }}).ToArray();
+        }}).OrderBy(r=>r.Cost,PotionCost.Priority).ToArray();
     }
     private static IEnumerable<SpentPotion> PrefixFairies(DeathSaves.Entry? entry,ulong id)
     {
@@ -258,19 +258,34 @@ internal sealed partial class Advisor
             PotionCost[] DisplayOptions()=>rows.Select(r=>r.Cost with {SeatLoss=r.Value.Result.Hud!.Party
                 .Select(s=>(s.ToEnd??0)+(suffix?PastLoss(s.Id):0)).ToArray()}).ToArray();
             bool preserveAutomatic=(!current || choice==null) && source.shownLine?.PackedResult!=null;
-            // The packed primary includes the value of keeping consumables.
-            // The automatic menu promises actual HP lost, including the played prefix.
-            if(preserveAutomatic && row.Outcome=="胜" && row.Goal==null && rows.Length>0 &&
-                rows[0].Cost.Goal==null && row.Party.All(p=>p.ToEnd.HasValue))
+            // Never let a stale primary hide a better verified objective outcome.
+            if(preserveAutomatic && row.Outcome=="胜" && rows.Length>0)
             {
-                int loss=row.Party.Sum(p=>p.ToEnd!.Value);
-                preserveAutomatic=rows[0].Cost.Loss>loss ||
-                    rows[0].Cost.Loss==loss && rows[0].Cost.Count>=row.Party.Sum(p=>p.Potions);
+                var best=rows[0].Cost;
+                int objective=GoalResult.ComparePriority(best.Goal,row.Goal);
+                if(objective!=0)preserveAutomatic=objective>0;
+                else if(row.Party.Length>0 && row.Party.All(p=>p.ToEnd.HasValue))
+                {
+                    int loss=row.Party.Sum(p=>p.ToEnd!.Value);
+                    preserveAutomatic=best.Loss>loss ||
+                        best.Loss==loss && best.Count>=row.Party.Sum(p=>p.Potions);
+                }
             }
             var picked=selection.Pick(rows,keepCurrentAutomatic:preserveAutomatic);
             if(picked==null)
             {
-                if(preserveAutomatic)
+                if(selection.Manual==null && row.Goal is {Completed:false} &&
+                    rows.Length>0 && rows[0].Cost.ManualOnly)
+                {
+                    var options=DisplayOptions();
+                    var seats=row.Party.Select(s=>s with {ToEnd=null,Potions=null,DiesAtEnd=false}).ToArray();
+                    row=row.WithoutRoute() with {Options=options,Party=seats,PotionKey=null};
+                    if(current)livePlan=null;else openingPlan=null;
+                    if(current==live)plan=null;
+                    if(saveSelection && (current || openingOnlyPlayback))playbackCandidate=null;
+                    if(saveSelection && (!current || !sharedOpening || live))source.displayedPotion=null;
+                }
+                else if(preserveAutomatic)
                 {
                     // The head and plan already describe the solver's primary.
                     row=row with {Options=DisplayOptions(),PotionKey=null};

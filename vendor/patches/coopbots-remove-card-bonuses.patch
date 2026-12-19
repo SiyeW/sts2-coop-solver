@@ -1,0 +1,12 @@
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
+@@ -2464,6 +2464,9 @@
+     public void UnregisterGeneratedCombatCard(PredictedCard card)
+     {
+         _registeredCombatCards?.Remove(card);
++        // Lifetime ends on actual combat removal, not on a pile change.
++        if (_swordSageReplayBonuses?.Remove(card) == true && _swordSageReplayBonuses.Count == 0)
++            _swordSageReplayBonuses = null;
+         _returnToHandNextTurn?.Remove(card);
+         card.SetMutationObserver(null);
+         if (_generatedCombatCards?.Remove(card) != true)

@@ -50,6 +50,8 @@
   "ui.045": "İksir yok",
   "ui.046": "Dirilme +{0}",
   "ui.047": "Oto (zafere en yakın)",
+  "route.auto_goal": "Oto (önce hedef)",
+  "route.goal_pending": "Hedefe ulaşılmadı",
   "ui.048": "Oto (en az CP kaybı)",
   "ui.049": "CP kaybı —",
   "ui.050": "CP kaybı ",

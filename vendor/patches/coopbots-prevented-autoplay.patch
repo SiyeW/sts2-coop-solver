@@ -1,0 +1,20 @@
+--- a/src/CoopBots.Kernel/Vendor/Prediction/CardOnPlaySupport.Batch043.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/CardOnPlaySupport.Batch043.cs
+@@ -117,13 +117,15 @@
+             .ToArray();
+         foreach (PredictedCard candidate in cards)
+         {
+-            if (!CardExecutionSupport.AutoPlay(
++            CardExecutionSupport.AutoPlay(
+                     simulator,
+                     combat,
+                     candidate,
+                     null,
+                     processedEnemyDeaths,
+-                    nestedChoiceSourceId: card.Id.Entry))
++                    nestedChoiceSourceId: card.Id.Entry);
++            // A prevented autoplay still moves that card. Continue with the other exhausted cards.
++            if (simulator.HasPendingChoice || simulator.IsOverOrEnding)
+             {
+                 break;
+             }

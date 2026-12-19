@@ -282,6 +282,14 @@ internal static class PackedRouteReplay
                     if(mismatch!=null)
                     {
                         difference=$"Packed route step {index + 1}, turn {action.Turn}, {action.Kind}/{model}: {mismatch}.";
+                        if(!BatchDiagnostics && mismatch.Contains(" count (",StringComparison.Ordinal) &&
+                            (uint)move.Seat<(uint)parent.Party.Count)
+                        {
+                            var actor=parent.Party[move.Seat];
+                            difference+=" Exhaust before: "+string.Join(",",parent.Exhaust(actor).Take(20).Select(c=>c.Id.Entry))+
+                                "; replay plays: "+string.Join(",",child.Simulator.History.Entries.Skip(parent.Simulator.History.Entries.Count)
+                                    .OfType<CombatPredictionCardPlayStartedEntry>().Take(16).Select(e=>e.Card.Id));
+                        }
                         if(BatchDiagnostics)
                             difference+=" Replay before: "+BoardEvidence(parent)+"; replay after: "+BoardEvidence(child)+
                                 "; replay plays: "+string.Join(", ",child.Simulator.History.Entries.Skip(parent.Simulator.History.Entries.Count)

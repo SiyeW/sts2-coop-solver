@@ -1,0 +1,26 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs
+@@ -2426,13 +2426,20 @@
+                 break;
+ 
+             case HotPowerId.TagTeamPower:
+-                if (args.TargetSlot == ownerSlot && cardDef.Type == CardType.Attack)
+-                {
+-                    args.PlayCount++;
++            {
++                var targetType = args.CardIdx >= 0 && args.CardIdx < s.TotalCardCount
++                    ? GetEffectiveCardTargetType(in s, in s.Cards[args.CardIdx], cardDef, rules)
++                    : cardDef.Target;
++                if (cardDef.Type == CardType.Attack && s.Powers[powerIdx].ApplierSlot != args.ActorSlot &&
++                    (targetType == TargetType.AllEnemies ||
++                        targetType == TargetType.AnyEnemy && args.TargetSlot == ownerSlot))
++                {
++                    args.PlayCount += amount;
+                     RemovePowerAt(ref s, powerIdx);
+                     s.ActiveHookMask = RecomputeActiveHookMask(in s, rules);
+                 }
+                 break;
++            }
+         }
+     }
+ 

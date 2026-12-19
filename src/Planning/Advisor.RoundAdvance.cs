@@ -69,8 +69,9 @@ internal sealed partial class Advisor
                 if(!position.Reusable || advance.Cancelled)return;
                 var priorCards=source.PlanningState(seats).CardIdentities();
                 var checkedTail=RoundSuffix(route,position,priorCards,seats);
-                var suffix=playedTail!=null && (checkedTail==null ||
-                    RouteComparison.CompareLines(playedTail,checkedTail)>=0)?playedTail:checkedTail;
+                // An input-only match is a fallback, never a substitute for an
+                // exact, verified continuation of the displayed plan.
+                var suffix=checkedTail is {Ending.Verified:true}?checkedTail:playedTail??checkedTail;
                 advance.Position=new(next,position,priorCards,packed,AdvanceActivity(source,next),suffix);
             }
             catch(Exception error) when(error is not OutOfMemoryException)
@@ -92,18 +93,24 @@ internal sealed partial class Advisor
         return TrimRoundSuffix(route,start,requireSameEnding:false);
     }
 
-    private InteractiveSearch.Line? SuffixAfterObservedRound(Played closing)
+    private InteractiveSearch.Line? SuffixAfterObservedRound(Played closing,InteractiveSearch.Line? displayed)
     {
         // The following worker may still be checking a route after a group
         // of inputs. That route can have an empty Trail, but the remaining
         // actions for this round are still available to compare by seat.
-        if(root is not {} origin || shownLine is not {Ending.Verified:true} line ||
-            (completedInputs.Count==0 && line.Trail.Length!=0))return null;
+        // A full trail can still fail identity matching across captures.
+        // The lane match only proposes actions. The worker must replay them.
+        var line=displayed is {Ending.Verified:true}?displayed:shownLine;
+        if(root is not {} origin || line is not {Ending.Verified:true})return null;
         int end=Array.FindIndex(line.Steps,StartsTurn);
         if(end<0 || end+1>=line.Steps.Length || completedInputs.Count+1!=end+1)return null;
         var inputs=completedInputs.Append(closing).ToArray();
         if(ConsumeLanePrefixes(line,origin,Array.Empty<int>(),inputs)?.Length!=end+1)return null;
-        return TrimRoundSuffix(line,end+1,requireSameEnding:true);
+        // The terminal premium measures HP restored since the original root.
+        // A fresh replay starts after this round's healing has already settled.
+        var recovered=line.Rounds?.FirstOrDefault(r=>r.Round==origin.TurnNumber)?.Recovered?.Sum()??0;
+        return TrimRoundSuffix(line,end+1,requireSameEnding:true) with
+            {TrimmedRecovery=line.TrimmedRecovery+recovered};
     }
 
     private static InteractiveSearch.Line TrimRoundSuffix(InteractiveSearch.Line route,int start,bool requireSameEnding)
@@ -222,6 +229,10 @@ internal sealed partial class Advisor
         // work counters and frontier while attaching the native witness.
         bool followedPlayback=completedInputs is [{AutoPlayed:true}] && controller.PlaybackContinuation(actual)!=null;
         bool departed=!followedPlayback && next.Suffix==null && HasDepartureEvidence(shownLine,previous,completedInputs);
+        // Confirming the forecast board alone must not silently discard
+        // the old win. Fall back to full input reconciliation in this case.
+        if(!departed && next.Suffix?.Ending==null && shownLine is {Ending.Verified:true,Ending.Victory:true})
+            return false;
         if(departed)
         {
             controller.StopPlaybackForDeparture();

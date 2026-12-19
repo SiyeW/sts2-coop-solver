@@ -37,8 +37,8 @@ if (!$RitsuLibRoot) {
 }
 $RitsuLibRoot = (Resolve-Path -LiteralPath $RitsuLibRoot).Path
 $bundledRuntime = Join-Path $RitsuLibRoot "compat/$ritsuSeries.0/STS2-RitsuLib.Runtime.dll"
-if ([Reflection.AssemblyName]::GetAssemblyName($bundledRuntime).Version -ne [version]'0.6.19.0') {
-    throw 'This build requires RitsuLib 0.6.19. Pass its directory with -RitsuLibRoot.'
+if ([Reflection.AssemblyName]::GetAssemblyName($bundledRuntime).Version -ne [version]'0.6.23.0') {
+    throw 'This build requires RitsuLib 0.6.23. Pass its directory with -RitsuLibRoot.'
 }
 if (!$RitsuLibReference) { $RitsuLibReference = $bundledRuntime }
 $ritsu = (Resolve-Path -LiteralPath $RitsuLibReference).Path
@@ -107,7 +107,7 @@ foreach ($name in @('LICENSE', 'THIRD_PARTY_NOTICES.md', 'licenses')) {
 }
 Copy-Item -LiteralPath "$project/vendor/notices/combat-solver-fool" -Destination "$out/licenses" -Recurse -Force
 Copy-Item -LiteralPath "$project/vendor/notices/combat-solver-1.0.6" -Destination "$out/licenses" -Recurse -Force
-Copy-Item -LiteralPath "$project/third-party/RitsuLib/LICENSE" -Destination "$out/licenses/RitsuLib-0.6.19-MIT.txt" -Force
+Copy-Item -LiteralPath "$project/third-party/RitsuLib/LICENSE" -Destination "$out/licenses/RitsuLib-0.6.23-MIT.txt" -Force
 Copy-Item -LiteralPath "$project/THIRD_PARTY_NOTICES.md" -Destination "$out/CoopSolver-THIRD-PARTY-NOTICES.md" -Force
 if (Test-Path -LiteralPath "$project/tests/CaseDriver") {
     Build-Library 'CaseDriver' "$project/tests/CaseDriver" @($kernelReference, "$out/CoopSolver.Planning.dll") @("$project/src/Planning/KernelAccess.cs")
@@ -116,3 +116,4 @@ if (Test-Path -LiteralPath "$project/tests/GuestReady") {
     Build-Library 'GuestReady' "$project/tests/GuestReady"
 }
 @{gameVersion=$version; stableVersion=$stableVersion; entryHash=(Get-FileHash "$out/CoopSolver.dll").Hash} | ConvertTo-Json | Set-Content -LiteralPath $buildInfo -Encoding utf8
+

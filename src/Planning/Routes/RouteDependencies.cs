@@ -551,6 +551,19 @@ internal static class RouteDependencies
                     if(gap<bestGap){best=pair;bestGap=gap;}
                 }
             if(best is not {} chosen)return null;
+            // If B already waits for A, try A -> C before serializing B -> C.
+            // Only split the observed conflict. Validate still checks every allowed order.
+            foreach(var prerequisite in dependencies)
+            {
+                if(lane[prerequisite.After]!=lane[chosen.Before] || prerequisite.After>chosen.Before ||
+                    lane[prerequisite.Before]==lane[chosen.After])continue;
+                var direct=new Edge(prerequisite.Before,chosen.After);
+                if(!dependencies.Contains(direct) && SplitsConflict(direct))
+                {
+                    chosen=direct;
+                    break;
+                }
+            }
             foreach(var earlier in EarlySources(chosen))
                 if(earlier is {} edge && !dependencies.Contains(edge) && SplitsConflict(edge))
                     return edge;

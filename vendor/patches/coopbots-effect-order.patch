@@ -1,0 +1,218 @@
+--- a/src/CoopBots.Kernel/Vendor/Prediction/CardEffectSpecRegistry.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/CardEffectSpecRegistry.cs
+@@ -172,6 +172,19 @@
+             || ResourceEffects.Contains(card.GetType())
+             || GenerationEffects.Contains(card.GetType());
+ 
++    private sealed record BigBangAfterStars(MegaCrit.Sts2.Core.Entities.Players.Player Owner, int Energy, int Forge)
++        : ICombatPredictionExecutionFrame
++    {
++        public ICombatPredictionExecutionFrame Fork(PredictionForkContext context) => this;
++        public bool Resume(CombatPredictionSimulator simulator)
++        {
++            if (simulator.IsOverOrEnding) return true;
++            simulator.GainEnergy(Owner, Energy);
++            PersistentPowerSupport.Forge(simulator, Owner, Forge);
++            return !simulator.HasPendingChoice;
++        }
++    }
++
+     public static bool Apply(
+         CombatPredictionSimulator simulator,
+         SimulatedCombatState combat,
+@@ -349,12 +362,15 @@
+                 applied = true;
+                 break;
+             case BigBang:
+-                simulator.GainEnergy(card.Owner, card.DynamicVars.Energy.IntValue);
++            {
++                // Draw is handled by the card mirror. Gaining stars can itself open a choice.
++                var tail = new BigBangAfterStars(card.Owner, card.DynamicVars.Energy.IntValue, card.DynamicVars.Forge.IntValue);
+                 if (!simulator.GainStars(card.Owner, card.DynamicVars.Stars.IntValue))
+-                    return true;
+-                PersistentPowerSupport.Forge(simulator, card.Owner, card.DynamicVars.Forge.IntValue);
+-                applied = true;
+-                break;
++                    simulator.AppendExecutionContinuation(tail);
++                else
++                    tail.Resume(simulator);
++                return true;
++            }
+             case BrightestFlame:
+             {
+                 combat.RecordBrightestFlameMaxHpLoss(card.DynamicVars.MaxHp.IntValue);
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.RelicTurnStart.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.RelicTurnStart.cs
+@@ -190,10 +190,6 @@
+                     }
+                     break;
+                 }
+-                case BloodVial when turn <= 1:
+-                case FakeBloodVial when turn <= 1:
+-                    simulator.Heal(player.Creature, relic.DynamicVars.Heal.BaseValue);
+-                    break;
+                 case ChoicesParadox when turn <= 1:
+                 {
+                     IReadOnlyList<PredictedCard> options = player.Character.CardPool
+@@ -325,16 +321,20 @@
+                 return true;
+             }
+         }
++        // AfterPlayerTurnStartLate is a separate pass, still in acquisition order.
++        if (turn <= 1 && !simulator.IsOverOrEnding)
++        {
++            foreach (RelicModel relic in relics)
++            {
++                if (relic.IsMelted) continue;
++                if (relic is BloodVial or FakeBloodVial
+ #if !COOPSOLVER_GAME_STABLE
+-        if (turn <= 1)
+-        {
+-            foreach (RelicModel relic in relics)
+-            {
+-                if (relic is BathTowel towel && !towel.IsMelted)
+-                    simulator.Heal(player.Creature, towel.DynamicVars.Heal.BaseValue);
+-            }
+-        }
++                    or BathTowel
+ #endif
++                    )
++                    simulator.Heal(player.Creature, relic.DynamicVars.Heal.BaseValue);
++            }
++        }
+         simulator.SynchronizePowerAmountPredictionStates();
+         return false;
+     }
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs
+@@ -299,10 +299,21 @@
+             }
+ 
+             // AfterPlayerTurnStartLate runs after all regular player listeners.
+-            if (s.PlayerTurnNumber <= 1 && rules.HasRelic(HotRelicId.BathTowel))
+-            {
+-                ushort towel = rules.GetRelicDefId(HotRelicId.BathTowel);
+-                HealCreature(ref s, ref cold, rules, scratch, 0, rules.Relics[towel].PrimaryValue);
++            if (s.PlayerTurnNumber <= 1)
++            {
++                for (int r = 0; r < activeRelics.Length; r++)
++                {
++                    ushort id = activeRelics[r].RelicDefId;
++                    if (id == 0 || id >= rules.Relics.Length) continue;
++                    HotRelicDef def = rules.Relics[id];
++                    var kind = def.RelicId != HotRelicId.None ? def.RelicId : HotRelicCatalog.FindByEntry(def.Entry);
++                    if (!IsLatePlayerStartRelic(kind)) continue;
++                    if (kind == HotRelicId.BathTowel)
++                        HealCreature(ref s, ref cold, rules, scratch, 0, def.PrimaryValue);
++                    else
++                        HotRelics.DispatchRelicHook(ref s, ref cold, rules, scratch, HotHookMask.AfterSideTurnStart, (byte)r, ref args);
++                    if (scratch.NeedsChoice || IsOverOrEnding(in s)) return;
++                }
+             }
+         }
+         finally
+@@ -328,6 +339,9 @@
+             or HotPowerId.YouAreMinePower;
+ 
+     [MethodImpl(MethodImplOptions.AggressiveInlining)]
++    private static bool IsLatePlayerStartRelic(HotRelicId rid)
++        => rid is HotRelicId.BloodVial or HotRelicId.FakeBloodVial or HotRelicId.BathTowel;
++
+     private static bool IsAfterPlayerTurnStartRelic(HotRelicId rid)
+         => rid is HotRelicId.Bellows
+             or HotRelicId.BoneTea
+@@ -550,7 +564,7 @@
+                                     HotRelicId rId = rDef.RelicId != HotRelicId.None
+                                         ? rDef.RelicId
+                                         : HotRelicCatalog.FindByEntry(rDef.Entry);
+-                                    if (IsAfterPlayerTurnStartRelic(rId))
++                                    if (IsAfterPlayerTurnStartRelic(rId) || IsLatePlayerStartRelic(rId))
+                                         continue;
+                                 }
+                             }
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Turn.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Turn.cs
+@@ -201,14 +201,14 @@
+         HotExecScratch scratch)
+         => RunAutoPostPlay(ref s, ref cold, rules, scratch)
+         && RunBeforePlayerTurnEnd(ref s, ref cold, rules, scratch)
+-        && RunPlayerTurnEndHandEffects(ref s, ref cold, rules, scratch, out int etherealExhaustCount)
++        && RunPlayerTurnEndHandEffects(ref s, ref cold, rules, scratch, s.HandCount, out int etherealExhaustCount)
+         && RunBeforePlayerHandFlush(ref s, ref cold, rules)
+         && RunPlayerHandFlush(ref s, ref cold, rules)
+         && RunAfterPlayerTurnEnd(ref s, ref cold, rules, scratch, etherealExhaustCount);
+ 
+     internal static HotStepResult StepPlayerEndStage(
+         ref CombatHotState s, ref HotColdSidecar? cold, HotRules rules, HotExecScratch scratch,
+-        PlayerEndStage stage, ref int etherealExhaustCount,
++        PlayerEndStage stage, ref int etherealExhaustCount, int regretHandCount,
+         ReadOnlySpan<HotChoiceSelection> choices = default, ushort groupOffset = 0)
+     {
+         if (!IsInProgress(in s) || s.TerminalOutcome != HotCombatOutcome.Ongoing ||
+@@ -223,7 +223,7 @@
+             {
+                 PlayerEndStage.AutoPostPlay => RunAutoPostPlay(ref s, ref cold, rules, scratch),
+                 PlayerEndStage.BeforeEnd => RunBeforePlayerTurnEnd(ref s, ref cold, rules, scratch),
+-                PlayerEndStage.HandEffects => RunPlayerTurnEndHandEffects(ref s, ref cold, rules, scratch, out etherealExhaustCount),
++                PlayerEndStage.HandEffects => RunPlayerTurnEndHandEffects(ref s, ref cold, rules, scratch, regretHandCount, out etherealExhaustCount),
+                 PlayerEndStage.BeforeFlush => RunBeforePlayerHandFlush(ref s, ref cold, rules),
+                 PlayerEndStage.Flush => RunPlayerHandFlush(ref s, ref cold, rules),
+                 PlayerEndStage.AfterEnd => RunAfterPlayerTurnEnd(ref s, ref cold, rules, scratch, etherealExhaustCount),
+@@ -335,7 +335,7 @@
+         return true;
+     }
+ 
+-    private static bool RunPlayerTurnEndHandEffects(ref CombatHotState s, ref HotColdSidecar? cold, HotRules rules, HotExecScratch scratch, out int etherealExhaustCount)
++    private static bool RunPlayerTurnEndHandEffects(ref CombatHotState s, ref HotColdSidecar? cold, HotRules rules, HotExecScratch scratch, int regretHandCount, out int etherealExhaustCount)
+     {
+         etherealExhaustCount = 0;
+         // BeforeTurnEnd Orb Passives (Lightning, Frost, Dark, Glass)
+@@ -345,10 +345,6 @@
+             if (scratch.NeedsChoice || CheckWinCondition(ref s, rules))
+                 return false;
+         }
+-
+-        // STS2 0.113.1 Regret.BeforeSideTurnEnd captures Pile.Cards.Count after Powers/Relics/Potions/Orbs
+-        // and BEFORE DoTurnEnd Ethereal exhaust (CombatState.IterateHookListeners -> DoTurnEnd).
+-        int regretHandCount = s.HandCount;
+ 
+         // Ethereal exhaust & Turn-End-In-Hand cards (Burn, Decay, Regret, Doubt, Shame, Infection, Toxic, Wither, Beckon, BadLuck, Debt)
+         // Snapshot Hand UIDs before exhausting so cards added mid-loop (e.g. BurningSticks clones, DarkEmbrace draws)
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
+@@ -617,6 +617,9 @@
+         var stageRoot = this;
+         int consumed = 0;
+         var ethereal = new int[PlayerCount];
++        // Regret snapshots each hand during BeforeSideTurnEnd, before any seat resolves orbs.
++        Span<int> regret = stackalloc int[PlayerCount];
++        regret.Clear();
+         CombatHotState state = default;
+         Span<HotPower> previous = stackalloc HotPower[HotLimits.MaxPowers];
+         foreach (var stage in Enum.GetValues<HotCombatEngine.PlayerEndStage>())
+@@ -634,7 +637,8 @@
+                 // enemy listeners run once, after the other player views.
+                 scratch.TeamActionState = stageRoot;
+                 var result = StepPlayerEndForSeat(ref state, ref cold, rules, scratch, stage,
+-                    ref ethereal[seat], omitEnemyListeners: seat != lastParticipant,choices[consumed..],groupOffset);
++                    ref ethereal[seat], regret[seat], omitEnemyListeners: seat != lastParticipant,choices[consumed..],groupOffset);
++                if (stage == HotCombatEngine.PlayerEndStage.BeforeEnd) regret[seat] = state.HandCount;
+                 consumed += scratch.ChoiceCursor;
+                 groupOffset = scratch.NextChoiceGroupSeq;
+                 if (result.NeedsChoice)
+@@ -664,13 +668,13 @@
+ 
+     private static HotStepResult StepPlayerEndForSeat(
+         ref CombatHotState state, ref HotColdSidecar? cold, HotRules rules, HotExecScratch scratch,
+-        HotCombatEngine.PlayerEndStage stage, ref int ethereal, bool omitEnemyListeners,
++        HotCombatEngine.PlayerEndStage stage, ref int ethereal, int regretHandCount, bool omitEnemyListeners,
+         ReadOnlySpan<HotChoiceSelection> choices, ushort groupOffset)
+     {
+         scratch.OmitEnemyPlayerEndListeners = omitEnemyListeners;
+         try
+         {
+-            return HotCombatEngine.StepPlayerEndStage(ref state,ref cold,rules,scratch,stage,ref ethereal,choices,groupOffset);
++            return HotCombatEngine.StepPlayerEndStage(ref state,ref cold,rules,scratch,stage,ref ethereal,regretHandCount,choices,groupOffset);
+         }
+         finally
+         {

@@ -336,7 +336,15 @@ internal sealed class NativeAutoMenu(Node screen,object identity)
             sent++;return;
         }
         var confirm=(NConfirmButton?)(handScreen?HandConfirm:pileScreen?PileConfirm:SimpleConfirm).GetValue(screen);
-        if(confirm==null || !confirm.IsVisibleInTree() || !confirm.IsEnabled)return;
+        if(confirm==null || !confirm.IsEnabled)return;
+        // A pile overlay can keep its confirm control hidden even after the
+        // selection is valid. Complete only the active, fully matched prompt.
+        if(pileScreen)
+        {
+            if(!ReferenceEquals(NOverlayStack.Instance?.Peek(),screen) ||
+                selected.Length!=picks.Length || picks.Any(c=>!selected.Contains(c)))return;
+        }
+        else if(!confirm.IsVisibleInTree())return;
         if(handScreen)ConfirmHand.Invoke(screen,new object[]{confirm});
         else (pileScreen?ConfirmPile:ConfirmSimple).Invoke(screen,null);
         confirmed=true;

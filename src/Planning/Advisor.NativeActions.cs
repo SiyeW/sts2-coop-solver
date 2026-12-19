@@ -491,7 +491,7 @@ internal sealed partial class Advisor
                 if(previous is not {Ending.Verified:true} && view.shownLine is {Ending.Verified:true} verified)
                     previous=verified;
                 var nextRoute=previous??view.SearchPresentation?.Preview;
-                var playedTail=played is {Kind:"end"} closing?view.SuffixAfterObservedRound(closing):null;
+                var playedTail=played is {Kind:"end"} closing?view.SuffixAfterObservedRound(closing,nextRoute):null;
                 liveAdvisor!.PrepareRoundAdvance(pending,nextRoute,playedTail);
             }
             else liveAdvisor?.ClearRoundAdvance();

@@ -46,31 +46,21 @@ internal static class DeathSaves
         bool potion=__0 is PotionModel;
         ledger.AddOrUpdate(state,new(previous,new(seat.NetId,__0.Id.Entry,potion,hp),(previous?.Hp??0)+hp));
     }
-    internal static int Restored(KernelSession state)
+    internal static int DamageSince(KernelSession root,KernelSession state)
     {
-        var combat=(SimulatedCombatState)state.Simulator.State.CombatState;
-        return combat.DeathSaveRelicHpRestored+combat.DeathSavePotionHpRestored;
-    }
-    internal static double Cost(KernelSession state)
-    {
-        var combat=(SimulatedCombatState)state.Simulator.State.CombatState;
-        return Math.Max(Restored(state),state.Party.Sum(p=>combat.GetRecoveredHp(p.Creature)));
-    }
-    internal static double RecoverySince(KernelSession root,KernelSession state)
-    {
-        double extra=Cost(state)-Cost(root);
         var current=(SimulatedCombatState)state.Simulator.State.CombatState;
         var initial=(SimulatedCombatState)root.Simulator.State.CombatState;
-        double hpGain=state.Party.Sum(p=>state.Hp(p.Creature)-root.Hp(p.Creature)+current.GetCumulativeHpLost(p.Creature)-initial.GetCumulativeHpLost(p.Creature));
-        return Math.Max(extra,hpGain);
+        return state.Party.Sum(p=>Math.Max(0,current.GetCumulativeHpLost(p.Creature)-initial.GetCumulativeHpLost(p.Creature)));
     }
     internal static int UsedBottles(KernelSession state)=>((SimulatedCombatState)state.Simulator.State.CombatState).PotionUses.Count;
     internal static TerminalRecord WithInventory(TerminalRecord end,KernelSession root,KernelSession state)
     {
-        double extra=RecoverySince(root,state);
+        // Preserve the terminal record format. Ending HP minus this adjustment
+        // equals starting HP minus damage, even after revivals or max HP changes.
+        int extra=end.PostCombatHp.Sum()-root.Party.Sum(p=>root.Hp(p.Creature))+DamageSince(root,state);
         int returnHp=end is {Victory:true,Verified:true} && root.Party.Count>1?end.PostCombatHp.Count(h=>h<=0):0;
         return GoalResult.Tag(end with {IrreversibleLoss=returnHp>0?0:end.IrreversibleLoss,ResourcesConsumed=UsedBottles(state)-UsedBottles(root),
-            ConsumablePreservationPremium=extra-returnHp},GoalResult.Capture(root,state));
+            ConsumablePreservationPremium=extra},GoalResult.Capture(root,state));
     }
     internal static Revival[] Events(HudRoundHp[]? rounds,ulong seat,int? round=null)=>
         rounds?.Where(r=>!round.HasValue || r.Round==round).SelectMany(r=>r.Revives?.Values.SelectMany(v=>v)??Enumerable.Empty<Revival>())

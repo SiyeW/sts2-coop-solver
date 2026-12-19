@@ -23,8 +23,22 @@ internal sealed partial class Advisor
             capturedWitness,localSeed:seed);
     }
 
+    private SeedRoute? lastTeamSeed;
+    private KernelSession? lastTeamRoot;
     private void ReadRetainedLiveRoute()
     {
+        // A winning opening may arrive after the first live lookup, or a
+        // pending suffix can displace that lookup and subsequently fail.
+        if(retainedLiveRoute==null && owner is {searchEnabled:true,exchange:{} battle} controller &&
+            root!=null && capturedWitness!=null && root.Party.Count>1 && controller.livePotion.Manual==null &&
+            !pendingCheckVisible && pendingSuffix==null &&
+            battle.OpeningRoute is {Terminal:true,Won:true} opening &&
+            (!ReferenceEquals(lastTeamRoot,root) || !ReferenceEquals(lastTeamSeed,opening)) &&
+            (livePosition??battle.Current(capturedWitness)) is {} pos)
+        {
+            lastTeamRoot=root;lastTeamSeed=opening;
+            retainedLiveRoute=new PausedRoute(root,null,battle,pos,null,capturedWitness);
+        }
         if(retainedLiveRoute is not {} lookup)return;
         if(!ReferenceEquals(root,lookup.Root) || owner?.searchEnabled!=true)
         {
@@ -34,6 +48,11 @@ internal sealed partial class Advisor
         if(lookup.Done)
         {
             retainedLiveRoute=null;
+            if(lookup.CheckedTeamSeed is {} checkedSeed)
+            {
+                lastTeamRoot=root;
+                lastTeamSeed=checkedSeed;
+            }
             if(earlyOpeningSeed!=null)
                 TraceRoute(board,"opening_choice_suffix_checked",new {accepted=lookup.Result?.Ending?.Verified==true,
                     steps=lookup.Result?.Steps.Length});
@@ -48,7 +67,7 @@ internal sealed partial class Advisor
     private void CancelRetainedLiveRoute()
     {
         if(retainedLiveRoute!=null)retainedLiveRoute.Cancelled=true;
-        retainedLiveRoute=null;
+        retainedLiveRoute=null;lastTeamRoot=null;lastTeamSeed=null;
     }
 
     private bool pausedRouteRead;
@@ -103,7 +122,8 @@ internal sealed partial class Advisor
         if(!ReferenceEquals(boundRoot,root) && pausedWork==null)
             pausedWork=new(meter,PackedGameplaySearch.Capture(board,root,suffix,memory:owner?.Memory,
                 battle:owner?.packedBattle,retainedOnly:true));
-        if(savedResult?.Ending?.Verified==true)return;
+        bool verifiedHere=savedResult?.Ending?.Verified==true;
+        if(verifiedHere && pausedRoute==null) return;
         if(pausedRouteRead)
         {
             // The opening worker can find a continuation after the live
@@ -113,7 +133,8 @@ internal sealed partial class Advisor
                 ReferenceEquals(checkedOpeningSeed,seed))return;
             checkedOpeningSeed=seed;
             int used=battle.MatchedPrefix(position,seed);
-            if(used<0 || used>=seed.Steps.Length)return;
+            if(used>=seed.Steps.Length || (used<0 && (owner.livePotion.Manual!=null ||
+                battle.TeamSuffix(position,seed)==null)))return;
             // Only the seed changed. Keep the same root count and packed input.
             pausedRoute=null;
             pausedRouteRead=false;
@@ -123,14 +144,16 @@ internal sealed partial class Advisor
             checkedOpeningSeed=owner?.exchange?.OpeningRoute;
             var packed=pausedWork?.Input;
             pausedRoute=new PausedRoute(root,suffix,owner?.exchange,livePosition,owner?.SeedDirectory,capturedWitness,
-                earlyOpeningSeed??owner?.localRoutes?.ForPosition(capturedWitness)?.Seed,packed);
+                earlyOpeningSeed??owner?.localRoutes?.ForPosition(capturedWitness)?.Seed,packed,
+                compareTeamWins:owner?.livePotion.Manual==null);
         }
         var verified=pausedRoute.Result;
         ReadRequestedSuffixFailure(pausedRoute.RequestedSuffixFailed);
         if(verified!=null && !ReferenceEquals(verified,pausedRoute.Published))
         {
             pausedRoute.Published=verified;
-            RenderLine(verified);pendingSuffix=verified;
+            RenderLine(verified);
+            if(ReferenceEquals(shownLine,verified))pendingSuffix=verified;
             pendingCheckVisible=false;lastTrim=liveMessage="";
             owner!.nextHud=0;
         }
@@ -157,14 +180,16 @@ internal sealed partial class Advisor
         internal readonly KernelSession Root;
         internal readonly PackedGameplaySearch.Input? Packed;
         internal volatile bool Cancelled,Done,OrderConfirmed,RequestedSuffixVerified,RequestedSuffixFailed;
+        internal volatile string? SuffixIssue;
         internal volatile InteractiveSearch.Line? Result;
+        internal volatile SeedRoute? CheckedTeamSeed;
         internal InteractiveSearch.Line? Published;
         private readonly IEnumerator<bool> job;
         internal PausedRoute(KernelSession board,InteractiveSearch.Line? line,BattleExchange? battle,
-            BattleExchange.Position? position,string? directory,string witness,SeedRoute? localSeed=null,PackedGameplaySearch.Input? packed=null)
+            BattleExchange.Position? position,string? directory,string witness,SeedRoute? localSeed=null,PackedGameplaySearch.Input? packed=null,bool compareTeamWins=false)
         {
             Root=board;Packed=packed;
-            job=Check(board,line,battle,position,directory,witness,localSeed).GetEnumerator();
+            job=Check(board,line,battle,position,directory,witness,localSeed,compareTeamWins).GetEnumerator();
             InteractiveSearch.Dispatcher.Post(Slice,true);
         }
         private void Slice()
@@ -189,7 +214,7 @@ internal sealed partial class Advisor
             job.Dispose();Done=true;
         }
         private IEnumerable<bool> Check(KernelSession board,InteractiveSearch.Line? line,BattleExchange? battle,
-            BattleExchange.Position? position,string? directory,string witness,SeedRoute? localSeed)
+            BattleExchange.Position? position,string? directory,string witness,SeedRoute? localSeed,bool compareTeamWins)
         {
             void Keep(InteractiveSearch.Line value,KernelSession state)
             {
@@ -207,9 +232,10 @@ internal sealed partial class Advisor
                 foreach(var tick in InteractiveSearch.CheckRequestedSuffix(board,line,Keep,verified=>{
                     RequestedSuffixVerified=verified;
                     RequestedSuffixFailed=!verified;
-                },()=>OrderConfirmed=true))yield return tick;
+                },()=>OrderConfirmed=true,reason=>SuffixIssue=reason))yield return tick;
             }
-            if(RequestedSuffixVerified && Result?.Ending is {Verified:true})yield break;
+            if(RequestedSuffixVerified && Result?.Ending is {Verified:true} &&
+                (!compareTeamWins || board.Party.Count<2 || battle==null || position==null))yield break;
             if(Packed!=null && SearchWorkerClient.BranchWin(Packed,board) is {} cached)
             {
                 Keep(cached,board);
@@ -218,12 +244,24 @@ internal sealed partial class Advisor
             if(position!=null && battle!=null)
             {
                 int seen=0;
+                var teamSeed=CheckedTeamSeed=battle.OpeningRoute;
+                bool triedOpening=false;
                 foreach(var saved in battle.NewContinuations(position,ref seen))
                 {
                     if(!saved.Route.Terminal)continue;
+                    triedOpening|=ReferenceEquals(saved.Route,teamSeed);
                     var suffix=saved.Route with {Steps=saved.Route.Steps[saved.Used..]};
                     foreach(var tick in InteractiveSearch.ReplayKnown(board,null,suffix,Keep))yield return tick;
                 }
+                // A verified win can still lose more HP. Compare verified alternatives
+                // even when the worker has already produced a winning continuation.
+                if(!triedOpening && teamSeed!=null &&
+                    battle.TeamSuffix(position,teamSeed) is {} candidate)
+                {
+                    foreach(var tick in InteractiveSearch.ReplayKnown(board,null,candidate,Keep))yield return tick;
+                }
+                if(board.Party.Count>1 && battle.PreviousTeamSuffix(position,teamSeed) is {} prior)
+                    foreach(var tick in InteractiveSearch.ReplayKnown(board,null,prior,Keep))yield return tick;
             }
             if(localSeed is {Terminal:true})
                 foreach(var tick in InteractiveSearch.ReplayKnown(board,null,localSeed,Keep))yield return tick;

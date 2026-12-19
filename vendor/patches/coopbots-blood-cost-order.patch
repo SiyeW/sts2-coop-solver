@@ -1,0 +1,61 @@
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardOnPlayMirrors.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardOnPlayMirrors.cs
+@@ -112,6 +112,11 @@
+             ((SimulatedCombatState)context.CombatState).ResolveTutor(
+                 context.Simulator, context.Card, context.TargetPlayer));
+         registry.Register<Lift>((card, context) => context.GainBlock(context.Target));
++        // Pay HP before the attack/block, including when self-damage triggers a revive.
++        var bloodAttack = new CardEffectRecipe([CardEffectKind.OwnerHpLoss, CardEffectKind.Attack]);
++        registry.Register<Hemokinesis>(bloodAttack.Execute);
++        registry.Register<Breakthrough>(bloodAttack.Execute);
++        registry.Register<BloodWall>(new CardEffectRecipe([CardEffectKind.OwnerHpLoss, CardEffectKind.Block]).Execute);
+         registry.Register<DemonicShield>(DemonicShieldEffects.Execute);
+         registry.Register<Mangle>(GeneralCardMirrors.GeneralAttackOnPlay);
+         registry.Register<IAmInvincible>(GeneralCardMirrors.GeneralBlockOnPlay);
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardEffectRecipe.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardEffectRecipe.cs
+@@ -38,6 +38,11 @@
+         for (int index = nextIndex; index < Effects.Count; index++)
+         {
+             CardEffectKind effect = Effects[index];
++            // Check after any suspended loss hooks have resumed. A fatal cost stops the follow-up.
++            if (index > 0 && Effects[index - 1] == CardEffectKind.OwnerHpLoss
++                && effect is CardEffectKind.Attack or CardEffectKind.Block
++                && context.State.GetCreature(card.Owner.Creature).IsDead)
++                return true;
+             using var dispatch = context.Simulator.BeginExecutionDispatch();
+             if (effect is CardEffectKind.OwnerDrawOne or CardEffectKind.OwnerDrawCards or CardEffectKind.RecipientDrawCards)
+                 context.Simulator.AcknowledgeExecutionDispatch();
+--- a/src/CoopBots.Kernel/Vendor/Prediction/CardEffectSpecRegistry.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/CardEffectSpecRegistry.cs
+@@ -119,13 +119,13 @@
+ 
+     private static readonly HashSet<Type> ResourceEffects =
+     [
+-        typeof(BigBang), typeof(BloodWall), typeof(Breakthrough), typeof(BrightestFlame), typeof(GatherLight),
++        typeof(BigBang), typeof(BrightestFlame), typeof(GatherLight),
+         // CoopBots multiplayer port: instant team/target energy, no power lifecycle needed.
+         typeof(EnergySurge), typeof(BelieveInYou),
+         // CoopBots multiplayer port: team-wide next-turn draw and the
+         // HP-for-ally-block trade; both are handled in the switch.
+         typeof(Plot),
+-        typeof(Glow), typeof(Hemokinesis), typeof(ShiningStrike), typeof(SolarStrike),
++        typeof(Glow), typeof(ShiningStrike), typeof(SolarStrike),
+         typeof(AllForOne), typeof(BoneShards), typeof(Bulwark), typeof(Claw), typeof(Compact),
+         typeof(DeathsDoor), typeof(DeprecatedCard), typeof(EvilEye), typeof(GeneticAlgorithm), typeof(Glitterstream), typeof(GoForTheEyes),
+         typeof(Misery), typeof(Modded), typeof(MoltenFist), typeof(MomentumStrike), typeof(PullAggro),
+@@ -355,14 +355,6 @@
+                 PersistentPowerSupport.Forge(simulator, card.Owner, card.DynamicVars.Forge.IntValue);
+                 applied = true;
+                 break;
+-            case BloodWall or Breakthrough or Hemokinesis:
+-                simulator.Damage(
+-                    card.Owner.Creature,
+-                    card.DynamicVars.HpLoss.IntValue,
+-                    ValueProp.Unblockable | ValueProp.Unpowered | ValueProp.Move,
+-                    card.Owner.Creature);
+-                applied = true;
+-                break;
+             case BrightestFlame:
+             {
+                 combat.RecordBrightestFlameMaxHpLoss(card.DynamicVars.MaxHp.IntValue);

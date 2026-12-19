@@ -1,0 +1,85 @@
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
+@@ -341,6 +341,7 @@
+             .GroupBy(power => (power.Owner, power.GetType()))
+             .Where(group => group.Skip(1).Any())
+             .SelectMany(group => group)
++            .Concat(rootPowers.Where(power => power.InstanceType == MegaCrit.Sts2.Core.Entities.Powers.PowerInstanceType.InstancedPerApplier))
+             .ToHashSet<PowerModel>(ReferenceEqualityComparer.Instance);
+         _playerNames = inner.Players.ToDictionary(
+             player => player,
+@@ -709,8 +710,9 @@
+         {
+             return 0;
+         }
+-        bool instanced = incoming.InstanceType == MegaCrit.Sts2.Core.Entities.Powers.PowerInstanceType.Instanced;
+-        bool firstApplication = instanced || GetAmount<T>(target) == 0;
++        PowerModel? existingInstance = FindPerApplierInstance(incoming, target);
++        bool instanced = incoming.InstanceType != MegaCrit.Sts2.Core.Entities.Powers.PowerInstanceType.None && existingInstance is null;
++        bool firstApplication = instanced || (existingInstance is null && GetAmount<T>(target) == 0);
+         // Native PowerCmd.Apply scales only a newly acquired enemy power.
+         // An existing instance goes through ModifyAmount with the unscaled offset.
+         if (firstApplication && Players.Count > 1 && target.Side == CombatSide.Enemy
+@@ -723,7 +725,9 @@
+         if (firstApplication)
+             beforeApplied?.Invoke(amount);
+         PowerModel simulated;
+-        if (instanced)
++        if (existingInstance is not null)
++            simulated = GetMutablePowerInstance(existingInstance);
++        else if (instanced)
+         {
+             simulated = incoming;
+             PowerPredictionStateSupport.CaptureFreshState(_stateStore, simulated);
+@@ -891,9 +895,21 @@
+         apply(this, target, amount, applier);
+     }
+ 
++    // Per-applier powers share stacks only within the same source, even after a fork.
++    private PowerModel? FindPerApplierInstance(PowerModel incoming, Creature owner)
++    {
++        if (incoming.InstanceType != MegaCrit.Sts2.Core.Entities.Powers.PowerInstanceType.InstancedPerApplier)
++            return null;
++        foreach (PowerModel power in EffectivePowers())
++            if (power.Amount != 0 && power.GetType() == incoming.GetType()
++                && ReferenceEquals(power.Owner, owner) && ReferenceEquals(power.Applier, incoming.Applier))
++                return power;
++        return null;
++    }
++
+     public int GetAmount<T>(Creature target) where T : PowerModel
+     {
+-        if (CanonicalModels.Power<T>().InstanceType == MegaCrit.Sts2.Core.Entities.Powers.PowerInstanceType.Instanced)
++        if (CanonicalModels.Power<T>().InstanceType != MegaCrit.Sts2.Core.Entities.Powers.PowerInstanceType.None)
+             return GetPower<T>(target)?.Amount ?? 0;
+         if (_powers != null && _powers.TryGetValue((target, typeof(T)), out PowerModel? power))
+             return power.Amount;
+@@ -904,7 +920,7 @@
+ 
+     public T? GetPower<T>(Creature target) where T : PowerModel
+     {
+-        if (CanonicalModels.Power<T>().InstanceType == MegaCrit.Sts2.Core.Entities.Powers.PowerInstanceType.Instanced)
++        if (CanonicalModels.Power<T>().InstanceType != MegaCrit.Sts2.Core.Entities.Powers.PowerInstanceType.None)
+             return EffectivePowers().OfType<T>().FirstOrDefault(power => ReferenceEquals(power.Owner, target));
+         if (_powers != null && _powers.TryGetValue((target, typeof(T)), out PowerModel? power))
+             return (T)power;
+@@ -962,7 +978,7 @@
+         if (current == amount)
+             return;
+         T canonical = CanonicalModels.Power<T>();
+-        PowerModel simulated = canonical.InstanceType == MegaCrit.Sts2.Core.Entities.Powers.PowerInstanceType.Instanced
++        PowerModel simulated = canonical.InstanceType != MegaCrit.Sts2.Core.Entities.Powers.PowerInstanceType.None
+             && GetPower<T>(target) is { } instance
+                 ? GetMutablePowerInstance(instance)
+                 : GetOrCreatePower(target, canonical, null);
+@@ -1086,7 +1102,9 @@
+             return;
+         }
+         PowerModel simulated;
+-        if (incoming.InstanceType == MegaCrit.Sts2.Core.Entities.Powers.PowerInstanceType.Instanced)
++        if (FindPerApplierInstance(incoming, owner) is { } existingInstance)
++            simulated = GetMutablePowerInstance(existingInstance);
++        else if (incoming.InstanceType != MegaCrit.Sts2.Core.Entities.Powers.PowerInstanceType.None)
+         {
+             simulated = incoming;
+             PowerPredictionStateSupport.CaptureFreshState(_stateStore, simulated);

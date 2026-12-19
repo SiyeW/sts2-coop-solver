@@ -1,0 +1,11 @@
+--- a/src/CoopBots.Kernel/Vendor/Prediction/CardEffectSpecRegistry.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/CardEffectSpecRegistry.cs
+@@ -479,7 +479,7 @@
+                     nextTurn.BaseValue,
+                     nextTurn.Props,
+                     playedCard,
+-                    null,
++                    originatingPlay,
+                     out _);
+                 combat.Apply<BlockNextTurnPower>(ownerCreature, (int)amount, ownerCreature);
+                 applied = true;

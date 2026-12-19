@@ -1,0 +1,885 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotTranspositionTable.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotTranspositionTable.cs
+@@ -507,20 +507,20 @@
+     /// Retention priority comparator for full <see cref="MaxLabelsPerHashKey"/> chains:
+     /// negative means <paramref name="a"/> is BETTER to retain than <paramref name="b"/>;
+     /// positive means <paramref name="a"/> is WORSE (evict first).
+-    /// Order: <c>(DeathSave ASC, PotionCount ASC, OptionalPaidPotionCount ASC, PotionCost ASC, HpLost ASC, Score DESC)</c>.
++    /// Order: <c>(DeathSave ASC, HpLost ASC, PotionCount ASC, OptionalPaidPotionCount ASC, PotionCost ASC, Score DESC)</c>.
+     /// </summary>
+     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+     private static int CompareRetentionPriority(in HotTtLabel a, in HotTtLabel b)
+     {
+         int cmp = a.DeathSaveUseCount.CompareTo(b.DeathSaveUseCount);
+         if (cmp != 0) return cmp;
++        cmp = a.HpLost.CompareTo(b.HpLost);
++        if (cmp != 0) return cmp;
+         cmp = a.PotionCount.CompareTo(b.PotionCount);
+         if (cmp != 0) return cmp;
+         cmp = a.OptionalPaidPotionCount.CompareTo(b.OptionalPaidPotionCount);
+         if (cmp != 0) return cmp;
+         cmp = a.PotionStrategicCost.CompareTo(b.PotionStrategicCost);
+-        if (cmp != 0) return cmp;
+-        cmp = a.HpLost.CompareTo(b.HpLost);
+         if (cmp != 0) return cmp;
+         return b.Score.CompareTo(a.Score);
+     }
+@@ -530,13 +530,13 @@
+     {
+         int cmp = probe.DeathSaveUseCount.CompareTo(label.DeathSaveUseCount);
+         if (cmp != 0) return cmp;
++        cmp = probe.HpLost.CompareTo(label.HpLost);
++        if (cmp != 0) return cmp;
+         cmp = probe.PotionCount.CompareTo(label.PotionCount);
+         if (cmp != 0) return cmp;
+         cmp = probe.OptionalPaidPotionCount.CompareTo(label.OptionalPaidPotionCount);
+         if (cmp != 0) return cmp;
+         cmp = probe.PotionStrategicCost.CompareTo(label.PotionStrategicCost);
+-        if (cmp != 0) return cmp;
+-        cmp = probe.HpLost.CompareTo(label.HpLost);
+         if (cmp != 0) return cmp;
+         return label.Score.CompareTo(probe.Score);
+     }
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotRouteQuality.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotRouteQuality.cs
+@@ -684,8 +684,7 @@
+ }
+ 
+ /// <summary>
+-/// Standalone authoritative route quality evaluator and comparator built on ONE unified economic objective:
+-/// <c>V(route) = NetPersistentHpDeltaCenti - NetPotionOpportunityCostCenti</c> (in centi-HP).
++/// Victory ranking uses cumulative damage and then the number of potions used.
+ /// </summary>
+ internal static class HotRouteQuality
+ {
+@@ -791,27 +790,7 @@
+         var team=node.Cold?.TeamEvaluation;
+         int endPlayerMaxHp = team?.Summary.PlayerMaxHp ??
+             Math.Max(1, policy.InitialPlayerMaxHp - node.PlayerMaxHpDelta);
+-        int postCombatHeal = RankedPostCombatRelicHeal(
+-            policy.PostCombatRelicHeal,
+-            won,
+-            node.PlayerHp,
+-            endPlayerMaxHp);
+-
+-        int feedMaxHpExcluded = node.FeedCount * policy.FeedMaxHpPerKill;
+-        int netHpDeltaCenti = team?.NetHpDeltaCenti ?? ComputeNetPersistentHpDeltaCenti(
+-            endPlayerHp: node.PlayerHp,
+-            postCombatMonotoneHeal: postCombatHeal,
+-            initialPlayerHp: policy.InitialPlayerHp,
+-            endPlayerMaxHp: endPlayerMaxHp,
+-            initialPlayerMaxHp: policy.InitialPlayerMaxHp,
+-            deathSaveHpRestored: node.DeathSaveHpRestored,
+-            growthHpCredit: node.GrowthHpCredit,
+-            bossHpRelief: policy.StrategicBossHpRelief,
+-            ignoreLongTermRewards: policy.IgnoreLongTermRewards,
+-            relicHpCredit: node.RelicHpCredit,
+-            relicHealingHpCredit: node.RelicHealingHpCredit,
+-            feedMaxHpExcluded: feedMaxHpExcluded);
+-
++        int netHpDeltaCenti = -node.HpLost * HotSearchConstants.HpFixedScale;
+         int netPotionCostCenti = team?.NetPotionCostCenti ?? HotPotionPolicy.ComputeNetPotionOpportunityCostCenti(
+             node.PotionStrategicCost,
+             node.OptionalPaidPotionCount,
+@@ -820,9 +799,7 @@
+             in policy);
+ 
+         int strategicDeficitWholeHp = RoundCentiToHp(-netHpDeltaCenti);
+-        int optionalPotionWholeHp = netPotionCostCenti > 0
+-            ? Math.Max(1, RoundCentiToHp(netPotionCostCenti))
+-            : 0;
++        int optionalPotionWholeHp = node.OptionalPaidPotionCount;
+ 
+         return new HotRouteKey(
+             Won: won,
+@@ -893,8 +870,8 @@
+             if (pureGrowthRewardCount == 0 && relicSatisfiedPriority == 0 && q.GrowthRewardCount != 0)
+                 pureGrowthRewardCount = q.GrowthRewardCount;
+ 
+-            int netHpDeltaCentiFromQ = -q.StrategicHpDeficit * HotSearchConstants.HpFixedScale;
+-            int potionCostCentiFromQ = Math.Max(0, q.PotionStrategicCost) * HotSearchConstants.HpFixedScale;
++            int netHpDeltaCentiFromQ = -Math.Max(0,q.ProjectedBattleHpLost-policy.BattleHpLostSoFar) * HotSearchConstants.HpFixedScale;
++            int potionCostCentiFromQ = Math.Max(0, q.PotionStrategicCost);
+ 
+             return new HotRouteKey(
+                 Won: q.Won && !isEventDefeat,
+@@ -902,7 +879,7 @@
+                 DeathSaveUseCount: (byte)Math.Clamp(q.DeathSaveUseCount, 0, byte.MaxValue),
+                 OutstandingStolen: q.OutstandingStolenResource,
+                 ForfeitsGold: q.ForfeitsEncounterGold,
+-                StrategicHpDeficit: q.StrategicHpDeficit,
++                StrategicHpDeficit: Math.Max(0,q.ProjectedBattleHpLost-policy.BattleHpLostSoFar),
+                 OptionalPotionStrategicCost: q.PotionStrategicCost,
+                 RawPotionStrategicCost: q.PotionStrategicCost,
+                 GrowthHpCredit: pureGrowthHpCredit,
+@@ -940,29 +917,10 @@
+ 
+         bool won = snap.AllEnemiesDead && !snap.PlayerDead && !result.OnlyDeathRoutesFound && !isEventDefeat;
+         bool survives = !snap.PlayerDead && snap.PlayerHp > 0;
+-        int postCombatHeal = RankedPostCombatRelicHeal(
+-            policy.PostCombatRelicHeal,
+-            won,
+-            snap.PlayerHp,
+-            snap.PlayerMaxHp);
+         int pureGrowthHp = policy.IgnoreLongTermRewards ? 0 : snap.GrowthHpCredit;
+         int pureGrowthCount = policy.IgnoreLongTermRewards ? 0 : snap.GrowthRewards.Total;
+-        int snapFeedMaxHpExcluded = snap.GrowthRewards.Feed * policy.FeedMaxHpPerKill;
+-        int netHpDeltaCenti = ComputeNetPersistentHpDeltaCenti(
+-            endPlayerHp: snap.PlayerHp,
+-            postCombatMonotoneHeal: postCombatHeal,
+-            initialPlayerHp: policy.InitialPlayerHp,
+-            endPlayerMaxHp: snap.PlayerMaxHp,
+-            initialPlayerMaxHp: policy.InitialPlayerMaxHp,
+-            deathSaveHpRestored: snap.DeathSaveHpRestored,
+-            growthHpCredit: pureGrowthHp,
+-            bossHpRelief: policy.StrategicBossHpRelief,
+-            ignoreLongTermRewards: policy.IgnoreLongTermRewards,
+-            relicHpCredit: relicHpCredit,
+-            relicHealingHpCredit: relicHealingHpCredit,
+-            feedMaxHpExcluded: snapFeedMaxHpExcluded);
+-
+-        int potionCostCenti = Math.Max(0, result.PotionHpRequired) * HotSearchConstants.HpFixedScale;
++        int netHpDeltaCenti = -Math.Max(0, result.ProjectedBattleHpLost - policy.BattleHpLostSoFar) * HotSearchConstants.HpFixedScale;
++        int potionCostCenti = Math.Max(0, result.PotionHpRequired);
+ 
+         return new HotRouteKey(
+             Won: won,
+@@ -1081,57 +1039,11 @@
+             return b.Score.CompareTo(a.Score);
+         }
+ 
+-        // 5. Unified persistent-HP economic value V = NetPersistentHpDelta - NetPotionOpportunityCost
+-        if (a.HasCentiPrecision && b.HasCentiPrecision)
+-        {
+-            if (includeOptionalPotionCost)
+-            {
+-                long aV = (long)a.NetPersistentHpDeltaCenti - a.NetPotionOpportunityCostCenti;
+-                long bV = (long)b.NetPersistentHpDeltaCenti - b.NetPotionOpportunityCostCenti;
+-                cmp = bV.CompareTo(aV);
+-                if (cmp != 0)
+-                    return cmp;
+-            }
+-
+-            // Tie-break on exact NetPersistentHpDelta (higher ending HP wins when HpGain == PotionCost!)
+-            cmp = b.NetPersistentHpDeltaCenti.CompareTo(a.NetPersistentHpDeltaCenti);
+-            if (cmp != 0)
+-                return cmp;
+-        }
+-        else
+-        {
+-            if (includeOptionalPotionCost)
+-            {
+-                long aCost = (long)a.StrategicHpDeficit + a.OptionalPotionStrategicCost;
+-                long bCost = (long)b.StrategicHpDeficit + b.OptionalPotionStrategicCost;
+-                cmp = aCost.CompareTo(bCost);
+-                if (cmp != 0)
+-                    return cmp;
+-            }
+-
+-            cmp = a.StrategicHpDeficit.CompareTo(b.StrategicHpDeficit);
+-            if (cmp != 0)
+-                return cmp;
+-        }
+-
+-        // 6. Strategy goal credit & realized reward/priority count (excludes MeatOnTheBone HealingHpCredit)
+-        cmp = b.StrategyGoalHpCredit.CompareTo(a.StrategyGoalHpCredit);
+-        if (cmp != 0)
+-            return cmp;
+-
+-        cmp = b.StrategyGoalCount.CompareTo(a.StrategyGoalCount);
+-        if (cmp != 0)
+-            return cmp;
+-
+-        // 7. Lower raw projected battle HP loss on equal persistent HP
++        // Compare actual damage, never ending HP or an HP equivalent of a bottle.
+         cmp = a.ProjectedBattleHpLost.CompareTo(b.ProjectedBattleHpLost);
+-        if (cmp != 0)
+-            return cmp;
+-
+-        // 8. Fewer potions used (prevents wasting 0-cost/free potions for 0 gain)
++        if (cmp != 0) return cmp;
+         cmp = a.ProjectedBattlePotionCount.CompareTo(b.ProjectedBattlePotionCount);
+-        if (cmp != 0)
+-            return cmp;
++        if (cmp != 0) return cmp;
+ 
+         // 9. Faster victory turn
+         cmp = a.CombatEndedTurn.CompareTo(b.CombatEndedTurn);
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotTeamState.Evaluation.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotTeamState.Evaluation.cs
+@@ -50,15 +50,7 @@
+             alchemize+=summary.AlchemizeCount;saveCount+=summary.DeathSaveUseCount;feed+=summary.FeedCount;
+             relHP+=summary.RelicHpCredit;relHeal+=summary.RelicHealingHpCredit;
+             netCost+=cost;
+-            int endingHp=VictoryHealth.ReturningHp(summary.PlayerHp,summary.PlayerMaxHp,
+-                outcome==HotCombatOutcome.Victory);
+-            int heal=HotRouteQuality.RankedPostCombatRelicHeal(policy.PostCombatRelicHeal,summary.IsVictory,
+-                endingHp,summary.PlayerMaxHp);
+-            netHp+=HotRouteQuality.ComputeNetPersistentHpDeltaCenti(endingHp,heal,policy.InitialPlayerHp,
+-                summary.PlayerMaxHp,policy.InitialPlayerMaxHp,summary.DeathSaveHpRestored,summary.GrowthHpCredit,
+-                policy.StrategicBossHpRelief,policy.IgnoreLongTermRewards,summary.RelicHpCredit,
+-                summary.RelicHealingHpCredit,summary.FeedCount*policy.FeedMaxHpPerKill);
+-
++            netHp-=summary.HpLost*HotSearchConstants.HpFixedScale;
+             personalScore+=evaluated.Score-shared[0]; sharedScore+=shared[0];
+             personalSetup+=evaluated.SetupScore-shared[1]; sharedSetup+=shared[1];
+             personalInvestment+=evaluated.BoardInvestment-shared[2]; sharedInvestment+=shared[2];
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotBeamRetention.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotBeamRetention.cs
+@@ -1428,81 +1428,11 @@
+     }
+ 
+     /// <summary>
+-    /// Intermediate persistent net HP loss in centi-HP (<c>100 = 1.00 Persistent HP</c>, lower is better),
+-    /// aligned with <see cref="HotRouteQuality.ComputeNetPersistentHpDeltaCenti"/>:
+-    /// applies <see cref="HotSearchPolicy.StrategicBossHpRelief"/> scaling (<c>35%</c>/<c>20%</c>, <c>0</c> MaxHp
+-    /// loss on <see cref="BossHpRelief.RunEnding"/>), <see cref="HotSearchNode.DeathSaveHpRestored"/>, and
+-    /// <see cref="PostCombatRelicHealProfile"/> strictly without subtracting unconditional post-combat heal
+-    /// (Burning Blood / Black Blood) on non-victory intermediate nodes (preventing early damage erasure up to 6 HP),
+-    /// while preserving safe Meat on the Bone threshold preview when targeted.
++    /// Healing changes survival, but never reverses damage already taken.
+     /// </summary>
+     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+-    private static int EffectiveNetHpLossCenti(
+-        in HotSearchNode n,
+-        in HpEvalContext ctx)
+-    {
+-        int hpScale = HotRouteQuality.PersistentHpScale(ctx.BossHpRelief);
+-        int deathSaveHp = n.DeathSaveHpRestored > 0 ? n.DeathSaveHpRestored : 0;
+-
+-        int rawHpLoss;
+-        if (ctx.InitialPlayerMaxHp > 0)
+-        {
+-            int endMaxHp = Math.Max(1, ctx.InitialPlayerMaxHp - n.PlayerMaxHpDelta);
+-            int projectedHeal = 0;
+-            if (n.PlayerHp > 0 && ctx.PostCombatRelicHeal.HasAnyHeal)
+-            {
+-                if (n.IsVictory)
+-                {
+-                    projectedHeal = ctx.PostCombatRelicHeal.MonotoneHealFor(n.PlayerHp, endMaxHp);
+-                }
+-                else if (ctx.HasMeatOnTheBoneTarget
+-                    && n.DeathSaveUseCount == 0
+-                    && (n.Flags & HotNodeFlags.HasRisk) == 0)
+-                {
+-                    int safeFloor = Math.Max(4, Math.Min(12, endMaxHp / 4));
+-                    if (n.PlayerHp >= safeFloor)
+-                    {
+-                        int woundedBonus = ctx.PostCombatRelicHeal.HealFor(n.PlayerHp, endMaxHp)
+-                            - ctx.PostCombatRelicHeal.MonotoneHealFor(n.PlayerHp, endMaxHp);
+-                        if (woundedBonus > 0)
+-                            projectedHeal = woundedBonus;
+-                    }
+-                }
+-                int maxCap = Math.Max(0, endMaxHp - n.PlayerHp);
+-                if (projectedHeal > maxCap)
+-                    projectedHeal = maxCap;
+-            }
+-
+-            rawHpLoss = (ctx.InitialPlayerHp - n.PlayerHp) + deathSaveHp - projectedHeal;
+-        }
+-        else
+-        {
+-            // Fallback when default(HotSearchPolicy) is supplied (legacy 9-arg PruneLayer overload).
+-            rawHpLoss = n.HpLost - n.HpRecovered + deathSaveHp;
+-        }
+-
+-        int maxHpDelta = n.PlayerMaxHpDelta;
+-        int maxHpTermCenti;
+-        if (maxHpDelta >= 0)
+-        {
+-            maxHpTermCenti = ctx.BossHpRelief != BossHpRelief.RunEnding
+-                ? maxHpDelta * HotSearchConstants.MaxHpLossWeightCenti
+-                : 0;
+-        }
+-        else if (ctx.IgnoreLongTermRewards || ctx.BossHpRelief == BossHpRelief.RunEnding)
+-        {
+-            maxHpTermCenti = 0;
+-        }
+-        else
+-        {
+-            int maxHpGain = -maxHpDelta;
+-            int feedExcluded = n.FeedCount * ctx.FeedMaxHpPerKill;
+-            int creditedGain = maxHpGain > feedExcluded ? maxHpGain - feedExcluded : 0;
+-            maxHpTermCenti = -(creditedGain * HotSearchConstants.MaxHpGainWeightCenti);
+-        }
+-
+-        return rawHpLoss * hpScale + maxHpTermCenti;
+-    }
++    private static int EffectiveNetHpLossCenti(in HotSearchNode n, in HpEvalContext ctx)
++        => n.HpLost * HotSearchConstants.HpFixedScale;
+ 
+     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+     private static int CompareStrategy(
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotEvaluator.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotEvaluator.cs
+@@ -876,73 +876,15 @@
+         in HotIncumbentBound bound,
+         in HotSearchPolicy policy)
+     {
+-        if (policy.HasAnyHealOrUnknownGeneration || policy.HasGrowthTargets || policy.HasForcedDirectives)
+-            return false;
+-        if (policy.TheftPolicy == SolverTheftPolicy.PreserveResources)
+-            return false;
+-        if (summary.IsDefeat || summary.IsEventDefeat)
+-            return false;
+-
+-        int maxPostCombatHeal = policy.PostCombatRelicHeal.MonotoneHealFor(summary.PlayerHp, summary.PlayerMaxHp);
+-        int upperBoundHpDeltaCenti = HotRouteQuality.ComputeNetPersistentHpDeltaCenti(
+-            endPlayerHp: summary.PlayerHp,
+-            postCombatMonotoneHeal: maxPostCombatHeal,
+-            initialPlayerHp: policy.InitialPlayerHp,
+-            endPlayerMaxHp: summary.PlayerMaxHp,
+-            initialPlayerMaxHp: policy.InitialPlayerMaxHp,
+-            deathSaveHpRestored: summary.DeathSaveHpRestored,
+-            growthHpCredit: 0,
+-            bossHpRelief: policy.StrategicBossHpRelief,
+-            ignoreLongTermRewards: policy.IgnoreLongTermRewards,
+-            feedMaxHpExcluded: summary.FeedCount * policy.FeedMaxHpPerKill);
+-
+-        long projectedBattleHpLost = (long)policy.BattleHpLostSoFar + summary.HpLost;
+-
+-        // Zero-potion certified bound (only applies to 0-potion branches when no paid potion has been spent yet)
+-        if (optionalPaidCount == 0 && explicitPotionCount == 0 && bound.HasCertifiedZeroPotionBound)
+-        {
+-            if (summary.DeathSaveUseCount > 0)
+-                return true;
+-            if (upperBoundHpDeltaCenti < bound.BestZeroPotionHpDeltaCenti)
+-                return true;
+-            if (upperBoundHpDeltaCenti == bound.BestZeroPotionHpDeltaCenti
+-                && !summary.IsVictory
+-                && projectedBattleHpLost >= bound.BestZeroPotionBattleHpLost
+-                && summary.Turn > bound.BestZeroPotionEndTurn)
+-            {
+-                return true;
+-            }
+-        }
+-
+-        // Overall unified economic value bound: V = NetPersistentHpDeltaCenti - NetPotionCostCenti
+-        if (bound.HasCertifiedOverallBound)
+-        {
+-            if (summary.DeathSaveUseCount > 0)
+-                return true;
+-
+-            long upperBoundValueCenti = (long)upperBoundHpDeltaCenti - netPotionCostCenti;
+-            if (upperBoundValueCenti < bound.BestOverallValueCenti)
+-                return true;
+-
+-            if (upperBoundValueCenti == bound.BestOverallValueCenti)
+-            {
+-                // Tie on V is broken by NetPersistentHpDeltaCenti DESC -> BattleHpLost ASC -> PotionCount ASC -> Turn ASC!
+-                if (upperBoundHpDeltaCenti < bound.BestOverallHpDeltaCenti)
+-                    return true;
+-                int projectedBattlePotions = policy.BattlePotionsUsedSoFar + explicitPotionCount;
+-                if (upperBoundHpDeltaCenti == bound.BestOverallHpDeltaCenti
+-                    && !summary.IsVictory
+-                    && projectedBattleHpLost >= bound.BestOverallBattleHpLost
+-                    && (projectedBattleHpLost > bound.BestOverallBattleHpLost
+-                        || projectedBattlePotions > bound.BestOverallPotionCount
+-                        || (projectedBattlePotions == bound.BestOverallPotionCount && summary.Turn > bound.BestOverallEndTurn)))
+-                {
+-                    return true;
+-                }
+-            }
+-        }
+-
+-        return false;
++        // Only prune a dominated prefix. A cheaper potion combination may
++        // still matter even if the best unrestricted line has less damage.
++        if (policy.HasForcedDirectives || policy.HasGrowthTargets ||
++            policy.TheftPolicy == SolverTheftPolicy.PreserveResources) return false;
++        long loss = (long)policy.BattleHpLostSoFar + summary.HpLost;
++        if (bound.HasCertifiedZeroPotionBound && loss > bound.BestZeroPotionBattleHpLost)
++            return true;
++        return bound.HasCertifiedOverallBound && loss > bound.BestOverallBattleHpLost &&
++            policy.BattlePotionsUsedSoFar + explicitPotionCount > bound.BestOverallPotionCount;
+     }
+ 
+     /// <summary>
+@@ -1011,26 +953,7 @@
+         // 2. Terminal Victory
+         if (summary.IsVictory)
+         {
+-            int postCombatHeal = HotRouteQuality.RankedPostCombatRelicHeal(
+-                policy.PostCombatRelicHeal,
+-                completeVictory: true,
+-                summary.PlayerHp,
+-                summary.PlayerMaxHp);
+-
+-            int netHpDeltaCenti = HotRouteQuality.ComputeNetPersistentHpDeltaCenti(
+-                endPlayerHp: summary.PlayerHp,
+-                postCombatMonotoneHeal: postCombatHeal,
+-                initialPlayerHp: policy.InitialPlayerHp,
+-                endPlayerMaxHp: summary.PlayerMaxHp,
+-                initialPlayerMaxHp: policy.InitialPlayerMaxHp,
+-                deathSaveHpRestored: summary.DeathSaveHpRestored,
+-                growthHpCredit: summary.GrowthHpCredit,
+-                bossHpRelief: policy.StrategicBossHpRelief,
+-                ignoreLongTermRewards: policy.IgnoreLongTermRewards,
+-                relicHpCredit: summary.RelicHpCredit,
+-                relicHealingHpCredit: summary.RelicHealingHpCredit,
+-                feedMaxHpExcluded: summary.FeedCount * policy.FeedMaxHpPerKill);
+-
++            int netHpDeltaCenti = -summary.HpLost * HotSearchConstants.HpFixedScale;
+             long vCenti = (long)netHpDeltaCenti - netPotionCostCenti;
+ 
+             long victoryScore = VictoryBaseScore
+@@ -1636,22 +1559,7 @@
+ 
+         bool lethalIncoming = unblockedIncoming >= summary.PlayerHp;
+ 
+-        // In-combat survival runway computes un-discounted NetPersistentHpDeltaCenti; Offense/DesperateRescue
+-        // apply controlled BossHpRelief non-lethal scaling while keeping lethal guards 100% intact.
+-        int ongoingNetHpDeltaCenti = HotRouteQuality.ComputeNetPersistentHpDeltaCenti(
+-            endPlayerHp: summary.PlayerHp,
+-            postCombatMonotoneHeal: 0,
+-            initialPlayerHp: policy.InitialPlayerHp,
+-            endPlayerMaxHp: summary.PlayerMaxHp,
+-            initialPlayerMaxHp: policy.InitialPlayerMaxHp,
+-            deathSaveHpRestored: summary.DeathSaveHpRestored,
+-            growthHpCredit: summary.GrowthHpCredit,
+-            bossHpRelief: BossHpRelief.None,
+-            ignoreLongTermRewards: policy.IgnoreLongTermRewards,
+-            relicHpCredit: summary.RelicHpCredit,
+-            relicHealingHpCredit: summary.RelicHealingHpCredit,
+-            feedMaxHpExcluded: summary.FeedCount * policy.FeedMaxHpPerKill);
+-
++        int ongoingNetHpDeltaCenti = -summary.HpLost * HotSearchConstants.HpFixedScale;
+         long runningScore = (long)ongoingNetHpDeltaCenti * ongoingHpWeight
+             - (long)netPotionCostCenti * hpWeightPerCenti
+             - (long)summary.DeathSaveUseCount * deathSavePenalty;
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotRolloutEvaluator.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotRolloutEvaluator.cs
+@@ -1082,25 +1082,7 @@
+         //   Defeat (player died):                              [-18_300M, -18_200M]
+         if (isRealVictory)
+         {
+-            int postCombatHeal = HotRouteQuality.RankedPostCombatRelicHeal(
+-                policy.PostCombatRelicHeal,
+-                completeVictory: true,
+-                summary.PlayerHp,
+-                summary.PlayerMaxHp);
+-            int netPersistentHpDeltaCenti = HotRouteQuality.ComputeNetPersistentHpDeltaCenti(
+-                endPlayerHp: summary.PlayerHp,
+-                postCombatMonotoneHeal: postCombatHeal,
+-                initialPlayerHp: policy.InitialPlayerHp,
+-                endPlayerMaxHp: summary.PlayerMaxHp,
+-                initialPlayerMaxHp: policy.InitialPlayerMaxHp,
+-                deathSaveHpRestored: summary.DeathSaveHpRestored,
+-                growthHpCredit: summary.GrowthHpCredit,
+-                bossHpRelief: policy.StrategicBossHpRelief,
+-                ignoreLongTermRewards: policy.IgnoreLongTermRewards,
+-                relicHpCredit: summary.RelicHpCredit,
+-                relicHealingHpCredit: summary.RelicHealingHpCredit,
+-                feedMaxHpExcluded: summary.FeedCount * policy.FeedMaxHpPerKill);
+-            victoryVCenti = (long)(assessment?.NetHpDeltaCenti ?? netPersistentHpDeltaCenti) - netPotionCostCenti;
++            victoryVCenti = -(long)summary.HpLost * HotSearchConstants.HpFixedScale - parent.PotionCount;
+ 
+             if (summary.DeathSaveUseCount > 0)
+             {
+@@ -2782,7 +2764,7 @@
+             }
+         }
+ 
+-        int spentSoFar = Math.Max(0, policy.InitialPlayerHp - s.Player.CurrentHp);
++        int spentSoFar = Math.Max(0, s.Counters[(int)HotCounterSlot.PlayerCumulativeHpLost] - policy.InitialCumulativeHpLost);
+         int remainingBudget = Math.Max(0, growthBudgetSum + relicBudgetSum - spentSoFar);
+         strat.RemainingStrategyBudget = remainingBudget;
+ 
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotPotionPolicy.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotPotionPolicy.cs
+@@ -82,28 +82,8 @@
+         => ComputePotionDefCost(def, hasRenewablePotionShapedRock, initialPlayerMaxHp: 0, PotionHpThresholds.Default);
+ 
+     /// <summary>
+-    /// Default strategic HP opportunity cost for <c>BLOOD_POTION</c>: strictly exceeds its vanilla
+-    /// <c>floor(MaxHp * pct / 100)</c> heal (minimum <see cref="PotionHpThresholds.DefaultStandard"/>)
+-    /// so end-of-combat chug-arbitrage cannot win <c>NetPersistentHpDelta</c> tie-breaks while
+-    /// survival, combat HP savings, or full-belt replacement remain profitable.
+-    /// </summary>
+-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+-    private static int DefaultBloodPotionCost(int initialPlayerMaxHp, int healPct = 20)
+-    {
+-        if (initialPlayerMaxHp <= 0)
+-            return PotionHpThresholds.DefaultStandard;
+-        int pct = healPct > 0 ? healPct : 20;
+-        int vanillaHeal = (int)((decimal)initialPlayerMaxHp * ((decimal)pct / 100m));
+-        return Math.Max(PotionHpThresholds.DefaultStandard, vanillaHeal + 1);
+-    }
+-
+-    /// <summary>
+-    /// Authoritative root potion HP opportunity cost: uses the player's per-potion-ID override if configured,
+-    /// otherwise falls back to built-in catalog defaults (<c>0</c> for Token / renewable <c>PotionShapedRock</c>,
+-    /// <c>max(18, ceil(40% MaxHp))</c> for <c>Ambergris</c>, <c>max(9, floor(20% MaxHp) + 1)</c> for
+-    /// <c>BloodPotion</c>, and <c>9 / 14 / 18</c> from <see cref="HotPotionCatalog"/>).
+-    /// </summary>
+-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
++    /// Classify renewable and consumable slots without pricing their effects in HP.
++    /// </summary>
+     public static short ComputePotionDefCost(
+         HotPotionDef def,
+         bool hasRenewablePotionShapedRock,
+@@ -123,17 +103,7 @@
+             return 0;
+         }
+ 
+-        if (id == HotCustomPotionId.Ambergris)
+-            return (short)Math.Clamp(PotionHpThresholds.DefaultAmbergrisCost(initialPlayerMaxHp), 0, short.MaxValue);
+-
+-        if (id == HotCustomPotionId.BloodPotion)
+-            return (short)Math.Clamp(DefaultBloodPotionCost(initialPlayerMaxHp, def.PrimaryValue), 0, short.MaxValue);
+-
+-        short catalogBase = id != HotCustomPotionId.None
+-            ? HotPotionCatalog.Get(id).BaseStrategicHpCost
+-            : (def.StrategicHpCost > 0 ? def.StrategicHpCost : (short)PotionHpThresholds.DefaultStandard);
+-
+-        return (short)Math.Clamp((int)catalogBase, 0, short.MaxValue);
++        return 1;
+     }
+ 
+     public static int ResolveEntryStrategicHpCost(
+@@ -142,20 +112,9 @@
+         int initialPlayerMaxHp,
+         PotionHpThresholds thresholds)
+     {
+-        if (string.IsNullOrEmpty(entry))
+-            return PotionHpThresholds.DefaultStandard;
+-        if (thresholds.TryGetOverride(entry, out int overrideHp))
+-            return overrideHp;
+-        HotCustomPotionId id = HotPotionCatalog.FindByEntry(entry);
+-        if (id == HotCustomPotionId.None)
+-            return PotionHpThresholds.DefaultStandard;
+-        if (hasRenewablePotionShapedRock && id == HotCustomPotionId.PotionShapedRock)
+-            return 0;
+-        if (id == HotCustomPotionId.Ambergris)
+-            return PotionHpThresholds.DefaultAmbergrisCost(initialPlayerMaxHp);
+-        if (id == HotCustomPotionId.BloodPotion)
+-            return DefaultBloodPotionCost(initialPlayerMaxHp);
+-        return HotPotionCatalog.Get(id).BaseStrategicHpCost;
++        if (string.IsNullOrEmpty(entry)) return 1;
++        if (thresholds.TryGetOverride(entry, out int overrideHp)) return overrideHp;
++        return hasRenewablePotionShapedRock && HotPotionCatalog.FindByEntry(entry) == HotCustomPotionId.PotionShapedRock ? 0 : 1;
+     }
+ 
+     /// <summary>
+@@ -316,49 +275,9 @@
+         int endEmptyPotionSlots,
+         in HotSearchPolicy policy)
+     {
+-        if (optionalPaidCount <= 0 || optionalPaidRawHpCost <= 0)
+-            return 0;
+-
+-        if (policy.EncounterBossHpRelief == BossHpRelief.RunEnding)
+-            return optionalPaidCount * HotSearchConstants.RunEndingPotionTieBreakCenti;
+-
+-        int rawCenti = optionalPaidRawHpCost * HotSearchConstants.HpFixedScale;
+-
+-        int replacementCenti = 0;
+-        if (!policy.HasSozu)
+-        {
+-            bool dropLands = policy.BeltFullAtRoot
+-                && policy.BaseReplacementCreditCenti > 0
+-                && (endEmptyPotionSlots > 0 || alchemizeCount == 0);
+-            int remainingSlots = optionalPaidCount;
+-            if (dropLands)
+-            {
+-                replacementCenti += policy.BaseReplacementCreditCenti;
+-                remainingSlots--;
+-            }
+-
+-            int alchemizeRefills = Math.Min(
+-                remainingSlots,
+-                Math.Max(0, alchemizeCount - policy.EmptyRootPotionSlots));
+-            if (alchemizeRefills > 0)
+-            {
+-                // Avoid double-crediting a refilled potion slot beyond real standard potion value
+-                // when Alchemize growth budget already credits it in NetPersistentHpDeltaCenti.
+-                int alchemizePerRefillHp = Math.Max(
+-                    0,
+-                    PotionHpThresholds.DefaultStandard - policy.EffectiveGrowthBudgets.Alchemize);
+-                if (alchemizePerRefillHp > 0)
+-                {
+-                    replacementCenti += alchemizeRefills
+-                        * (alchemizePerRefillHp * HotSearchConstants.HpFixedScale);
+-                }
+-            }
+-        }
+-
+-        int afterReplacementCenti = rawCenti - replacementCenti;
+-        return afterReplacementCenti <= HotSearchConstants.ReplacedPotionFloorCenti
+-            ? HotSearchConstants.ReplacedPotionFloorCenti
+-            : afterReplacementCenti;
++        // Search guidance only. One centi-unit per bottle, no healing credit.
++        // Complete lines compare integer damage and bottle counts separately.
++        return optionalPaidCount;
+     }
+ 
+     /// <summary>
+@@ -478,237 +397,8 @@
+             return true;
+         }
+ 
+-        int hpScale = HotRouteQuality.PersistentHpScale(policy.StrategicBossHpRelief);
+-
+-        // Price the cheapest remaining unused paid slot (falls back to root minimum if slot costs unavailable).
+-        int minRemainingRawCost = int.MaxValue;
+-        if (rootPotionCosts != null)
+-        {
+-            int slotLimit = Math.Min((int)policy.RootPotionSlotCount, rootPotionCosts.Length);
+-            for (int slot = 0; slot < slotLimit; slot++)
+-            {
+-                if ((remainingPaidMask & (1 << slot)) == 0)
+-                    continue;
+-                short slotCost = rootPotionCosts[slot];
+-                if (slotCost > 0 && slotCost < minRemainingRawCost)
+-                    minRemainingRawCost = slotCost;
+-            }
+-        }
+-        if (minRemainingRawCost == int.MaxValue)
+-            minRemainingRawCost = policy.MinPaidOptionalRawHpCost;
+-
+-        // If key already spent a costlier paid potion while a cheaper unused paid slot exists, a swap may improve V.
+-        if (key.OptionalPaidPotionCount > 0 && key.RawPotionStrategicCost > minRemainingRawCost)
+-            return true;
+-
+-        // Omit double-counting BaseReplacementCreditCenti when key already spent at least one paid optional potion.
+-        int minAlchemizeRefill = policy.HasAlchemizeInDeck && !policy.HasSozu ? 1 : 0;
+-        int minNetCostCenti;
+-        if (key.OptionalPaidPotionCount > 0)
+-        {
+-            int curNetCostCenti = key.HasCentiPrecision
+-                ? key.NetPotionOpportunityCostCenti
+-                : key.OptionalPotionStrategicCost * HotSearchConstants.HpFixedScale;
+-            int nextTotalNetCenti = ComputeNetPotionOpportunityCostCenti(
+-                key.RawPotionStrategicCost + minRemainingRawCost,
+-                optionalPaidCount: key.OptionalPaidPotionCount + 1,
+-                alchemizeCount: key.AlchemizeCount + minAlchemizeRefill,
+-                endEmptyPotionSlots: Math.Max(1, key.EmptyPotionSlots + 1),
+-                in policy);
+-            minNetCostCenti = Math.Max(0, nextTotalNetCenti - curNetCostCenti);
+-        }
+-        else
+-        {
+-            minNetCostCenti = ComputeNetPotionOpportunityCostCenti(
+-                minRemainingRawCost,
+-                optionalPaidCount: 1,
+-                alchemizeCount: minAlchemizeRefill,
+-                endEmptyPotionSlots: 1,
+-                in policy);
+-        }
+-
+-        bool hasRemainingHeal = (remainingPaidMask & policy.PaidHealPotionSlotMask) != 0;
+-        bool hasRemainingFruitJuice = (remainingPaidMask & policy.PaidFruitJuiceSlotMask) != 0;
+-        bool hasRemainingEntropic = (remainingPaidMask & policy.PaidEntropicBrewSlotMask) != 0;
+-
+-        int endMaxHp = key.EndPlayerMaxHp > 0 ? key.EndPlayerMaxHp : policy.InitialPlayerMaxHp;
+-        int endPostHealHp = key.PlayerHp + HotRouteQuality.RankedPostCombatRelicHeal(
+-            policy.PostCombatRelicHeal,
+-            key.Won,
+-            key.PlayerHp,
+-            endMaxHp);
+-
+-        int remainingFruitJuiceMaxHpGain = 0;
+-        int remainingHealCap = 0;
+-        bool hasUnboundedHeal = hasRemainingEntropic || policy.HasAnyHealOrUnknownGeneration;
+-        if (hasRootState && rules != null && (hasRemainingHeal || hasRemainingFruitJuice))
+-        {
+-            int slotLimit = Math.Min((int)rootState.PotionSlotCount, HotLimits.MaxPotions);
+-            for (int slot = 0; slot < slotLimit; slot++)
+-            {
+-                if ((remainingPaidMask & (1 << slot)) == 0)
+-                    continue;
+-                ushort defId = rootState.Potions[slot];
+-                if (defId == 0 || defId >= rules.Potions.Length)
+-                    continue;
+-                HotPotionDef pDef = rules.Potions[defId];
+-                if (ResolvePotionId(pDef) == HotCustomPotionId.FruitJuice)
+-                    remainingFruitJuiceMaxHpGain += pDef.PrimaryValue > 0 ? pDef.PrimaryValue : 5;
+-            }
+-        }
+-
+-        if (!hasUnboundedHeal && hasRemainingHeal)
+-        {
+-            if (!hasRootState || rules == null || (rootState.ActiveHookMask & (ulong)HotHookMask.ModifyHealAmount) != 0)
+-            {
+-                hasUnboundedHeal = true;
+-            }
+-            else
+-            {
+-                int slotLimit = Math.Min((int)rootState.PotionSlotCount, HotLimits.MaxPotions);
+-                int maxHpUpperBound = policy.InitialPlayerMaxHp + remainingFruitJuiceMaxHpGain;
+-                int rootRegen = HotCombatEngine.GetPowerAmountById(in rootState, rules, ownerSlot: 0, HotPowerId.RegenPower);
+-                int addedRegenStacks = 0;
+-
+-                for (int slot = 0; slot < slotLimit; slot++)
+-                {
+-                    ushort bit = (ushort)(1 << slot);
+-                    if ((remainingPaidMask & policy.PaidHealPotionSlotMask & bit) == 0)
+-                        continue;
+-                    ushort defId = rootState.Potions[slot];
+-                    if (defId == 0 || defId >= rules.Potions.Length)
+-                    {
+-                        hasUnboundedHeal = true;
+-                        break;
+-                    }
+-                    HotPotionDef pDef = rules.Potions[defId];
+-                    HotCustomPotionId pId = ResolvePotionId(pDef);
+-                    switch (pId)
+-                    {
+-                        case HotCustomPotionId.BloodPotion:
+-                        {
+-                            int pct = pDef.PrimaryValue > 0 ? pDef.PrimaryValue : 20;
+-                            remainingHealCap += (int)((decimal)maxHpUpperBound * ((decimal)pct / 100m));
+-                            break;
+-                        }
+-                        case HotCustomPotionId.Ambergris:
+-                        {
+-                            int pct = pDef.PrimaryValue > 0 ? pDef.PrimaryValue : 50;
+-                            remainingHealCap += (int)((decimal)maxHpUpperBound * ((decimal)pct / 100m));
+-                            break;
+-                        }
+-                        case HotCustomPotionId.RegenPotion:
+-                            addedRegenStacks += pDef.PrimaryValue > 0 ? pDef.PrimaryValue : 5;
+-                            break;
+-                        case HotCustomPotionId.FruitJuice:
+-                            // FruitJuice +MaxHp/+HP headroom is accounted for separately below (never double-counted).
+-                            break;
+-                        default:
+-                            hasUnboundedHeal = true;
+-                            break;
+-                    }
+-                    if (hasUnboundedHeal)
+-                        break;
+-                }
+-
+-                if (!hasUnboundedHeal && addedRegenStacks > 0)
+-                {
+-                    int totalRegen = rootRegen + addedRegenStacks;
+-                    remainingHealCap += ((totalRegen * (totalRegen + 1)) / 2) - ((rootRegen * (rootRegen + 1)) / 2);
+-                }
+-            }
+-        }
+-
+-        int maxRawHpGain;
+-        if (hasUnboundedHeal)
+-        {
+-            maxRawHpGain = Math.Max(0, policy.InitialPlayerMaxHp - endPostHealHp);
+-        }
+-        else
+-        {
+-            int bestUnhealedEndHp = Math.Min(
+-                policy.InitialPlayerMaxHp,
+-                policy.InitialPlayerHp + policy.PostCombatRelicHeal.UnconditionalHeal);
+-            if (policy.PostCombatRelicHeal.WoundedHeal > 0)
+-            {
+-                int woundedCapHp = Math.Min(
+-                    policy.InitialPlayerMaxHp,
+-                    ((policy.InitialPlayerMaxHp * policy.PostCombatRelicHeal.WoundedHpPercent) / 100)
+-                        + policy.PostCombatRelicHeal.WoundedHeal);
+-                if (woundedCapHp > bestUnhealedEndHp)
+-                    bestUnhealedEndHp = woundedCapHp;
+-            }
+-            int bestReachableEndHp = Math.Min(
+-                policy.InitialPlayerMaxHp,
+-                bestUnhealedEndHp + remainingHealCap);
+-            maxRawHpGain = Math.Max(0, bestReachableEndHp - endPostHealHp);
+-        }
+-
+-        long maxPossibleGainCenti = (long)maxRawHpGain * hpScale;
+-
+-        int maxHpLoss = Math.Max(0, policy.InitialPlayerMaxHp - endMaxHp);
+-        if (maxHpLoss > 0 && policy.StrategicBossHpRelief != BossHpRelief.RunEnding)
+-            maxPossibleGainCenti += (long)maxHpLoss * HotSearchConstants.MaxHpLossWeightCenti;
+-
+-        if (hasRemainingFruitJuice || hasRemainingEntropic)
+-        {
+-            int fjGainHp = remainingFruitJuiceMaxHpGain > 0 ? remainingFruitJuiceMaxHpGain : 5;
+-            if (hasRemainingEntropic)
+-                fjGainHp = Math.Max(fjGainHp, 5 * Math.Max(1, (int)policy.RootPotionSlotCount));
+-            int maxHpGainBonus = (policy.StrategicBossHpRelief != BossHpRelief.RunEnding && !policy.IgnoreLongTermRewards)
+-                ? fjGainHp * HotSearchConstants.MaxHpGainWeightCenti
+-                : 0;
+-            maxPossibleGainCenti += (long)fjGainHp * hpScale + maxHpGainBonus;
+-        }
+-
+-        if (policy.HasAnyStrategyTargets && !key.AllStrategyTargetsSatisfied)
+-        {
+-            if (policy.HasPureGrowthTargets && !key.AllGrowthTargetsSatisfied && policy.EffectiveGrowthBudgets.IsEnabled)
+-            {
+-                if (!policy.HasBoundedGrowthTargets)
+-                    return true;
+-
+-                int[] req = policy.RequiredGrowthCounts;
+-                GrowthValues b = policy.EffectiveGrowthBudgets;
+-                long maxGrowthCreditHp = (long)req[0] * b.HandOfGreed
+-                    + (long)req[1] * b.TheHunt
+-                    + (long)req[2] * b.Feed
+-                    + (long)req[3] * b.Royalties
+-                    + (long)req[4] * b.Alchemize
+-                    + (long)req[5] * b.GeneticAlgorithm
+-                    + (long)req[6] * b.TheScythe
+-                    + (long)req[7] * b.Goopy
+-                    + (long)req[8] * b.ForbiddenGrimoire
+-                    + (long)req[9] * b.MadScience
+-                    + (long)req[10] * b.ShowOff;
+-                long unrealizedGrowthHp = Math.Max(0L, maxGrowthCreditHp - key.GrowthHpCredit);
+-                maxPossibleGainCenti += unrealizedGrowthHp * HotSearchConstants.HpFixedScale;
+-            }
+-
+-            if (policy.HasRelicTargets && !key.AllRelicTargetsSatisfied)
+-            {
+-                HotRelicTargetEntry[] targets = policy.RelicTargets;
+-                long unrealizedRelicHp = 0L;
+-                for (int i = 0; i < targets.Length; i++)
+-                {
+-                    HotRelicTargetEntry t = targets[i];
+-                    if ((key.RelicSatisfiedMask & (1U << (int)t.Id)) != 0)
+-                        continue;
+-                    if (t.Id == RelicCounterId.MeatOnTheBone)
+-                    {
+-                        unrealizedRelicHp += ActEndingBossPolicy.PersistentValueOfRecoveredHp(
+-                            policy.PostCombatRelicHeal.WoundedHeal,
+-                            policy.StrategicBossHpRelief);
+-                    }
+-                    else if (t.HpAllowance > 0)
+-                    {
+-                        unrealizedRelicHp += t.HpAllowance;
+-                    }
+-                }
+-                maxPossibleGainCenti += unrealizedRelicHp * HotSearchConstants.HpFixedScale;
+-            }
+-        }
+-
+-        return maxPossibleGainCenti >= minNetCostCenti;
++        // A single point of avoidable damage justifies exploring a potion.
++        return key.ProjectedBattleHpLost > policy.BattleHpLostSoFar ||
++            key.ProjectedBattlePotionCount > policy.BattlePotionsUsedSoFar;
+     }
+ }
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotPhaseOptions.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotPhaseOptions.cs
+@@ -32,7 +32,6 @@
+         if ((node.Flags & HotNodeFlags.HasRisk)!=0) return;
+         UInt128 rootSlots=node.PotionMask;
+         int count=BitOperations.PopCount((uint)node.PotionMask);
+-        int returned=0;
+         if (node.Cold?.Team is {} team)
+         {
+             if (team.PlayerCount>8) return;
+@@ -43,7 +42,6 @@
+                 ushort mask=team.RootPotionsUsed(seat);
+                 rootSlots|=(UInt128)mask<<(16*seat);
+                 count+=BitOperations.PopCount((uint)mask);
+-                if (!team.IsAlive(seat))returned++;
+             }
+         }
+ 
+@@ -56,7 +54,7 @@
+         var maxima=compareSeatMaxHp && node.Cold?.Team is {} party?EndingMaxHp(party):null;
+         var group=new Group(rootSlots,key.EndPlayerMaxHp,key.OutstandingStolen,key.ForfeitsGold,
+             (node.Flags & HotNodeFlags.TheftEscaped)!=0,maxima);
+-        int cost=key.ProjectedBattleHpLost-returned;
++        int cost=key.ProjectedBattleHpLost;
+         if ((!entries.TryGetValue(group,out var prior) || cost<prior.Cost ||
+             cost==prior.Cost && HotRouteQuality.IsBetter(in key,prior.Rank,in policy,includeOptionalPotionCost:true)) &&
+             (verified || policy.AcceptTerminal(arena,id,in key)))

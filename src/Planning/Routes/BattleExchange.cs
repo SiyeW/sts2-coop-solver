@@ -124,20 +124,74 @@ internal sealed partial class BattleExchange
             if(index>=0 && route.Terminal)Remember(index,route);
         }
     }
+    private static bool Matches(TapeAction a,SavedStep s)=>
+        s.Seat==a.Seat && s.Target==a.Target && (a.Kind switch {
+            "end"=>s.Id=="end",
+            "potion"=>s.Slot>=0 && s.Slot==a.Slot && s.Id==a.Id,
+            "card"=>s.Slot<0 && s.Id==a.Id && (a.Copy==null || a.Copy.Key==s.Key),
+            _=>false});
     private static int AdvancePrefix(TapeGroup group,SeedRoute route,int used)
     {
         foreach(var a in group.Actions)
-        {
-            if(used>=route.Steps.Length)return -1;
-            var s=route.Steps[used++];
-            bool same=a.Kind switch {
-                "end"=>s.Id=="end",
-                "potion"=>s.Slot>=0 && s.Slot==a.Slot && s.Id==a.Id,
-                "card"=>s.Slot<0 && s.Id==a.Id && (a.Copy==null || a.Copy.Key==s.Key),
-                _=>false};
-            if(!same || s.Seat!=a.Seat || s.Target!=a.Target)return -1;
-        }
+            if(used>=route.Steps.Length || !Matches(a,route.Steps[used++]))return -1;
         return used;
+    }
+
+    // Different players may interleave their inputs. This is only a replay
+    // candidate: never use it to advance the opening cursor or transfer proof.
+    internal SeedRoute? TeamSuffix(Position position,SeedRoute seed)
+    {
+        if(Opening.Party.Count<2 || !seed.Won || !seed.Terminal)return null;
+        TapeGroup[] tape;
+        lock(positions)
+        {
+            int end=positions.IndexOf(position);
+            if(end<=0 || position.ActionCount>=seed.Steps.Length)return null;
+            tape=new TapeGroup[end];
+            for(int i=0;i<end;i++)tape[i]=positions[i+1].Incoming!;
+        }
+        return TeamSuffix(tape,seed);
+    }
+    // A live recommendation may be better than the opening line or follow
+    // a different branch. Try the last published win before this input.
+    internal SeedRoute? PreviousTeamSuffix(Position position,SeedRoute? opening)
+    {
+        TapeGroup[]? tape=null;
+        SeedRoute? seed=null;
+        lock(positions)
+        {
+            int end=positions.IndexOf(position);
+            if(end<=1)return null;
+            for(int i=end-1;i>0;i--)
+            {
+                if(positions[i].Read(null) is not {Terminal:true,Won:true} previous)continue;
+                if(ReferenceEquals(previous,opening) ||
+                    position.Continuations.Any(c=>ReferenceEquals(c.Route,previous)))return null;
+                seed=previous;
+                tape=positions.GetRange(i+1,end-i).Select(p=>p.Incoming!).ToArray();
+                break;
+            }
+        }
+        return seed==null ? null : TeamSuffix(tape!,seed);
+    }
+    internal static SeedRoute? TeamSuffix(TapeGroup[] tape,SeedRoute seed)
+    {
+        var steps=seed.Steps;
+        var consumed=new bool[steps.Length];
+        var cursors=new Dictionary<ulong,int>();
+        int count=0;
+        foreach(var group in tape)
+        foreach(var action in group.Actions)
+        {
+            int i=cursors.GetValueOrDefault(action.Seat);
+            while(i<steps.Length && steps[i].Seat!=action.Seat)i++;
+            if(i==steps.Length || !Matches(action,steps[i]))return null;
+            cursors[action.Seat]=i+1;
+            consumed[i]=true;
+            count++;
+        }
+        if(count==0 || count==steps.Length)return null;
+        return seed with {Steps=steps.Where((_,i)=>!consumed[i]).ToArray()};
     }
     // Also pass late opening discoveries down the already played part of the battle.
     private void Remember(int index,SeedRoute route)
@@ -416,10 +470,10 @@ internal sealed partial class BattleExchange
     }
     internal Position? At(int i){lock(positions)return i<positions.Count?positions[i]:null;}
     internal Position? Current(string witness){lock(positions)return positions[^1].Witness==witness?positions[^1]:null;}
-    private IEnumerable<bool> MatchPositions()
+    private IEnumerable<bool> MatchPositions(KernelSession? resume=null,int first=1)
     {
-        var state=Opening;
-        for(int index=1;;index++)
+        var state=resume??Opening;
+        for(int index=first;;index++)
         {
             if(At(index) is not {Incoming:{} group} next)yield break;
             KernelSession? match=null;
@@ -431,28 +485,39 @@ internal sealed partial class BattleExchange
             if(match==null || steps==null)
             {
                 Failure($"Tape group {index}: {reason}");
-                // An intermediate observation can be made during settlement. Replay
-                // BOTH groups exactly, requiring the next full board witness. Never
-                // mark the missing intermediate position as connected.
-                waitingForIndex=index+1;
-                while(At(index+1)==null)yield return true;
-                waitingForIndex=0;
-                if(At(index+1) is not {Incoming:{} following} later)yield break;
-                var combined=following with {Actions=group.Actions.Concat(following.Actions).ToArray()};
+                // A sequence of intermediate boards may all precede settlement.
+                // Keep every input in order. Only an exact endpoint can be connected.
                 int attempts=0;
-                foreach(var tick in MatchGroup(state,combined,(after,recorded)=>{match=after;steps=recorded.ToArray();},why=>reason=why))
+                var combined=group;
+                for(int span=2;;span++)
                 {
-                    if(++attempts>4096){reason="combined replay budget exceeded";break;}
-                    yield return tick;
+                    int endpoint=index+span-1;
+                    waitingForIndex=endpoint;
+                    while(At(endpoint)==null)yield return true;
+                    waitingForIndex=0;
+                    if(At(endpoint) is not {Incoming:{} following} later)yield break;
+                    if(span>2 && (span>8 || combined.Actions.Length+following.Actions.Length>32))
+                    {
+                        Failure($"Tape group {index}: no matching endpoint through {endpoint-1}");
+                        yield break;
+                    }
+                    combined=following with {Actions=combined.Actions.Concat(following.Actions).ToArray()};
+                    foreach(var tick in MatchGroup(state,combined,(after,recorded)=>{match=after;steps=recorded.ToArray();},why=>reason=why))
+                    {
+                        if(++attempts>4096){Failure($"Tape group {index}: combined replay budget exceeded");yield break;}
+                        yield return tick;
+                    }
+                    if(!ReferenceEquals(At(endpoint),later))yield break;
+                    if(match==null || steps==null)
+                    {
+                        Failure($"Tape groups {index}-{endpoint}: {reason}");
+                        continue;
+                    }
+                    index=endpoint;
+                    next=later;
+                    next.IncomingSpan=span;
+                    break;
                 }
-                if(match==null || steps==null || !ReferenceEquals(At(index+1),later))
-                {
-                    Failure($"Tape groups {index}-{index+1}: {reason}");
-                    yield break;
-                }
-                index++;
-                next=later;
-                next.IncomingSpan=2;
             }
             state=match;
             next.IncomingSteps=steps;
@@ -470,6 +535,65 @@ internal sealed partial class BattleExchange
         position.PastMaxHpLoss=Opening.Party.Sum(p=>Math.Max(0,Opening.MaxHp(p.Creature)-state.MaxHp(p.Creature)));
     }
 
+    // A failed intermediate witness must not permanently disconnect all later
+    // positions. Replay only the recorded inputs across the gap, then require
+    // an exact match at the requested endpoint. Never trust a partial prefix.
+    private IEnumerable<bool> RecoverEndpoint(Position goal)
+    {
+        TapeGroup combined;
+        Position anchor;
+        int target,from,revision;
+        lock(positions)
+        {
+            revision=tapeRevision;
+            target=positions.IndexOf(goal);
+            if(target<=0 || goal.IncomingSteps!=null)yield break;
+            from=target-1;
+            while(from>0 && positions[from].IncomingSteps==null)from--;
+            anchor=positions[from];
+            if(target-from>64 || goal.ActionCount-anchor.ActionCount>64)yield break;
+            combined=goal.Incoming! with {Actions=positions.GetRange(from+1,target-from)
+                .SelectMany(p=>p.Incoming!.Actions).ToArray()};
+        }
+        var prefix=Prefix(anchor);
+        if(prefix==null)yield break;
+        var state=Opening.ForkForReplay();
+        foreach(var step in prefix)
+        {
+            var child=state.ForkForReplay();
+            TreeStep? recipe=step;
+            if(!ActionFrontier.ReplayRecorded(state,ref child,null,ref recipe,out _,out _))yield break;
+            state=child;
+            yield return true;
+        }
+        TreeStep[]? steps=null;
+        KernelSession? endpoint=null;
+        int work=0;
+        foreach(var tick in MatchGroup(state,combined,(after,path)=>{endpoint=after;steps=path.ToArray();}))
+        {
+            if(++work>4096)yield break;
+            yield return tick;
+        }
+        if(steps==null || endpoint==null)yield break;
+        lock(positions)
+        {
+            if(revision!=tapeRevision || !ReferenceEquals(At(target),goal))yield break;
+            goal.IncomingSpan=target-from;
+            goal.IncomingSteps=steps;
+            Observe(goal,endpoint);
+            Confirm(goal);
+            if(target>matchedThrough)
+            {
+                matching?.Dispose();
+                matching=MatchPositions(endpoint,target+1).GetEnumerator();
+                matchingFailed=false;
+                matchingRevision=revision;
+                matchedThrough=target;
+                waitingForIndex=0;
+            }
+        }
+    }
+
     internal IEnumerable<bool> PromoteLive(Position position,SeedRoute seed)
     {
         while(position.Incoming!=null && position.IncomingSteps==null)
@@ -477,14 +601,18 @@ internal sealed partial class BattleExchange
             lock(positions)
             {
                 int target=positions.IndexOf(position);
-                if(target<0 || (matchingRevision==tapeRevision &&
-                    (matchingFailed || matchedThrough>=target || waitingForIndex>target)))yield break;
+                if(target<0)yield break;
+                if(matchingRevision==tapeRevision &&
+                    (matchingFailed || matchedThrough>=target || waitingForIndex>target))break;
             }
             Prepare(position);
             yield return true;
         }
+        if(position.Incoming!=null && position.IncomingSteps==null && seed.Won)
+            foreach(var tick in RecoverEndpoint(position))yield return tick;
         var prefix=Prefix(position);
         if(prefix==null)yield break;
+        int promotionRevision=System.Threading.Volatile.Read(ref tapeRevision);
         var state=Opening.ForkForReplay();
         var events=new RouteDeaths(state);var risks=new HashSet<string>();
         var actions=new List<KernelTeamSearch.Action>();var recipes=new List<TreeStep?>();
@@ -517,6 +645,7 @@ internal sealed partial class BattleExchange
                 firstHp=Opening.Party.Select(p=>state.Hp(p.Creature)).ToArray();
             yield return true;
         }
+        if(promotionRevision!=System.Threading.Volatile.Read(ref tapeRevision))yield break;
         var bottles=Opening.Party.Sum(state.HeldPotionCount);
         var hp=Opening.Party.Select(p=>state.Hp(p.Creature)).ToArray();
         if(!state.HasTerminal || !state.HasWon || state.TurnNumber!=seed.Turn || !hp.SequenceEqual(seed.Hp) ||

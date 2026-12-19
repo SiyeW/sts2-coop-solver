@@ -1,0 +1,35 @@
+--- a/src/CoopBots.Kernel/Vendor/Search/CardChoiceResolution.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/CardChoiceResolution.cs
+@@ -137,6 +137,21 @@
+         SimulatedCombatState combat,
+         PredictedCard playedCard)
+         => !simulator.HasPendingChoice && ApplyPostChoiceEffects(simulator, combat, playedCard);
++
++    // TransformTo and single-card Transform calls finish a replacement before
++    // looking up the next source index. Only the batch overload removes all first.
++    public static bool TransformIndividually(CombatPredictionSimulator simulator,
++        IEnumerable<PredictedCard> cards, CardModel replacementCanonical, bool upgradeReplacement)
++    {
++        foreach (var original in cards.ToArray())
++        {
++            var replacement = PredictedCard.Create(replacementCanonical, original.Preview.Owner);
++            if (upgradeReplacement) replacement.Upgrade();
++            if (!ReplaceTransformedCard(simulator, original, replacement, CardGenerationResultKind.Fixed))
++                return false;
++        }
++        return true;
++    }
+ 
+     public static bool TransformCards(
+         CombatPredictionSimulator simulator,
+--- a/src/CoopBots.Kernel/Vendor/Prediction/CardOnPlaySupport.Batch042.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/CardOnPlaySupport.Batch042.cs
+@@ -94,7 +94,7 @@
+                     .Where(candidate => candidate.Preview.IsTransformable
+                         && candidate.Preview.Type == CardType.Attack)
+                     .ToArray();
+-                CardChoiceSupport.TransformCards(
++                CardChoiceSupport.TransformIndividually(
+                     simulator,
+                     attacks,
+                     CanonicalModels.Card<GiantRock>(),

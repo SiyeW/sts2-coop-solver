@@ -107,6 +107,7 @@ internal sealed class InteractiveSearch
         // Until replay produces a new Line, Ending still includes potions
         // used before the first remaining step.
         internal int TrimmedPotionUses {get;init;}
+        internal int TrimmedRecovery {get;init;}
         internal bool VerifiedPrefix {get;init;}
         internal RouteDependencySession.Replay? RoundReplay {get;init;}
         internal bool HasVerifiedRoute=>VerifiedPrefix || Ending is {Verified:true};
@@ -153,7 +154,8 @@ internal sealed class InteractiveSearch
     private Line? previewLine,line,lastOfferedPackedLine;
     private PackedRouteReplay.PreviewCheckpoint? replayedPreview;
     private PackedGameplaySearch.ReplayedEnding? lastReplayedEnding;
-    private bool chosenByCurrentPackedSearch;
+    private string? suffixIssue;
+    private Line? lastAdmitted;
     private readonly PotionFront<Line> packedOptions=new();
     private object? lastResult;
     private string? replayError;
@@ -217,7 +219,7 @@ internal sealed class InteractiveSearch
         replayedPreview=null;
         Volatile.Write(ref exhausted,null);Volatile.Write(ref memoryParked,null);
         owned=null;line=previewLine=lastOfferedPackedLine=null;lastResult=null;replayError=null;
-        chosenByCurrentPackedSearch=false;packedOptions.Clear();
+        suffixIssue=null;lastAdmitted=null;packedOptions.Clear();
     }
 
     private void Work()
@@ -274,19 +276,21 @@ internal sealed class InteractiveSearch
             lastPackedCandidateVerified=false;
             if(request.Suffix is {} suffix)
                 foreach(var _ in CheckRequestedSuffix(request.Root,suffix,(verified,_)=>{
-                    Consider(verified with { PackedResult = suffix.PackedResult });
-                },CompleteRequestedSuffix,()=>orderConfirmed=true)){}
+                    Consider(verified with { PackedResult = suffixIssue==null ? suffix.PackedResult : null });
+                },CompleteRequestedSuffix,()=>orderConfirmed=true,reason=>suffixIssue=reason)){}
             string? continuationError=null;
             if (input.Continuation is {} continuation &&
                 PackedRouteReplay.Convert(request.Root,continuation,out continuationError,keepReplayedEnding:true)
                     is {Risks.Length:0} retained)
             {
                 // The upstream continuation supplies a verified route, not search nodes.
-                line ??= retained;
-                if (retained.PackedResult!=null && requestedSuffixVerified && line.PackedResult == request.Suffix?.PackedResult)
-                    line = line with { PackedResult = continuation };
+                Consider(retained);
+                if(suffixIssue==null && requestedSuffixVerified && line is {} kept && kept!=retained &&
+                    retained.PackedResult!=null && kept.Steps.Length==retained.Steps.Length &&
+                    kept.Steps.Zip(retained.Steps,RouteComparison.SameAction).All(same=>same))
+                    line=kept with {PackedResult=continuation};
             }
-            if(request.Follow && line?.Ending?.Victory!=true &&
+            if(request.Follow && (line?.Ending?.Victory!=true || suffixIssue!=null) &&
                 SearchWorkerClient.BranchWin(input,request.Root) is {} cached)
             {
                 Consider(cached);
@@ -329,31 +333,23 @@ internal sealed class InteractiveSearch
                 var counted=work.CountWork(result);
                 candidate=candidate with {FoundAt=request.Meter.ActionsWithPacked(counted.NewTransitions,counted.InheritedTransitions),
                     FoundNodes=result.TotalExpandedNodes};
-                // The coordinator has already compared the winners of this
-                // request. Keep its ordering instead of reranking those winners
-                // with the native planner's different economy.
-                if(chosenByCurrentPackedSearch && candidate.PackedResult!=null) SetLine(candidate);
-                else
-                {
-                    Consider(candidate);
-                    if(ReferenceEquals(line,candidate))chosenByCurrentPackedSearch=candidate.PackedResult!=null;
-                }
+                // Compare verified outcomes, including a win inherited from the previous board.
+                Consider(candidate);
             }
         }
 
         if(!ReferenceEquals(request,Volatile.Read(ref wanted)))return;
         // A winning terminal can pass native replay long before the current pass ends.
-        if(line==null && work.AdmittedRoute is {} admitted)
+        if(work.AdmittedRoute is {} admitted && !ReferenceEquals(admitted,lastAdmitted))
         {
-            SetLine(admitted);
-            chosenByCurrentPackedSearch=true;
+            lastAdmitted=admitted;
+            Consider(admitted);
         }
         if(work.Recovered is {} replayed && !ReferenceEquals(replayed,lastReplayedEnding))
         {
             lastReplayedEnding=replayed;
             OfferPackedOption(request.Root,replayed.Line);
             Consider(replayed.Line);
-            if(ReferenceEquals(line,replayed.Line))chosenByCurrentPackedSearch=false;
         }
         if(line!=null && !ReferenceEquals(lastOfferedPackedLine,line))
         {
@@ -370,11 +366,7 @@ internal sealed class InteractiveSearch
             if(verifiedAlternative is {Ending.Verified:true,Risks.Length:0})
             {
                 OfferPackedOption(request.Root,verifiedAlternative);
-                if(line==null || verifiedAlternative.PackedResult==null)
-                {
-                    Consider(verifiedAlternative);
-                    if(ReferenceEquals(line,verifiedAlternative))chosenByCurrentPackedSearch=false;
-                }
+                Consider(verifiedAlternative);
             }
             else if(verifiedAlternative is {Risks.Length:>0} risky)
                 work.ReportBranchError("compact:effect:"+risky.Risks[0]);
@@ -403,7 +395,7 @@ internal sealed class InteractiveSearch
             result is {WasLosslesslyExhausted:true,HadCapacityRejection:false};
         bool minimumLossProven=exhaustedCompact && lastPackedCandidateVerified &&
             line is {Ending.Verified:true,Risks.Length:0} && ReferenceEquals(line.PackedResult,result);
-        Volatile.Write(ref output,new Output(request.Generation,line,metrics,error,suffixFailed,Exhausted:exhaustedCompact)
+        Volatile.Write(ref output,new Output(request.Generation,line,metrics,error??suffixIssue,suffixFailed,Exhausted:exhaustedCompact)
         {
             Preview=line==null?previewLine:null,OrderConfirmed=orderConfirmed,
             RequestedSuffixVerified=requestedSuffixVerified,Options=options,
@@ -456,14 +448,41 @@ internal sealed class InteractiveSearch
     }
 
     internal static IEnumerable<bool> CheckRequestedSuffix(KernelSession root,Line suffix,
-        Action<Line,KernelSession> accept,Action<bool> complete,Action checkedOrder)
+        Action<Line,KernelSession> accept,Action<bool> complete,Action checkedOrder,Action<string>? report=null)
     {
         bool verified=false,order=false;
+        void Issue(string reason,Line? actual)
+        {
+            report?.Invoke("compact:replay:"+reason);
+            if(RouteTrace.SampleReplayError(root,reason))
+                RouteTrace.Write("live_suffix_difference",new {round=root.TurnNumber,reason,
+                    steps=suffix.Steps.Length,expected=suffix.Ending?.PostCombatHp,
+                    observed=actual?.Ending?.PostCombatHp,turn=actual?.EndTurn,expectedTurn=suffix.EndTurn});
+        }
         foreach(var tick in ReplayKnown(root,suffix,null,(line,state)=>{
             verified=true;
-            if(order)checkedOrder();
+            if(suffix.Ending is {Verified:true,Victory:true} expected && line.Ending is {} ending &&
+                (!ending.Victory || !expected.PostCombatHp.SequenceEqual(ending.PostCombatHp)))
+                Issue("live-ending-changed",line);
+            else if(order)checkedOrder();
             accept(line,state);
         },checkedOrder:()=>order=true))yield return tick;
+        if(!verified && suffix.Ending is {Verified:true,Victory:true} && suffix.Steps.Length>0)
+        {
+            // A strict replay may reject only the old endpoint. A fresh win
+            // is still usable, without the old proof, graph or search result.
+            if(!suffix.RequireJoin && (suffix.RequireSameEnding || order))
+            {
+                var retry=suffix with {OrderProof=null,RequireSameEnding=false,PackedResult=null};
+                foreach(var tick in ReplayKnown(root,retry,null,(line,state)=>{
+                    if(line is not {Ending:{Verified:true,Victory:true},Risks.Length:0})return;
+                    Issue("live-ending-recovered",line);
+                    verified=true;
+                    accept(line,state);
+                }))yield return tick;
+            }
+            if(!verified)Issue("live-suffix-rejected",null);
+        }
         complete(verified);
     }
 
@@ -624,7 +643,7 @@ internal sealed class InteractiveSearch
                 var compared=suffix.OrderProof is {} order ? DeathSaves.WithInventory(record,order.Origin,state) : record;
                 if(state.TurnNumber!=suffix.EndTurn || !compared.MatchesEndingFacts(expected) ||
                     compared.ResourcesConsumed+suffix.TrimmedPotionUses!=expected.ResourcesConsumed ||
-                    compared.ConsumablePreservationPremium!=expected.ConsumablePreservationPremium ||
+                    compared.ConsumablePreservationPremium+suffix.TrimmedRecovery!=expected.ConsumablePreservationPremium ||
                     compared.OutstandingStolenResource!=expected.OutstandingStolenResource ||
                     GoalResult.For(compared)!=GoalResult.For(expected))yield break;
             }

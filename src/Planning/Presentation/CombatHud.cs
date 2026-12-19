@@ -600,7 +600,7 @@ internal sealed class CombatHud
     {
         row[0].Text=name;
         // Older peers may include a preview endpoint even with no terminal outcome.
-        if(best!=null && best.Outcome is not ("胜" or "败"))
+        if(best!=null && !best.GoalPending && best.Outcome is not ("胜" or "败"))
             best=best.WithoutRoute();
         var marker=proofSlots[row[0]];
         bool proven=!hidden && best is {MinimumLossProven:true} or {ZeroLossProven:true} or {HpLossProven:true};
@@ -655,7 +655,7 @@ internal sealed class CombatHud
                 else if(Ui.RouteConsequence(o.Goal) is {} consequence)
                     drugs.Add(new(consequence,Ink:HudTypography.Loss));
                 return new InlineMenus.Item(i,"",Key:o.Key,Left:losses.ToArray(),Right:drugs.ToArray());
-            }).OrderBy(item=>options[item.Id].EnemyHp??options[item.Id].Loss).Prepend(new(-1,options[0].EnemyHp.HasValue?Ui.Text("ui.047"):Ui.Text("ui.048"),row==openingNumbers?"HudPotionAutoOpening":"HudPotionAutoLive",
+            }).Prepend(new(-1,Ui.Text(options[0].EnemyHp.HasValue?"ui.047":options[0].Goal!=null?"route.auto_goal":"ui.048"),row==openingNumbers?"HudPotionAutoOpening":"HudPotionAutoLive",
                 Left:null,Right:null)).ToArray();
             menus.Items(button,items);
         }
@@ -669,7 +669,8 @@ internal sealed class CombatHud
         string turn=best?.End is int end && end<currentCombatRound
             ?Ui.Turn(end)
             :Ui.Text("route.turn_ratio",currentCombatRound,best?.End?.ToString(Ui.Culture)??Ui.Missing);
-        string result=Ui.TrainingResult(best?.Goal)??Ui.Outcome(best?.Outcome);
+        string result=best?.GoalPending==true
+            ?Ui.Text("route.goal_pending"):Ui.TrainingResult(best?.Goal)??Ui.Outcome(best?.Outcome);
         row[3].Text=turn+Ui.CaptionSuffix(turn,result);
     }
     private void SetSeatValues(Label heading,HudSeat[] party,bool potions)

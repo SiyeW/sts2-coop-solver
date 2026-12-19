@@ -1,0 +1,45 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs
+@@ -871,29 +871,28 @@
+         int steamDamage)
+     {
+         if ((s.Enemies[slot].Vital.Flags & HotCreatureFlags.Alive) != 0
+-            && (s.Player.Flags & HotCreatureFlags.Alive) != 0)
++            && HotCombatEngine.HasLivingPlayer(in s))
+         {
+             HotCombatEngine.HotAttackCommandScope atkScope = HotCombatEngine.EnterAttackCommand(scratch, dealerSlot);
+             try
+             {
+                 scratch.AttackActive = true;
+-                HotCombatEngine.DealDamage(
+-                    ref s,
+-                    ref cold,
+-                    rules,
+-                    scratch,
+-                    dealerSlot: dealerSlot,
+-                    targetSlot: 0,
+-                    baseDamage: steamDamage,
+-                    isPoweredAttack: true);
++                // One attack against the whole party. Even a lethal hit must finish
++                // the forced self-kill below, so ignore the continue-hitting result.
++                bool fullyBlocked = false;
++                int suckHits = 0;
++                Span<int> hits = stackalloc int[scratch.TeamEnemyTurn?.CurrentState.PlayerCount ?? 1];
++                hits.Clear();
++                ExecuteSingleMonsterHit(ref s, ref cold, rules, scratch, slot, dealerSlot,
++                    steamDamage, ref fullyBlocked, hits, ref suckHits);
++            }
++            finally
++            {
+                 scratch.AttackActive = false;
+-            }
+-            finally
+-            {
+                 HotCombatEngine.ExitAttackCommand(ref s, rules, scratch, in atkScope);
+             }
+ 
+-            if (scratch.NeedsChoice)
++            if (scratch.NeedsChoice || scratch.TeamEnemyTurn?.Rejected == true)
+                 return;
+         }
+ 

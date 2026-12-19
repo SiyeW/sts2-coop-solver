@@ -1,0 +1,19 @@
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/FoolCardMirrors.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/FoolCardMirrors.cs
+@@ -374,8 +374,14 @@
+             case Uproot:
+             case Wrest:
+                 if (sim.ImpaledBy(c.Target!, owner) is null) return;
+-                while (sim.ImpaledBy(c.Target!, owner) is not null)
+-                { sim.RecallArrows(c.Target!, owner, c.Card); if (sim.HasPendingChoice) return; }
++                while (sim.ImpaledBy(c.Target!, owner) is { } embedded)
++                {
++                    // A detached stack with no backing slots cannot advance RecallArrows.
++                    if (sim.ImpaledSlots(embedded).Count == 0)
++                        throw new InvalidOperationException("Impaled stack has no associated arrows.");
++                    sim.RecallArrows(c.Target!, owner, c.Card);
++                    if (sim.HasPendingChoice) return;
++                }
+                 if (card is Uproot) Apply<VulnerablePower>(card.DynamicVars.Vulnerable.IntValue, true);
+                 else sim.Draw(owner, card.DynamicVars.Cards.IntValue);
+                 break;

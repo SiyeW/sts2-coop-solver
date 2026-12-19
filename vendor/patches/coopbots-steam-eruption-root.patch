@@ -1,0 +1,42 @@
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
+@@ -2328,6 +2328,19 @@
+             {
+                 BranchMonsterAiState ai = GetMonsterAiState(enemy);
+                 string type = enemy.Monster.GetType().Name;
++                // A fresh capture after lethal damage must retain the same forced
++                // move and stored blast as a branch which reached it by playing cards.
++                if (enemy.Monster is WaterfallGiant giant)
++                {
++                    if (giant.NextMove?.Id == "ABOUT_TO_BLOW_MOVE")
++                        (_steamEruptionPhases ??= [])[enemy] = SteamEruptionPhase.AboutToBlow;
++                    else if (giant.NextMove?.Id == "EXPLODE_MOVE")
++                    {
++                        (_steamEruptionPhases ??= [])[enemy] = SteamEruptionPhase.Explode;
++                        (_steamEruptionDamage ??= [])[enemy] =
++                            MonsterValueReader.ReadInt(giant, "_steamEruptionDamage");
++                    }
++                }
+                 if (type == "KnowledgeDemon")
+                     (_knowledgeDemonCurseCounters ??= [])[enemy] = ai.KnowledgeDemonCurseCounter;
+                 if (type == "Aeonglass")
+--- a/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
++++ b/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
+@@ -741,6 +741,17 @@
+             // the old root still holds an unused POST_HEADBUTT=DIZZY selection.
+             var effective = ai.Monster is MegaCrit.Sts2.Core.Models.Monsters.TwoTailedRat
+                 ? EffectiveRatStatic(ai) : ai.Static;
++            // The captured intent closes over the native damage at capture time.
++            // Compare the actual forced move's damage, preserving all other intents.
++            if (ai.Monster is MegaCrit.Sts2.Core.Models.Monsters.WaterfallGiant giant
++                && session.Combat.TryGetForcedAttackDamage(giant.Creature, out int blast)
++                && effective.AttacksByMove.TryGetValue("EXPLODE_MOVE", out var attacks)
++                && attacks.Count == 1 && attacks[0].BaseDamage != blast)
++            {
++                var moves = effective.AttacksByMove.ToDictionary(row => row.Key, row => row.Value);
++                moves["EXPLODE_MOVE"] = new[] { attacks[0] with { BaseDamage = blast } };
++                effective = effective with { AttacksByMove = moves };
++            }
+             if (effective.ConditionalSelections.Count == 0) return effective;
+             var conditionals = effective.ConditionalSelections.ToDictionary(row => row.Key, row => row.Value);
+             foreach (var row in effective.ConditionalSelections)

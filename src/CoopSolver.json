@@ -2,12 +2,13 @@
   "id": "CoopSolver",
   "name": "多人战斗求解器",
   "author": "StS2CoopSolver",
-  "version": "0.10.56",
+  "version": "0.10.61",
   "description": "计算单人或全队战斗路线。联机时可跟随主机，也可在本机独立计算。",
   "has_dll": true,
   "has_pck": false,
   "affects_gameplay": false,
   "min_game_version": "0.111.1",
-  "dependencies": [{"id": "STS2-RitsuLib", "min_version": "0.6.19"}],
+  "dependencies": [{"id": "STS2-RitsuLib", "min_version": "0.6.23"}],
   "extra_dlls": ["CoopBots.Kernel.dll", "CoopSolver.Planning.dll"]
 }
+

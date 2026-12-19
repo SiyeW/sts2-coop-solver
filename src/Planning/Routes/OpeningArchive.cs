@@ -27,7 +27,8 @@ internal sealed record OpeningResult(TerminalRecord? Ending,int Steps,double Par
         int order=Ending==null?PartialScore.CompareTo(previous.PartialScore):recommending?
             RouteComparison.CompareRecommendations(Ending,Steps,previous.Ending!,previous.Steps,Hud?.Rounds,previous.Hud?.Rounds,
                 Hud?.BattleGoal??Hud?.Goal,previous.Hud?.BattleGoal??previous.Hud?.Goal):
-            RouteComparison.ComparePlans(Ending,Steps,previous.Ending!,previous.Steps,Hud?.Rounds,previous.Hud?.Rounds);
+            RouteComparison.ComparePlans(Ending,Steps,previous.Ending!,previous.Steps,Hud?.Rounds,previous.Hud?.Rounds,
+                Hud?.BattleGoal??Hud?.Goal,previous.Hud?.BattleGoal??previous.Hud?.Goal);
         if(order!=0)return order>0;
         if(Seed==null)return false;
         if(previous.Seed==null)return true;

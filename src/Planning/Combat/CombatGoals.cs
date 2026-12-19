@@ -14,6 +14,12 @@ internal enum CombatGoal { None, Card, Gold, Training, MaxHp }
 // Escaping can settle the battle without meeting its objective.
 internal sealed record GoalResult(CombatGoal Kind,int Lost,bool Escaped=false)
 {
+    internal bool Completed=>Lost==0 && !Escaped;
+    internal static int ComparePriority(GoalResult? a,GoalResult? b)
+    {
+        if(a==null || b==null)return a==null?(b==null?0:1):-1;
+        return a.Kind==b.Kind?a.CompareLoss(b):0;
+    }
     internal bool TimedOut=>Kind==CombatGoal.Training && Escaped;
 
     private static readonly ConditionalWeakTable<GoalResult,Dictionary<ulong,int>> finalMaxHp=new();

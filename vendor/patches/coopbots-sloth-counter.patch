@@ -1,0 +1,38 @@
+--- a/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
++++ b/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
+@@ -331,6 +331,13 @@
+                     bool intangible = session.Combat.GetNemesisShouldApplyIntangible(power.Owner);
+                     EvidenceText?.Append(";nemesis=").Append(intangible);
+                 }
++                else if (power is SlothPower sloth)
++                {
++                    // BeforeCardPlayed advances the fork-local value, not the backing field.
++                    var played = session.simulator.StateStore.Peek(sloth,
++                        static value => new CounterPredictionState(value._cardsPlayedThisTurn)).Value;
++                    EvidenceText?.Append(";sloth=").Append(played);
++                }
+                 else if (power is TenderPower)
+                 {
+                     var played = session.Combat.GetTenderCardsPlayed(power.Owner);
+@@ -354,6 +361,8 @@
+                 // Amount is already the canonical effective amount in P=.
+                 // Lazy creation of its redundant wrapper is not semantic state.
+                 if (entry.StateType.Name == "PowerAmountPredictionState") continue;
++                if (entry.Model is SlothPower && entry.Address is not null
++                    && entry.StateType == typeof(CounterPredictionState)) continue;
+                 if (entry.Value is SoulboundPredictionState soulbound)
+                 {
+                     if (soulbound.IsAddingSoul) Unavailable("pending-soulbound-generation");
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
+@@ -2718,9 +2718,7 @@
+                 SlothPower sloth => simulator.StateStore
+                     .Peek(
+                         sloth,
+-                        (State: this, Power: sloth),
+-                        static context => new CounterPredictionState(
+-                            context.State.GetCardsPlayedThisTurn(context.Power.Owner)))
++                        static value => new CounterPredictionState(value._cardsPlayedThisTurn))
+                     .Value,
+                 VoidFormPower voidForm => simulator.StateStore
+                     .Peek(voidForm, static value => new VoidFormPredictionState(value))
