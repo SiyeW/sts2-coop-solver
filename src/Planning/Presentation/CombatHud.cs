@@ -766,7 +766,7 @@ internal sealed class CombatHud
             stableLiveHistoryRevision=f.LiveHistoryRevision;
             if(f.OpeningChoiceRoute)
                 realtime=SummaryForPlan(realtime,f.Live?presented:null);
-            else if(!f.RouteDiverged && !f.VerifiedPlayback &&
+            else if(!f.RouteDiverged &&
                 (f.TurnOpeningRoute || f.LiveHold is LiveRouteHold.Settling or LiveRouteHold.WaitingForHost))
             {
                 // An animation-time plan can come from the next simulation root.

@@ -1,0 +1,33 @@
+--- a/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
++++ b/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
+@@ -243,7 +243,12 @@
+             {
+                 if (power.GetType().Assembly != typeof(PowerModel).Assembly || PowerHiddenStateMirrors.Slots(power).Length > 0)
+                 { Unavailable("unqualified-power-adapter:" + power.GetType().FullName); continue; }
+-                if (power is SoulboundPower soulbound)
++                if (power is InterceptPower intercept)
++                {
++                    var covered = session.Combat.GetInterceptState(intercept, writable: false).Seats;
++                    EvidenceText?.Append(";covered-seats=").Append(covered);
++                }
++                else if (power is SoulboundPower soulbound)
+                 {
+                     // Lazily allocated by the generation hook. With no active generation,
+                     // the guard is false whether or not a branch previously allocated it.
+@@ -395,4 +400,5 @@
+                 if (entry.Model is GigantificationPower && GigantificationPowerMirrors.IsSettledState(entry.Value)) continue;
++                if (entry.Model is InterceptPower && entry.Address is not null && entry.Value is TeamCoverState) continue;
+                 if (entry.Value is CurlUpPredictionState curlUp)
+                 {
+                     if (!curlUp.IsQuiescent) Unavailable("pending-curl-up-card");
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/PlanReplayState.Powers.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/PlanReplayState.Powers.cs
+@@ -158,7 +158,7 @@
+                 return $"power {expected}/{observed}";
+         }
+         if (powers.Length != native.Count)
+-            return $"active power count ({powers.Length}/{native.Count})";
++            return $"active power count ({powers.Length}/{native.Count}), extra {(powers.Length > native.Count ? powers[native.Count] : native[powers.Length])}";
+         return null;
+     }
+ }

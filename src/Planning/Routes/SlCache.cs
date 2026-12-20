@@ -111,17 +111,23 @@ internal static class SlCache
 
 internal sealed partial class BattleExchange
 {
-    private IEnumerable<bool> MatchGroup(KernelSession state,TapeGroup group,Action<KernelSession,List<TreeStep>> accept,Action<string>? failure=null)
+    private IEnumerable<bool> MatchGroup(KernelSession state,TapeGroup group,Action<KernelSession,List<TreeStep>> accept,Action<string>? failure=null,Position? observed=null)
     {
         var party=state.Party.ToArray();
         KernelSession? matched=null;var chosen=new List<TreeStep>();
+        (KernelSession State,TreeStep[] Steps,string Hash)? candidate=null;
         int farthest=-1;string reason="no matching legal action";
-        IEnumerable<bool> Find(KernelSession start,int index)
+        IEnumerable<bool> Find(KernelSession start,int index,bool known=true)
         {
             if(index==group.Actions.Length)
             {
                 var witness=SlCache.Witness(start);
                 if(witness==group.Witness)matched=start;
+                else if(observed!=null && known && index>0 && candidate==null)
+                {
+                    candidate=(start,chosen.ToArray(),witness);
+                    farthest=index;reason=SlCache.Difference(group,start,witness);
+                }
                 else if(failure!=null && farthest<index){farthest=index;reason=SlCache.Difference(group,start,witness);}
                 yield return false;yield break;
             }
@@ -140,7 +146,7 @@ internal sealed partial class BattleExchange
                     recipe!=null && MatchesInput(recipe.Move))
                 {
                     chosen.Add(recipe);
-                    foreach(var tick in Find(child,index+1))yield return tick;
+                    foreach(var tick in Find(child,index+1,known))yield return tick;
                     if(matched!=null)yield break;
                     chosen.RemoveAt(chosen.Count-1);
                 }
@@ -171,7 +177,7 @@ internal sealed partial class BattleExchange
                     if(family.Expand(next,out var step,out _,out _))
                     {
                         chosen.Add(step!);
-                        foreach(var tick in Find(next,index+1))yield return tick;
+                        foreach(var tick in Find(next,index+1,known && want.MenuStep==null && step!.Digits.Length==0 && (want.Copy==null || recordedSlot==family.Move.Slot)))yield return tick;
                         if(matched!=null)yield break;
                         chosen.RemoveAt(chosen.Count-1);
                     }
@@ -188,6 +194,10 @@ internal sealed partial class BattleExchange
             });
         }
         foreach(var tick in Find(state,0))yield return tick;
-        if(matched!=null)accept(matched,chosen);else failure?.Invoke(reason);
+        if(matched!=null)accept(matched,chosen);
+        else if(observed!=null && candidate is {} replay &&
+            TryCorrect(observed,group,replay.State,replay.Hash,out var corrected))
+            accept(corrected,replay.Steps.ToList());
+        else failure?.Invoke(reason);
     }
 }

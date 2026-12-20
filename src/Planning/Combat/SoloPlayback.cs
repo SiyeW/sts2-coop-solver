@@ -26,7 +26,6 @@ internal sealed partial class Advisor
         internal readonly List<AutoStep> Steps=new();
         internal int Index;
         internal InteractiveSearch.Line? Verified;
-        internal HudPlan? Plan;
         internal int RemainingLoss=>Steps.Skip(Index).Sum(step=>step.Loss);
         internal string[] RemainingItems=>Steps.Skip(Index).SelectMany(step=>step.Spent).ToArray();
     }
@@ -39,7 +38,6 @@ internal sealed partial class Advisor
         internal GameAction? Pending;
         internal readonly Queue<KernelChoice> Choices=new();
         internal NativeAutoMenu? Menu;
-        internal int AnsweredRound;
         internal PendingHand? Joining;
         internal object? JoiningMenu;
         internal long SentAt,PausedAt;
@@ -50,6 +48,7 @@ internal sealed partial class Advisor
     // the one action already sent. Keep no menu automation or replay iterator.
     private (CombatState Room,GameAction Action,AutoLine Line)? stoppedAction;
     private OpeningResult? playbackCandidate;
+    private KernelSession? playbackRoot;
     private string? playbackNotice;
     private Advisor LiveSource=>sharedOpening?this:liveAdvisor!;
     internal static bool PlaybackCanUse(OpeningResult? result)=>
@@ -57,7 +56,7 @@ internal sealed partial class Advisor
 
     private OpeningResult? PlaybackSelection()
     {
-        if(resultsHidden || SelectingHand)return null;
+        if(resultsHidden || SelectingHand || !ReferenceEquals(playbackRoot,LiveSource.root))return null;
         var result=playbackCandidate;
         return PlaybackCanUse(result)?result:null;
     }
@@ -68,13 +67,6 @@ internal sealed partial class Advisor
         if(playback is {} run)
         {
             TraceRoute(run.Room,"auto_play_stopped",new {reason,step=run.Line?.Index,pending=run.Pending?.Id});
-            foreach(var pending in PendingChoices)
-                if(pending.AutoMenus!=null)
-                {
-                    pending.AutoMenus=null;
-                    pending.Display=null;
-                    pending.ActiveRecommendations=[];
-                }
             nextChoicePaint=0;
         }
         playback?.Replay?.Dispose();playback=null;
@@ -202,54 +194,6 @@ internal sealed partial class Advisor
         run.Tried.Add(candidate.Seed!);run.Checking=new(candidate);run.Replay=CheckPlayback(run.Checking,root);
     }
 
-    private InteractiveSearch.Line? PlaybackContinuation(KernelSession actual)
-    {
-        var handoff=stoppedAction;
-        stoppedAction=null;
-        var candidate=playback?.Line??(handoff is {} sent && ReferenceEquals(sent.Room,hudRoom)?sent.Line:null);
-        if(candidate is not {Verified:{} route} run ||
-            run.Index==0 || run.Index>=run.Steps.Count ||
-            !string.Equals(SlCache.Witness(actual),run.Steps[run.Index].Witness,StringComparison.Ordinal))return null;
-        return TrimRoundSuffix(route,run.Index,requireSameEnding:false);
-    }
-
-    private static HudBest PlaybackBest(HudBest realtime,HudPlan plan)
-    {
-        var party=plan.BattleParty??plan.Party;
-        bool sameLoss=realtime.Outcome==plan.Outcome &&
-            realtime.Party.Select(seat=>seat.ToEnd).SequenceEqual(party.Select(seat=>seat.ToEnd));
-        return (sameLoss?realtime:realtime.WithoutRoute()) with {
-            Party=party,Outcome=plan.Outcome,End=plan.End,Goal=plan.BattleGoal??plan.Goal
-        };
-    }
-
-    private HudFrame WithPlaybackRoute(HudFrame frame,int round)
-    {
-        if(frame.Hidden || frame.RouteDiverged || frame.LiveHold==LiveRouteHold.Unverified ||
-            playback?.Line is not {Plan:{} plan} line || frame.Realtime==null)return frame;
-        var party=plan.BattleParty??plan.Party;
-        var row=PlaybackBest(frame.Realtime,plan);
-        // The playback plan may still start several rounds ago. Already lost
-        // HP is a lower bound for this position, even when the search has moved on.
-        if(party is [{ToEnd:int total} seat] && total==PastLoss(seat.Id) && line.RemainingLoss==0 &&
-            plan.Party is [{ToEnd:int planned}] && line.Verified is {Ending:{Victory:true,Verified:true}} &&
-            ProvesHpLoss(line.Result.Ending,plan,planned))
-            row=row with {ZeroLossProven=true};
-        frame=frame with {VerifiedPlayback=line.Verified!=null};
-        if(!frame.Live)return frame with {Realtime=row};
-        int at=plan.Start,first=0,count=0;
-        if(plan.Moves is {} moves)
-            for(int i=0;i<line.Index && i<moves.Length;i++)
-            {
-                if(at==round)count++;
-                if(moves[i].NextRound is int next){at=next;if(at==round)first=i+1;}
-            }
-        int? pending=playback.Pending!=null && ChoiceFor(party[0].Id)?.Action==playback.Pending &&
-            line.Index>first?line.Index-first-1:null;
-        return frame with {Plan=plan,Realtime=row,TurnOpeningRoute=false,
-            Executed=new(round,Enumerable.Range(0,count).ToArray(),PendingChoiceSteps:pending is int index?[index]:null)
-                {TurnStartAnswered=playback.AnsweredRound==round || first>0 && playback.Pending is not EndPlayerTurnAction}};
-    }
     private void AdvancePlayback()
     {
         if(playback is not {} run)return;
@@ -297,13 +241,8 @@ internal sealed partial class Advisor
                 run.Choices.Enqueue(pick);
             if(run.Choices.Count==0){StopPlayback("自动打牌已停止：选牌已变化");return;}
             checkedLine.Index=1;
-            var selected=checkedLine.Result.Hud!;
-            var party=BattleParty(selected.Party,LiveSource.livePosition?.PastRevives);
-            party[0]=party[0] with {ToEnd=selected.Party[0].ToEnd+boundary.LossAtStart};
-            checkedLine.Plan=selected with {BattleParty=party,TeamLoss=party[0].ToEnd??0};
             run.Line=checkedLine;run.Checking=null;run.Joining=null;run.JoiningMenu=null;
             run.Pending=boundary.Action;run.SentAt=now;
-            boundary.Probe?.SetPaused(true);boundary.AutoMenus=menus;boundary.ActiveRecommendations=menus;
             nextHud=0;
         }
         if(run.Pending is {} pending)
@@ -353,7 +292,6 @@ internal sealed partial class Advisor
             NOverlayStack.Instance?.Peek()!=null || NPlayerHand.Instance?.IsInCardSelection==true)return;
         if(captureWarnings.Length!=0 || tickError!=null)
         {StopPlayback("自动打牌已停止：无法核实当前局面");return;}
-        bool accepted=false;
         if(run.Replay!=null)
         {
             long start=Stopwatch.GetTimestamp();
@@ -364,10 +302,7 @@ internal sealed partial class Advisor
                 (run.Line==null || AllowedItems(run.Line.RemainingItems,next.RemainingItems)))
             {
                 var selected=next.Result.Hud!;
-                var party=BattleParty(selected.Party,LiveSource.livePosition?.PastRevives);
-                next.Plan=selected with {BattleParty=party,TeamLoss=party.Sum(seat=>seat.ToEnd??0)};
                 run.Line=next;
-                accepted=true;
                 nextHud=0;
                 TraceRoute(room,"auto_play_committed",new {round=selected.Start,
                     remainingLoss=next.RemainingLoss,steps=next.Steps.Count});
@@ -380,36 +315,39 @@ internal sealed partial class Advisor
         var source=LiveSource;
         bool currentBoard=source.root!=null && ReferenceEquals(source.board,room) && source.stamp==BoardStamp(room) &&
             SlCache.Witness(source.root)==witness;
-        if(!accepted && currentBoard)
-        {
-            var recommended=playbackCandidate;
-            var offers=source.potions.Rows.Select(r=>r.Value.Result).Append(source.savedResult).Prepend(recommended);
-            foreach(var route in offers)
-            {
-                if(route==null || !PlaybackCanUse(route) || run.Tried.Contains(route.Seed!) ||
-                    !CompatibleOutcome(current.Result,route))continue;
-                var steps=route.Seed!.Steps;
-                if(matches && steps.Length==current.Steps.Count-current.Index &&
-                    current.Steps.Skip(current.Index).Zip(steps,(a,b)=>SamePlaybackStep(a.Input,b)).All(same=>same))
-                    continue;
-                var cost=SavedCost(route);var items=RouteItems(route);var remain=current.RemainingItems;
-                if(!matches && cost.Loss>current.RemainingLoss)continue;
-                if(!CanReplacePlayback(paid,run.Ceiling,current.RemainingLoss,remain,cost.Loss,items,matches,
-                    ReferenceEquals(route,recommended) || !current.Result.Ending!.Victory && route.Ending!.Victory))continue;
-                BeginPlaybackCheck(run,route,source.root!);return;
-            }
-        }
         if(!matches)
         {
-            if((!currentBoard || source.pendingCheckVisible) && run.SentAt!=0 && now-run.SentAt<=30000)return;
+            // Never seek a replacement to continue through an unexpected position.
             var next=current.Steps.ElementAtOrDefault(current.Index);
             TraceRoute(room,"auto_play_position_mismatch",new {
                 step=current.Index+1,action=next?.Input.Id,round=RouteTurnClock.Current(room),
                 expected=next?.Witness,actual=witness,
-                difference=next?.WitnessText is {} expected?SlCache.Difference(expected,SlCache.BoardText(room)):null,
-                captured=source.root?.TurnNumber,hasVerifiedCandidate=playbackCandidate!=null
+                difference=next?.WitnessText is {} expected?SlCache.Difference(expected,SlCache.BoardText(room)):null
             });
-            StopPlayback("自动打牌已停止：当前盘面没有已核实的路线");return;
+            StopPlaybackForDeparture();return;
+        }
+        if(!currentBoard || !ReferenceEquals(playbackRoot,source.root) || source.pendingCheckVisible ||
+            source.completedInputs.Count!=0 || source.waitingForStable)
+        {
+            if(run.SentAt!=0 && now-run.SentAt>30000)StopPlayback("自动打牌已停止：无法核实当前局面");
+            return;
+        }
+        var recommended=playbackCandidate;
+        if(!PlaybackCanUse(recommended))
+        {
+            if(run.SentAt!=0 && now-run.SentAt>30000)StopPlayback("自动打牌已停止：当前盘面没有已核实的路线");
+            return;
+        }
+        var steps=recommended!.Seed!.Steps;
+        if(steps.Length!=current.Steps.Count-current.Index ||
+            !current.Steps.Skip(current.Index).Zip(steps,(a,b)=>SamePlaybackStep(a.Input,b)).All(same=>same))
+        {
+            var cost=SavedCost(recommended);
+            if(!CompatibleOutcome(current.Result,recommended) ||
+                !CanReplacePlayback(paid,run.Ceiling,current.RemainingLoss,current.RemainingItems,
+                    cost.Loss,RouteItems(recommended),true,true) || run.Tried.Contains(recommended.Seed))
+            {StopPlayback("自动打牌已停止：当前推荐无法按原战损和用药继续");return;}
+            BeginPlaybackCheck(run,recommended,source.root!);return;
         }
         if(paid+current.RemainingLoss>run.Ceiling)
         {StopPlayback("自动打牌已停止：当前局面无法沿原损失路线继续");return;}

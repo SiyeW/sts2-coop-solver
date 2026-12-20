@@ -1,0 +1,13 @@
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.RelicTurnStart.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.RelicTurnStart.cs
+@@ -162,6 +162,10 @@
+     {
+         for (int relicIndex = nextIndex; relicIndex < relics.Count; relicIndex++)
+         {
++            // A turn-start power (e.g. Loop) or a preceding relic may kill
++            // the final enemy. Finish any suspended effect but do not open
++            // another prompt once combat is ending.
++            if (!applyMittensStrength && simulator.IsOverOrEnding) return false;
+             RelicModel relic = relics[relicIndex];
+             if (applyMittensStrength)
+             {

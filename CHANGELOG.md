@@ -1,5 +1,31 @@
 # 更新记录
 
+## 0.10.62
+
+<div lang="zh-CN">
+
+### 简体中文
+
+1. 优化了路线接续与复核机制，修复了按照推荐操作时实战最优战损异常升高的部分问题。
+2. 优化了开局最优与实战最优之间的路线同步。
+3. 优化了自动打牌的路线切换与偏离判断。
+4. 修复了多人游戏中部分操作被误判为偏离路线的问题。
+5. 修复了部分卡牌、药水及能力的模拟错误。
+
+</div>
+
+<div lang="en">
+
+### English
+
+1. Improved route continuation and verification. Fixed several cases where predicted HP loss increased despite following the recommended actions.
+2. Improved synchronization between the best routes from the start of combat and from the current position.
+3. Improved how autoplay switches routes and detects deviations.
+4. Fixed false route deviation warnings for some actions in multiplayer.
+5. Fixed simulation errors affecting some cards, potions, and powers.
+
+</div>
+
 ## 0.10.61
 
 <div lang="zh-CN">

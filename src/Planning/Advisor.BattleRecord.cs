@@ -60,21 +60,12 @@ internal sealed partial class Advisor
 
     private (HudGraphAction? Expected,bool Followed,RecordedGuide? BeforeReady) RecordedRecommendation(CombatState room,int number,Played actual,int seat)
     {
-        if(playback is {Pending:not null,Line:{Plan:{} autoPlan} automatic} &&
-            ReferenceEquals(playback.Pending,routeInputInFlight) && automatic.Index>0 &&
-            autoPlan.Moves?.ElementAtOrDefault(automatic.Index-1) is {} autoMove)
-        {
-            int index=automatic.Index-1;
-            var expected=new HudGraphAction(index,seat,autoMove.Text(),null,null,Move:autoMove,
-                EnemyTargetId:autoPlan.EnemyTargets?.TryGetValue(index,out uint id)==true?id:null);
-            return (expected,MatchesRecordedMove(room,actual,expected),null);
-        }
         if(hudFrame is not {Live:true,Hidden:false,RouteDiverged:false,Plan:{} plan} visible)return (null,true,null);
         // The host may have already published and acted on the next board
         // while this client still carries the previous graph for display.
         // Keep the remote action, but do not grade it against a stale guide.
         if(FollowingHost && actual.Seat!=hudNet?.NetId && startingSharedProgress==null &&
-            (visible.LiveHold!=LiveRouteHold.None || visible.LiveSettling))
+            (visible.BattleDeviations!=null || visible.LiveHold!=LiveRouteHold.None || visible.LiveSettling))
             return (null,true,null);
         var graph=VerifiedSharedGraph(visible,number)??(visible.OpeningChoiceRoute?OpeningGraph(plan):null);
         // The dependency graph may still be computing or the viewer may
@@ -154,6 +145,20 @@ internal sealed partial class Advisor
         int round=Math.Max(1,RouteTurnClock.Current(room));
         CloseRecordedRound(room,round);
         var (expected,followed,beforeReady)=RecordedRecommendation(room,round,played,seat);
+        if(!followed && played.Kind=="card" && !FollowingHost && played.Seat!=hudNet?.NetId &&
+            hudFrame is {Live:true,Plan:{} current} frame &&
+            share?.RecentView(played.Seat,frame.LiveBoard,current) is {Plan:{} old,RouteDiverged:false} sent &&
+            (VerifiedSharedGraph(sent,round)??RouteGraphBook.OrderedView(old,round)) is {} prior &&
+            (uint)seat<(uint)prior.Party.Length && prior.Party[seat].Id==played.Seat)
+        {
+            var used=prior.Actions.Where(a=>sent.Executed?.Includes(round,a.Step)==true).Select(a=>a.Step).ToHashSet();
+            var match=MatchRecordedGuide(room,prior.Actions,prior.Dependencies,used,played,seat);
+            if(match is {Followed:true,Expected:{Seat:var who} remote} && who==seat)
+            {
+                expected=remote;followed=true;
+                if(RouteTrace.Detailed)TraceRoute(room,"remote_guide_matched",new {seat,round});
+            }
+        }
         followed|=FollowingHost?startingSharedProgress!=null:startingRoute!=null;
         var target=room.Creatures.FirstOrDefault(c=>c.CombatId.HasValue && c.CombatId==played.Target);
         int targetSeat=target?.Player is {} player?room.Players.ToList().FindIndex(p=>p==player)+1:0;
@@ -227,7 +232,7 @@ internal sealed partial class Advisor
             expected=input.Expected is {} expected?TraceGuide(expected):null,
             followed=input.Expected==null?(bool?)null:input.Followed && !rejected,rejected,
             picks=input.Picks.Select(pick=>pick.Cards.Select(card=>card.Id).ToArray()).ToArray(),
-            board=!input.Followed || rejected?TraceBoardState(room):null
+            board=!input.Followed || rejected || traceActionBoards?TraceBoardState(room):null
         });
         round.Actions.Add(new(new(move,damage,energy,round.Loss[move.Seat]-beforeLoss,
             !input.Followed || rejected?input.Expected:null,action.Id),actual with {ConfirmedMenu=null},input.BeforeReady));

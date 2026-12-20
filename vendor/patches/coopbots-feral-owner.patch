@@ -1,0 +1,13 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.CardPlay.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.CardPlay.cs
+@@ -610,6 +610,10 @@
+             };
+             DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.ModifyCardPlayResultLocation, ref locArgs);
+             resultPile = locArgs.ResultPile;
++            // Feral overrides both the destination and the recipient. Keep the
++            // earlier random ally roll: the native location hook runs afterwards.
++            if (resultPile == ResultPileHandTop)
++                resultOwner = s.PlayerSeat;
+         }
+ 
+         // 2. Determine play count (Spiral enchantment + ModifyCardPlayCount: Burst, Duplication, EchoForm, OneTwoPunch, SignalBoost, TagTeam, ThrowingAxe)

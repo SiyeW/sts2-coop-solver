@@ -143,7 +143,6 @@ internal sealed record HudFrame(long Visits,long? Pv,int Round,string State,stri
     bool EarlyEndDeparture=false,
     HudRecordedDeviation[]? BattleDeviations=null)
 {
-    internal bool VerifiedPlayback {get;init;}
     internal bool CanCarryRoute=>Live && !Hidden && !RouteDiverged && !OpeningChoiceRoute && LiveHold!=LiveRouteHold.Unverified &&
         State is not ("主机已关闭广播" or "等待房主共享" or "共享路线过大");
 

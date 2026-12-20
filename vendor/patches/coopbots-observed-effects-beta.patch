@@ -1,0 +1,106 @@
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
+@@ -970,6 +970,9 @@
+ 
+     public void TickDuration<T>(Creature target) where T : PowerModel
+     {
++        // A defeated seat no longer participates in duration callbacks.
++        if (target.Player != null && _predictionState?.GetCreature(target).IsDead == true)
++            return;
+         if (_skipNextDurationTick?.Remove((target, typeof(T))) == true)
+         {
+             if (_skipNextDurationTick.Count == 0)
+--- a/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
++++ b/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
+@@ -198,6 +198,18 @@
+                 captureCardText = false;
+             }
+             var powers = CombatPowerOrder.ForEvidence(session.Combat);
++            // A fresh capture enumerates native listeners first. Powers on
++            // defeated players are still in the snapshot but no longer listen.
++            // Preserve both groups and the relative order within each.
++            if (powers.Count > 1 && session.Party.Count > 1)
++            {
++                foreach (var seat in session.Party)
++                    if (session.Hp(seat.Creature) <= 0)
++                    {
++                        powers = powers.OrderBy(p => p.Owner.Player != null && session.Hp(p.Owner) <= 0).ToArray();
++                        break;
++                    }
++            }
+             for (var i = 0; i < powers.Count; i++)
+             {
+                 var power = powers[i];
+@@ -386,7 +398,7 @@
+                     if (!curlUp.IsQuiescent) Unavailable("pending-curl-up-card");
+                     continue;
+                 }
+-                if (entry.Model is StormPower or CalamityPower or SubroutinePower or StranglePower or OblivionPower
++                if (entry.Model is StormPower or CalamityPower or SubroutinePower or StranglePower or OblivionPower or MonologuePower
+                     && entry.Value is CardPlayPairPredictionState pair)
+                 {
+                     if (pair.Amounts.Count != 0) Unavailable("pending-card-play-pair:" + entry.Model.GetType().Name);
+--- a/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs
+@@ -22,7 +22,8 @@
+             ("ThievingHopper", "ESCAPE_MOVE");
+ 
+     private static bool IsKnownNoOp(MonsterModel monster, string moveId)
+-        => moveId == "NOTHING_MOVE" && monster is BattleFriendV1 or BattleFriendV2 or BattleFriendV3;
++        => moveId == "NOTHING_MOVE" && (monster is BattleFriendV1 or BattleFriendV2 or BattleFriendV3
++            || monster.GetType().Name is "ByrdineMonster" or "Byrdpip" or "PaelsLegion" or "Wuppy");
+ 
+     public static bool Supports(MonsterModel monster, string moveId)
+     {
+@@ -382,7 +383,7 @@
+                 return true;
+             case ("TestSubject", "SKULL_BASH_MOVE"):
+                 foreach (var partyTarget in targets)
+-                    Debuff<VulnerablePower>(combat, partyTarget, 1, move.Owner);
++                    combat.Apply<VulnerablePower>( partyTarget, 1, move.Owner);
+                 return true;
+             case ("TestSubject", "MULTI_CLAW_MOVE"):
+                 combat.SetMonsterInt(
+@@ -695,7 +696,7 @@
+                 return true;
+             case ("SlimedBerserker", "LEECHING_HUG_MOVE"):
+                 foreach (var partyTarget in targets)
+-                    Debuff<WeakPower>(combat, partyTarget, 3, move.Owner);
++                    combat.Apply<WeakPower>(partyTarget, 3, null);
+                 combat.Apply<StrengthPower>(move.Owner, 3, move.Owner);
+                 return true;
+             case ("TerrorEel", "TERROR_MOVE"):
+@@ -761,7 +762,7 @@
+                 return true;
+             case ("OwlMagistrate", "VERDICT"):
+                 foreach (var partyTarget in targets)
+-                    Debuff<VulnerablePower>(combat, partyTarget, 4, move.Owner);
++                    combat.Apply<VulnerablePower>( partyTarget, 4, move.Owner);
+                 combat.SetAmount<SoarPower>(move.Owner, 0);
+                 return true;
+             case ("CeremonialBeast", "STAMP_MOVE"):
+--- a/src/CoopBots.Kernel/Vendor/Prediction/EndTurnPowerSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/EndTurnPowerSupport.cs
+@@ -234,7 +234,10 @@
+         bool applyIntangible = !combat.GetNemesisShouldApplyIntangible(owner);
+         combat.SetNemesisShouldApplyIntangible(owner, applyIntangible);
+         if (applyIntangible)
+-            combat.ApplyFromMonster<IntangiblePower>(owner, 1, owner);
++            if (owner.Side == CombatSide.Player)
++                combat.Apply<IntangiblePower>(owner, 1, owner);
++            else
++                combat.ApplyFromMonster<IntangiblePower>(owner, 1, owner);
+         else
+             combat.SetAmount<IntangiblePower>(owner, 0);
+     }
+--- a/src/CoopBots.Kernel/Vendor/Prediction/RelicPredictionStateSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/RelicPredictionStateSupport.cs
+@@ -505,7 +505,7 @@
+             ThrowingAxe value => Bool(value._usedThisCombat),
+             TuningFork value => value.SkillsPlayed.ToString(),
+             Vambrace value => Bool(value._blockGainedThisCombat),
+-            VelvetChoker value => 0.ToString(),
++            VelvetChoker value => value.DisplayAmount.ToString(),
+             _ => throw new ArgumentOutOfRangeException(nameof(relic), relic.GetType().FullName),
+         };
+ 

@@ -1,0 +1,131 @@
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
+@@ -954,6 +954,9 @@
+ 
+     public void TickDuration<T>(Creature target) where T : PowerModel
+     {
++        // A defeated seat no longer participates in duration callbacks.
++        if (target.Player != null && _predictionState?.GetCreature(target).IsDead == true)
++            return;
+         if (_skipNextDurationTick?.Remove((target, typeof(T))) == true)
+         {
+             if (_skipNextDurationTick.Count == 0)
+--- a/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
++++ b/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
+@@ -169,6 +169,18 @@
+                 captureCardText = false;
+             }
+             var powers = CombatPowerOrder.ForEvidence(session.Combat);
++            // A fresh capture enumerates native listeners first. Powers on
++            // defeated players are still in the snapshot but no longer listen.
++            // Preserve both groups and the relative order within each.
++            if (powers.Count > 1 && session.Party.Count > 1)
++            {
++                foreach (var seat in session.Party)
++                    if (session.Hp(seat.Creature) <= 0)
++                    {
++                        powers = powers.OrderBy(p => p.Owner.Player != null && session.Hp(p.Owner) <= 0).ToArray();
++                        break;
++                    }
++            }
+             for (var i = 0; i < powers.Count; i++)
+             {
+                 var power = powers[i];
+--- a/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs
+@@ -21,7 +21,8 @@
+             ("ThievingHopper", "ESCAPE_MOVE");
+ 
+     private static bool IsKnownNoOp(MonsterModel monster, string moveId)
+-        => moveId == "NOTHING_MOVE" && monster is BattleFriendV1 or BattleFriendV2 or BattleFriendV3;
++        => moveId == "NOTHING_MOVE" && (monster is BattleFriendV1 or BattleFriendV2 or BattleFriendV3
++            || monster.GetType().Name is "ByrdineMonster" or "Byrdpip" or "PaelsLegion" or "Wuppy");
+ 
+     public static bool Supports(MonsterModel monster, string moveId)
+     {
+@@ -381,7 +382,7 @@
+                 return true;
+             case ("TestSubject", "SKULL_BASH_MOVE"):
+                 foreach (var partyTarget in targets)
+-                    Debuff<VulnerablePower>(combat, partyTarget, 1, move.Owner);
++                    combat.Apply<VulnerablePower>( partyTarget, 1, move.Owner);
+                 return true;
+             case ("TestSubject", "MULTI_CLAW_MOVE"):
+                 combat.SetMonsterInt(
+@@ -694,7 +695,7 @@
+                 return true;
+             case ("SlimedBerserker", "LEECHING_HUG_MOVE"):
+                 foreach (var partyTarget in targets)
+-                    Debuff<WeakPower>(combat, partyTarget, 3, move.Owner);
++                    combat.Apply<WeakPower>(partyTarget, 3, null);
+                 combat.Apply<StrengthPower>(move.Owner, 3, move.Owner);
+                 return true;
+             case ("TerrorEel", "TERROR_MOVE"):
+@@ -760,7 +761,7 @@
+                 return true;
+             case ("OwlMagistrate", "VERDICT"):
+                 foreach (var partyTarget in targets)
+-                    Debuff<VulnerablePower>(combat, partyTarget, 4, move.Owner);
++                    combat.Apply<VulnerablePower>( partyTarget, 4, move.Owner);
+                 combat.SetAmount<SoarPower>(move.Owner, 0);
+                 return true;
+             case ("CeremonialBeast", "STAMP_MOVE"):
+--- a/src/CoopBots.Kernel/Vendor/Prediction/EndTurnPowerSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/EndTurnPowerSupport.cs
+@@ -223,7 +223,10 @@
+         bool applyIntangible = !combat.GetNemesisShouldApplyIntangible(owner);
+         combat.SetNemesisShouldApplyIntangible(owner, applyIntangible);
+         if (applyIntangible)
+-            combat.ApplyFromMonster<IntangiblePower>(owner, 1, owner);
++            if (owner.Side == CombatSide.Player)
++                combat.Apply<IntangiblePower>(owner, 1, owner);
++            else
++                combat.ApplyFromMonster<IntangiblePower>(owner, 1, owner);
+         else
+             combat.SetAmount<IntangiblePower>(owner, 0);
+     }
+--- a/src/CoopBots.Kernel/Vendor/Prediction/ReviewedMonsterAttacks.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/ReviewedMonsterAttacks.cs
+@@ -103,6 +103,8 @@
+             ("Vantom", "INKY_LANCE_MOVE" or "INK_BLOT_MOVE") or
+             ("Zapbot", "ZAP")
+ #if COOPSOLVER_GAME_STABLE
++            or ("LagavulinMatriarch", "SLASH_MOVE") or ("MultiAttackMoveMonster", "POKE")
++            or ("SingleAttackMoveMonster", "POKE")
+             or ("Rocket", "TARGETING_RETICLE_MOVE" or "PRECISION_BEAM_MOVE" or "LASER_MOVE") or ("SneakyGremlin", "TACKLE_MOVE")
+ #else
+             or
+--- a/src/CoopBots.Kernel/KernelSession.cs
++++ b/src/CoopBots.Kernel/KernelSession.cs
+@@ -329,7 +329,10 @@
+             ready = live.Players.Where(CombatManager.Instance.IsPlayerReadyToEndTurn).Select(p => p.NetId).ToHashSet(),
+             extraTurnParticipants = CombatManager.Instance.PlayersTakingExtraTurn.Select(p => p.NetId).ToHashSet()
+         };
+-#if !COOPSOLVER_GAME_STABLE
++#if COOPSOLVER_GAME_STABLE
++        if (session.extraTurnParticipants.Count > 0)
++            session.Combat.PreventTurnReopeningFor(live.Players.Where(p => !session.extraTurnParticipants.Contains(p.NetId)));
++#else
+         if (live.Players.Count > 1 && session.ready.Count != 0)
+             session.Combat.PreventTurnReopeningFor(live.Players.Where(player =>
+                 session.ready.Contains(player.NetId) && !CombatManager.Instance.CanUnEndTurn(player)));
+--- a/src/CoopBots.Kernel/Vendor/Prediction/CardOnPlaySupport.Batch043.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/CardOnPlaySupport.Batch043.cs
+@@ -63,13 +63,13 @@
+                 break;
+             }
+             case VoidForm:
++                combat.Apply<VoidFormPower>(
++                    card.Owner.Creature,
++                    card.DynamicVars["VoidFormPower"].IntValue,
++                    card.Owner.Creature);
+                 TurnStartPowerSupport.PrepareVoidFormApplication(
+                     simulator,
+                     combat,
+-                    card.Owner.Creature);
+-                combat.Apply<VoidFormPower>(
+-                    card.Owner.Creature,
+-                    card.DynamicVars["VoidFormPower"].IntValue,
+                     card.Owner.Creature);
+                 combat.RequestPlayerTurnEnd(card.Owner);
+                 break;

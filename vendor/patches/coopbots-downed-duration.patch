@@ -1,0 +1,14 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Turn.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Turn.cs
+@@ -1809,7 +1809,10 @@
+                 // IntangiblePower and NoBlockPower decrement in AfterTurnEnd (side == Enemy) via DispatchHooks
+                 // snapshot semantics (0.113.1 IntangiblePower.cs:66-72 / NoBlockPower.cs:22-28) so
+                 // NemesisPower-applied IntangiblePower(1) does not tick away on the same turn end.
+-                bool ticksHere = def.HasRelevantSkipDurationTick;
++                // Downed players retain their duration counters and skip flags.
++                // The driver can be down while allies and enemies still act.
++                bool ticksHere = def.HasRelevantSkipDurationTick &&
++                    (p.OwnerSlot != 0 || (s.Player.Flags & HotCreatureFlags.Alive) != 0);
+                 if (ticksHere)
+                 {
+                     if ((p.Flags & HotPowerFlags.SkipNextDurationTick) != 0)

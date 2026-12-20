@@ -26,11 +26,15 @@ internal sealed class HandChoiceProbe
 
     internal HandChoiceProbe(KernelSession root,Move move,SimulationMeter meter,SearchMemoryBudget memory,
         PackedGameplaySearch.Input? input,string? captureError,Func<System.Collections.Generic.IReadOnlyList<KernelChoice>,bool>? accept,
-        BattleExchange? battle,BattleExchange.Position? before)
+        BattleExchange? battle,BattleExchange.Position? before,InteractiveSearch.Line? inherited)
     {
         this.root=root;this.move=move;this.meter=meter;this.memory=memory;this.accept=accept;this.battle=battle;this.before=before;
         var constrained=input==null?null:PackedGameplaySearch.RequireAction(input,root,move,accept);
-        engine.Bind(1,root,true,meter,null,memory,constrained,captureError??"compact:action:"+move.Key.Split('|')[0]);
+        var seed=inherited is {Ending.Verified:true,Risks.Length:0} &&
+            inherited.Recipes.FirstOrDefault()?.Move==move && FirstChoices(inherited) is {Length:>0} picks &&
+            accept?.Invoke(picks)!=false ? inherited with {PackedResult=null,MenuAlternative=null,OrderProof=null} : null;
+        engine.Bind(1,root,true,meter,seed,memory,constrained,captureError??"compact:action:"+move.Key.Split('|')[0],
+            menuFallback:ReplayMenu);
         Pump();
     }
 
@@ -51,8 +55,11 @@ internal sealed class HandChoiceProbe
 
     private void PreviewMenu()
     {
-        // The retained trees may be full while the game is waiting for a
-        // selection. Evaluate only this action and retain one checked result.
+        if(ReplayMenu() is {} line)System.Threading.Volatile.Write(ref menuPreview,line);
+    }
+
+    private InteractiveSearch.Line? ReplayMenu()
+    {
         var branch=new MoveFamily(move);
         using var count=meter.Enter();
         var owner=root.Party[move.Seat];
@@ -70,10 +77,10 @@ internal sealed class HandChoiceProbe
                     if(winner==null || score>best){best=score;winner=line;}
                 },allowUnfinished:true)) { }
         }
-        if(paused){previewScheduled=false;return;}
-        if(cancelled || winner==null)return;
-        System.Threading.Volatile.Write(ref menuPreview,winner with {FoundAt=meter.Actions});
-        RouteTrace.Write("menu_preview_at_memory_limit",new {move=move.Key,move.Seat});
+        if(paused){previewScheduled=false;return null;}
+        if(cancelled || winner==null)return null;
+        RouteTrace.Write("menu_replay_fallback",new {move=move.Key,move.Seat});
+        return winner with {FoundAt=meter.Actions};
     }
     internal bool Finished=>engine.IsExhausted;
     internal string? Error=>engine.Latest?.Error;

@@ -421,7 +421,7 @@ internal sealed partial class Advisor
             }
         }
         capturedWitness=SlCache.Witness(live);livePosition=owner?.exchange?.Current(capturedWitness);
-        owner?.exchange?.Observe(livePosition,root!);
+        owner?.exchange?.ObserveLive(livePosition,root!);
         if(ConfirmRoundAdvance(live,root!,previousRoot))
         {
             TraceRoute(live,"live_reconcile",new {previousRound=previousRoot?.TurnNumber,
@@ -481,9 +481,9 @@ internal sealed partial class Advisor
         ClearTree();savedResult=null;
     }
 
-    private void Publish(OpeningResult result)
+    private void Publish(OpeningResult result,bool repair=false)
     {
-        if(result.Ending is not {Verified:true} || !result.Improves(savedResult,recommending:true))return;
+        if(result.Ending is not {Verified:true} || (!repair && !result.Improves(savedResult,recommending:true)))return;
         savedResult=result;
         var local=owner??this;
         string? witness=Follow?capturedWitness:openingWitness;
@@ -559,8 +559,9 @@ internal sealed partial class Advisor
             string path=LocalRouteSlots.FilePath;
             var role=local.routeRole;
             var run=local.runKey;
+            var replaced=pending.Opening?local.exchange?.Superseded.ToArray():null;
             local.archiveWrite=new(pending.Battle,run,role,System.Threading.Tasks.Task.Run(()=>
-                LocalRouteSlots.Save(path,role,pending.Battle,pending.Witness,result,opening:pending.Opening,runKey:run,options:pending.Options)));
+                LocalRouteSlots.Save(path,role,pending.Battle,pending.Witness,result,opening:pending.Opening,runKey:run,options:pending.Options,superseded:replaced)));
         }
         catch(Exception e) when(e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
         {local.RecordArchiveError("本机路线未写入：",e);}

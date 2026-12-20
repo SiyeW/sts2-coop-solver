@@ -66,6 +66,15 @@ internal sealed class RouteShare
         graphRounds=rounds;nextHello=0;
     }
     internal HudFrame? Remote {get;private set;}
+    // Only the last two successfully shared views can race a remote input.
+    private readonly Dictionary<ulong,(HudFrame Latest,HudFrame? Previous,long Changed)> sentViews=new();
+    internal HudFrame? RecentView(ulong id,string? board,HudPlan current)
+    {
+        if(board==null || !sentViews.TryGetValue(id,out var sent) || sent.Latest.LiveBoard!=board)return null;
+        if(!ReferenceEquals(sent.Latest.Plan,current))return sent.Latest;
+        return Environment.TickCount64-sent.Changed<=600 ? sent.Previous : null;
+    }
+
     internal void Install()
     {
         RitsuLibSidecarTypedMessageRegistry.Register(hello);
@@ -162,7 +171,7 @@ internal sealed class RouteShare
     internal void Reset(INetGameService? net,string key)
     {
         lock(gate){hostId=net is NetClientGameService {IsConnected:true} client?client.HostNetId:null;battle=key;token=Guid.NewGuid().ToString("N");lastSeen=0;missingSequence=0;received=null;inbox.Clear();}
-        peerPlans.Clear();lastLive=null;viewers.Clear();Remote=null;lastPlan=null;version=serial=0;have=-1;wantsHistory=false;nextHello=nextSend=0;
+        peerPlans.Clear();sentViews.Clear();lastLive=null;viewers.Clear();Remote=null;lastPlan=null;version=serial=0;have=-1;wantsHistory=false;nextHello=nextSend=0;
     }
     internal void ConsumePending(ulong expectedHost,long now)
     {
@@ -271,7 +280,7 @@ internal sealed class RouteShare
     {
         if(broadcast!=broadcasting)
         {
-            broadcasting=broadcast;nextSend=0;peerPlans.Clear();
+            broadcasting=broadcast;nextSend=0;peerPlans.Clear();sentViews.Clear();
             if(!broadcast)foreach(ulong id in viewers.Keys)cancelView?.Invoke(id);
         }
         if(broadcast && (lastLive!=frame.Live || !ReferenceEquals(frame.Plan,lastPlan)))
@@ -282,7 +291,7 @@ internal sealed class RouteShare
         var connected=ConnectedPeerView.Read(net).Select(peer=>peer.peerId).ToHashSet();
         foreach(ulong id in viewers.Keys.Where(id=>!connected.Contains(id)).ToArray())
         {
-            viewers.Remove(id);peerPlans.Remove(id);cancelView?.Invoke(id);
+            viewers.Remove(id);peerPlans.Remove(id);sentViews.Remove(id);cancelView?.Invoke(id);
         }
         lock(gate)
         {
@@ -317,9 +326,19 @@ internal sealed class RouteShare
             var sent=ShareVariants(payload).FirstOrDefault(Send);
             if(sent!=null)
             {
+                if(shown.Live && shown.Plan!=null && board!=null && (sent.Plan!=null || h.Have==peerVersion))
+                {
+                    if(!sentViews.TryGetValue(id,out var prior) || prior.Latest.LiveBoard!=board)
+                        sentViews[id]=(shown,null,now);
+                    else if(!ReferenceEquals(prior.Latest.Plan,shown.Plan))
+                        sentViews[id]=(shown,prior.Latest,now);
+                    else sentViews[id]=(shown,prior.Previous,prior.Changed);
+                }
+                else sentViews.Remove(id);
                 foreach(var graph in RemainingGraphs(payload,sent))Send(graph);
                 continue;
             }
+            sentViews.Remove(id);
             var summary=shown with {Plan=null,Choice="",Pv=null,State="共享路线过大",Warnings=null,SearchError=null,Graphs=null,History=null,BattleDeviations=null,
                 Executed=null,PotionMenu=null,BattleCue=null,Opening=shown.Opening is {} o?o with {Options=null}:null,
                 Realtime=shown.Realtime is {} r?r with {Options=null}:null};

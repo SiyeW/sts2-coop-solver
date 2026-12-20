@@ -196,6 +196,7 @@ internal sealed partial class Advisor
             seen=rows;
             foreach(var row in rows)
             {
+                if(!Follow && exchange?.Contradicted(row.Value)==true)continue;
                 if(potions.Rows.Any(r=>ReferenceEquals(r.Value.Line,row.Value) || r.Cost.Dominates(row.Cost)))continue;
                 var result=RouteRecord(row.Value);
                 if(!potions.Offer(row.Cost,new(result,row.Value),CompareDisplay))continue;
@@ -224,10 +225,10 @@ internal sealed partial class Advisor
         var prefix=(exchange?.SpentPotions??Array.Empty<SpentPotion>()).Concat(
             (root?.Party??Array.Empty<MegaCrit.Sts2.Core.Entities.Players.Player>()).SelectMany(p=>
                 PrefixFairies(liveAdvisor?.livePosition?.PastRevives,p.NetId))).ToArray();
-        int lost=lostHp.Values.Sum();
-        if(lost==0 && prefix.Length==0 && rows.All(row=>row.Value.Result.Hud?.BattleGoal==null))return rows;
+
+        if(prefix.Length==0 && rows.All(row=>row.Value.Result.Hud is {BattleGoal:null,BattleParty:null}))return rows;
         return rows.Select(row=>row with {Cost=row.Cost with {
-            Loss=lost+row.Cost.Loss,
+            Loss=row.Value.Result.Hud?.BattleParty?.Sum(s=>s.ToEnd??0)??row.Cost.Loss,
             Goal=row.Value.Result.Hud?.BattleGoal??row.Cost.Goal,
             Bottles=prefix.Concat(row.Cost.Bottles).OrderBy(b=>b.Seat).ThenBy(b=>b.Id,StringComparer.Ordinal).ToArray()
         }}).OrderBy(r=>r.Cost,PotionCost.Priority).ToArray();
@@ -241,12 +242,13 @@ internal sealed partial class Advisor
     private HudFrame PotionView(HudFrame frame,bool live,PotionSelection first,PotionSelection second,bool saveSelection,
         PendingHand? choice,HudPlan? openingPlan,HudPlan? livePlan)
     {
-        if(saveSelection)playbackCandidate=null;
+        if(saveSelection){playbackCandidate=null;playbackRoot=null;}
         if(frame.Hidden)return frame;
         var side=liveAdvisor!;
         var liveSource=sharedOpening?this:side;
         var opening=frame.Opening;var realtime=frame.Realtime;var plan=frame.Plan;
         bool openingOnlyPlayback=sharedOpening && realtime?.End==null && opening?.End!=null;
+        if(saveSelection && choice==null)playbackRoot=liveSource.root;
         if(saveSelection && (realtime?.End!=null || openingOnlyPlayback))playbackCandidate=liveSource.savedResult;
         void Apply(bool current,Advisor source,PotionSelection selection,ref HudBest? row)
         {
@@ -255,8 +257,8 @@ internal sealed partial class Advisor
             bool suffix=current && (!sharedOpening || choice!=null);
             if(row.Outcome=="胜" && rows.FirstOrDefault()?.Cost.EnemyHp!=null)return;
             if(suffix)rows=MenuWithPrefix(rows);
-            PotionCost[] DisplayOptions()=>rows.Select(r=>r.Cost with {SeatLoss=r.Value.Result.Hud!.Party
-                .Select(s=>(s.ToEnd??0)+(suffix?PastLoss(s.Id):0)).ToArray()}).ToArray();
+            PotionCost[] DisplayOptions()=>rows.Select(r=>r.Cost with {SeatLoss=((suffix?r.Value.Result.Hud!.BattleParty:null)??r.Value.Result.Hud!.Party)
+                .Select(s=>s.ToEnd??0).ToArray()}).ToArray();
             bool preserveAutomatic=(!current || choice==null) && source.shownLine?.PackedResult!=null;
             // Never let a stale primary hide a better verified objective outcome.
             if(preserveAutomatic && row.Outcome=="胜" && rows.Length>0)
@@ -299,9 +301,8 @@ internal sealed partial class Advisor
             else openingPlan=hud;
             if(saveSelection && (current || openingOnlyPlayback))playbackCandidate=entry.Result;
             if(saveSelection && (!current || !sharedOpening || live))source.displayedPotion=entry;
-            var party=suffix?hud.Party.Select(s=>s with {ToEnd=s.ToEnd+PastLoss(s.Id),
-                Recovered=s.Recovered+healedHp.GetValueOrDefault(s.Id),
-                Potions=s.Potions+(exchange?.UsedPotions(s.Id)??0)+DeathSaves.AutomaticBottles(side.livePosition?.PastRevives,s.Id)}).ToArray():hud.Party;
+            var party=suffix?(hud.BattleParty??hud.Party).Select(s=>s with {
+                Recovered=s.Recovered+healedHp.GetValueOrDefault(s.Id)}).ToArray():hud.Party;
             bool same=ReferenceEquals(hud,source.savedResult?.Hud) || choice!=null && ReferenceEquals(hud,choice.Display);
             var reference=current && choice!=null?choice.Rendered?.Ending:source.savedResult?.Ending;
             bool comparable=picked.Cost.Goal!=null?row.Exhausted:reference is {Verified:true} &&
@@ -323,7 +324,7 @@ internal sealed partial class Advisor
         if(saveSelection)
         {
             TraceRecommendation(hudRoom,false,openingPlan,opening);
-            if(playback?.Line==null)TraceRecommendation(hudRoom,true,livePlan,realtime);
+            TraceRecommendation(hudRoom,true,live?plan:livePlan,realtime);
         }
         var visible=live?realtime:opening;
         return frame with {Opening=opening,Realtime=realtime,Live=live,Plan=plan,Pv=visible?.Pv,Visits=visible?.Visits??frame.Visits,Rate=visible?.Rate??frame.Rate};

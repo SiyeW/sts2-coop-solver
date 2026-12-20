@@ -1,0 +1,30 @@
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Attack/VigorPowerMirrors.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Hooks/Attack/VigorPowerMirrors.cs
+@@ -79,6 +79,8 @@
+             command.ModelSource is null or CardModel;
+     }
+ 
++    internal static bool IsSettledState(object payload) => payload is State { IsQuiescent: true };
++
+     private sealed class State : IPredictionStateForkable, IPredictionForkBoundary
+     {
+         public AttackCommand? CommandToModify { get; set; }
+--- a/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
++++ b/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
+@@ -262,7 +262,7 @@
+                     if (stored is null || !stored.Keys.Any(key => ReferenceEquals(key.Model, power) && key.StateType == required))
+                         Unavailable("missing-captured-power-state:" + power.GetType().Name);
+                 }
+-                else if (power is GigantificationPower or SubroutinePower or StranglePower or OblivionPower)
++                else if (power is VigorPower or GigantificationPower or SubroutinePower or StranglePower or OblivionPower)
+                 {
+                     // These mirrors keep only an in-flight attack/card-play receipt.
+                     // Their settled effect amount is already captured above.
+@@ -349,6 +349,7 @@
+                     if (imitation.CardAndClones.Count != 0) Unavailable("pending-imitation-card");
+                     continue;
+                 }
++                if (entry.Model is VigorPower && VigorPowerMirrors.IsSettledState(entry.Value)) continue;
+                 if (entry.Model is GigantificationPower && GigantificationPowerMirrors.IsSettledState(entry.Value)) continue;
+                 if (entry.Value is CurlUpPredictionState curlUp)
+                 {

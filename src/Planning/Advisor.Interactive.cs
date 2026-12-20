@@ -175,6 +175,12 @@ internal sealed partial class Advisor
     {
         if(completedInputs.Count==0 || owner==null)return false;
         bool Eligible(InteractiveSearch.Line candidate)=>(candidate.Ending is {Verified:true})==terminal;
+        // A carried graph may be from an older recommendation with the same
+        // first move. Never replace a matching winning line with that suffix.
+        if(terminal && active==null && shownLine is {Ending.Verified:true,Ending.Victory:true} winner &&
+            MatchesInputPrefix(winner,previous) && owner.presentedRoute is {Line:{} carried} &&
+            !ReferenceEquals(carried,winner) && RouteComparison.CompareRecommendedLines(winner,carried)>0)
+            return false;
         if(owner.presentedRoute is {Line:{} displayed,Proof:{} certificate} presented &&
             Eligible(displayed) && ReferenceEquals(presented.Origin,previous) &&
             ContinueOrderedMove(actual,presented.Plan,displayed,previous,certificate,Array.Empty<int>()))return true;
@@ -185,6 +191,14 @@ internal sealed partial class Advisor
             owner.dependencyGraphs.TryGet(earlierPlan,previous,shownLine,previous.TurnNumber,out var found) &&
             found is {Entry:{Graph:{Verified:true},Round:{Start:0}}} &&
             ContinueOrderedMove(actual,earlierPlan,shownLine,previous,found,Array.Empty<int>()))return true;
+        // A prior plan can share the same first card but have a worse ending.
+        // Preserve the current verified prefix even when its graph is unavailable.
+        if(terminal && shownLine is {HasVerifiedRoute:true} current)
+        {
+            if(MatchesInputPrefix(current,previous))return false;
+            if(earlierPlan!=null &&
+                ContinueOrderedMove(actual,earlierPlan,current,previous,null,Array.Empty<int>()))return true;
+        }
         if(ReferenceEquals(recommendationsRoot,previous))
             for(int i=displayedRounds.Count-1;i>=0;i--)
             {
@@ -201,11 +215,7 @@ internal sealed partial class Advisor
                     ContinueOrderedMove(actual,earlierPlan,prior,previous,null,Array.Empty<int>()))return true;
             }
         }
-        // An input batch can settle before its graph is available. The
-        // observed order still has to replay to the same ending.
-        return earlierPlan!=null && shownLine is {HasVerifiedRoute:true} line && Eligible(line) &&
-            !MatchesInputPrefix(line,previous) &&
-            ContinueOrderedMove(actual,earlierPlan,line,previous,null,Array.Empty<int>());
+        return false;
     }
 
     private bool ContinueOrderedMove(KernelSession actual,HudPlan plan,InteractiveSearch.Line line,KernelSession origin,
@@ -227,6 +237,10 @@ internal sealed partial class Advisor
             Trail=Array.Empty<KernelPlanningState>(),Kills=null,Rounds=null,FirstHp=null,
             BridgeAfter=0,JoinProof=null,RequireJoin=false,OrderProof=proof,
             RequireSameEnding=round==null && line.Ending is {Verified:true}};
+        if(RouteTrace.Detailed)TraceRoute(board,"ordered_replay_input",new {
+            used,expected=line.Ending?.PostCombatHp,current=shownLine?.Ending?.PostCombatHp,
+            carried=owner?.presentedRoute?.Line?.Ending?.PostCombatHp,active=consumed.Length,
+            matched=ReferenceEquals(line,shownLine),steps=tail.Steps.Length});
         orderedMove=new(plan,line,origin,round,used,tail,actual);
         transitionPlan=plan;
         ClearRecommendations();
@@ -273,7 +287,80 @@ internal sealed partial class Advisor
         return steps;
     }
 
+    // A teammate can reopen an already ready player as a side effect of a
+    // recommended action. Repair the missing ready input, then verify the
+    // entire remainder on the captured board. Never reuse the old proof.
+    private InteractiveSearch.Line? ReopenedSuffix(KernelSession previous,KernelSession fresh)
+    {
+        if(previous.TurnNumber!=fresh.TurnNumber || previous.Party.Count<2 ||
+            shownLine is not {Ending:{Verified:true,Victory:true}} line ||
+            !completedInputs.Any(x=>x.Kind=="undo"))return null;
+        var moves=completedInputs.Where(x=>x.Kind!="undo").ToArray();
+        if(moves.Length==0 || moves.Any(x=>x.Kind is not ("card" or "potion")))return null;
+        var used=ConsumeLanePrefixes(line,previous,[],moves);
+        if(used==null || used.Length>=line.Steps.Length || !used.Order().SequenceEqual(Enumerable.Range(0,used.Length)))return null;
+        var reopened=previous.Party.Where(p=>previous.IsReady(p) && !fresh.IsReady(p)).ToArray();
+        if(reopened.Length==0 || !reopened.Select(p=>p.NetId).ToHashSet().SetEquals(
+            completedInputs.Where(x=>x.Kind=="undo").Select(x=>x.Seat)))return null;
+        var rest=TrimRoundSuffix(line,used.Length,requireSameEnding:false);
+        // These ready inputs must not advance the turn. The original closing
+        // action retains all of its draw/selection evidence.
+        if(!fresh.Party.Any(p=>!fresh.IsReady(p) && !reopened.Contains(p) && fresh.Hp(p.Creature)>0))return null;
+        int round=((CoopBots.Kernel.Vendor.SimulatedCombatState)fresh.Simulator.State.CombatState).RoundNumber;
+        var stay=new KernelTurnStartChoiceContract(round,round,new Dictionary<ulong,int>(),true,[]);
+        var ready=reopened.Select(p=>new KernelTeamSearch.Action(p,null,null,EndTurn:true){TurnStartChoices=stay}).ToArray();
+        return rest with {Steps=[..ready,..rest.Steps],Recipes=[..new TreeStep?[ready.Length],..rest.Recipes],VerifiedPrefix=false};
+    }
+
     private void ReconcileLive(KernelSession fresh,KernelSession? previousRoot)
+    {
+        var current=shownLine;
+        ReconcileInputs(fresh,previousRoot);
+        // A still-visible older graph can match the physical copy just played,
+        // while a better line on this same board named another copy. Only the
+        // observed action is final. Try the better continuation independently.
+        if(previousRoot==null || fresh.TurnNumber!=previousRoot.TurnNumber ||
+            owner?.livePotion.Manual!=null || routeDiverged || !pendingInputMatched ||
+            completedInputs is not [{Kind:"card",FollowedShownGuide:true} input] ||
+            current is not {Ending:{Verified:true,Victory:true}} ||
+            pendingSuffix is not {Ending.Verified:true,MenuAlternative:null} tail ||
+            RouteComparison.CompareRecommendedLines(current,tail)<=0 ||
+            ReferenceEquals(current.Ending,tail.Ending))return;
+        var alternate=ObservedCardSuffix(current,input,fresh);
+        if(alternate==null)return;
+        var combined=tail with {MenuAlternative=alternate};
+        if(orderedMove is {} move && ReferenceEquals(move.Tail,tail))orderedMove=move with {Tail=combined};
+        if(ReferenceEquals(shownLine,tail))shownLine=combined;
+        pendingSuffix=combined;
+        if(RouteTrace.Detailed)TraceRoute(board,"observed_card_suffix",new {
+            primary=tail.Ending.PostCombatHp,alternative=current.Ending.PostCombatHp});
+    }
+
+    private static InteractiveSearch.Line? ObservedCardSuffix(InteractiveSearch.Line line,Played input,KernelSession fresh)
+    {
+        int index=Array.FindIndex(line.Steps,s=>s.Player.NetId==input.Seat || StartsTurn(s));
+        if(index<0 || line.Steps.Length<2)return null;
+        var step=line.Steps[index];
+        if(step.Player.NetId!=input.Seat || step.Card?.Id.Entry!=input.Id || step.Target?.CombatId!=input.Target)return null;
+        var rest=TrimRoundSuffix(line,0,false);
+        var steps=rest.Steps.Where((_,i)=>i!=index).ToArray();
+        var recipes=rest.Recipes.Where((_,i)=>i!=index).ToArray();
+        // If the next action was going to use the copy actually consumed,
+        // propose the remaining copy instead. Never infer its cost or effect.
+        int next=Array.FindIndex(steps,s=>s.Player.NetId==input.Seat || StartsTurn(s));
+        if(next>=0 && steps[next].Player.NetId==input.Seat && steps[next].Card?.Id.Entry==input.Id &&
+            input.Copy is {} copy && steps[next].CardStateKey==copy.Key && copy.Key!=step.CardStateKey &&
+            fresh.FindSimulatedCardByKey(step.Player,copy.Key,0)==null &&
+            fresh.Hand(step.Player).FirstOrDefault(c=>fresh.CardStateKey(c)==step.CardStateKey) is {} remaining)
+        {
+            steps[next]=steps[next] with {Card=remaining,CardStateKey=step.CardStateKey,CardStateOccurrence=0};
+            if(next<recipes.Length && recipes[next] is {Move.Kind:MoveKind.Card} recipe)
+                recipes[next]=recipe with {Move=recipe.Move with {Key=step.CardStateKey}};
+        }
+        return rest with {Steps=steps,Recipes=recipes};
+    }
+
+    private void ReconcileInputs(KernelSession fresh,KernelSession? previousRoot)
     {
         CancelPausedRoute();
         var earlierPlan=savedResult?.Hud??transitionPlan;
@@ -290,16 +377,6 @@ internal sealed partial class Advisor
         transitionPlan=earlierPlan;
         var actual=fresh.PlanningState(fresh.Party.Select(p=>p.NetId));
         AdvanceOpeningCursor(fresh,previousRoot,actual);
-        if(completedInputs is [{AutoPlayed:true}] && owner?.PlaybackContinuation(fresh) is {} automatic)
-        {
-            ClearRecommendations();
-            shownLine=pendingSuffix=automatic;
-            savedResult=null;
-            routeDiverged=false;
-            pendingCheckVisible=pendingInputMatched=true;
-            lastTrim=liveMessage="已执行自动打牌动作 · 正在复核余线";
-            return;
-        }
         if(owner is {} controller)
         {
             foreach(var undo in completedInputs.Where(input=>input.Kind=="undo"))
@@ -335,7 +412,73 @@ internal sealed partial class Advisor
                 return;
             }
         }
-        if(capturedWitness!=null && owner?.exchange?.MenuSuffix(capturedWitness,owner.livePotion.Manual?.Key) is {} chosen)
+        if(!canDeviate && previousRoot!=null && ReopenedSuffix(previousRoot,fresh) is {} reopenedLine)
+        {
+            ClearRecommendations();
+            shownLine=pendingSuffix=reopenedLine;
+            savedResult=null;
+            pendingCheckVisible=pendingInputMatched=true;
+            lastTrim=liveMessage="正在核对重新行动后的路线";
+            TraceRoute(board,"reopened_suffix",new {turn=fresh.TurnNumber,steps=reopenedLine.Steps.Length});
+            return;
+        }
+        var menuCandidate=capturedWitness==null?null:owner?.exchange?.MenuSuffix(capturedWitness,owner.livePotion.Manual?.Key);
+        // An in-order solo prefix needs no multiplayer reordering proof.
+        // Replay the remaining steps at the observed root, without the old
+        // graph, inventory baseline, or packed result from before the input.
+        if(fresh.Party.Count==1 && previousRoot!=null && completedInputs.Count>0 && owner?.livePotion.Manual==null)
+        {
+            var solo=owner?.presentedRoute is {Line:{} visible} view && ReferenceEquals(view.Origin,previousRoot)
+                && visible.Ending is {Verified:true,Victory:true} && MatchesInputPrefix(visible,previousRoot)
+                ? visible : shownLine;
+            InteractiveSearch.Line? remainder=null;
+            if(solo is {Ending:{Verified:true,Victory:true}} && MatchesInputPrefix(solo,previousRoot))
+                remainder=TrimRoundSuffix(solo,completedInputs.Count,requireSameEnding:false);
+            else if(openingCursor is {} cursor && ReferenceEquals(cursor.At,fresh) &&
+                cursor.Line.Ending is {Verified:true,Victory:true} && cursor.Used<cursor.Line.Steps.Length)
+                remainder=TrimRoundSuffix(cursor.Line,cursor.Used,requireSameEnding:false);
+            if(remainder!=null)
+            {
+                ClearRecommendations();
+                // The menu search may have only found a defeat. Compare both
+                // after replay, never let the first cached answer erase a win.
+                var alternative=menuCandidate??(completedInputs is [{ConfirmedMenu:{} receipt}] &&
+                    receipt.Steps.Length>1 ? TrimRoundSuffix(receipt,1,false) : null);
+                shownLine=pendingSuffix=remainder with {MenuAlternative=alternative};
+                savedResult=null;
+                pendingCheckVisible=pendingInputMatched=true;
+                lastTrim=liveMessage="正在核对实际操作后的余线";
+                return;
+            }
+        }
+        // A menu result is a second candidate, even when the chosen action
+        // was played ahead of independent teammate actions. Replay both.
+        if(fresh.Party.Count>1 && previousRoot!=null && completedInputs.Count>0 &&
+            (menuCandidate!=null || completedInputs is [{ConfirmedMenu:not null}]))
+        {
+            var alternative=menuCandidate??(completedInputs is [{ConfirmedMenu:{} receiptLine}] &&
+                receiptLine.Steps.Length>1 ? TrimRoundSuffix(receiptLine,1,false) : null);
+            if(PrepareOrderedMove(fresh,previousRoot,earlierPlan,activeOrder,terminal:true))
+            {
+                if(orderedMove is {} move && alternative!=null)
+                {
+                    var combined=move.Tail with {MenuAlternative=alternative};
+                    orderedMove=move with {Tail=combined};
+                    shownLine=pendingSuffix=combined;
+                }
+                TraceRoute(board,"menu_ordered_suffix",new {steps=pendingSuffix?.Steps.Length,other=alternative?.Steps.Length});
+                return;
+            }
+            if(shownLine is {Ending:{Verified:true,Victory:true}} priorWin && MatchesInputPrefix(priorWin,previousRoot))
+            {
+                ClearRecommendations();
+                shownLine=pendingSuffix=TrimRoundSuffix(priorWin,completedInputs.Count,false) with {MenuAlternative=alternative};
+                savedResult=null;pendingCheckVisible=pendingInputMatched=true;
+                lastTrim=liveMessage="正在核对选牌后的余线";
+                return;
+            }
+        }
+        if(menuCandidate is {} chosen)
         {
             ClearRecommendations();
             shownLine=pendingSuffix=chosen;savedResult=null;pendingCheckVisible=true;
@@ -354,11 +497,7 @@ internal sealed partial class Advisor
                 afterChoice.Matches(actual,previousRoot.PlanningState(fresh.Party.Select(p=>p.NetId)).CardIdentities())))
             {
                 ClearRecommendations();
-                pendingSuffix=shownLine=confirmed with {
-                    Steps=confirmed.Steps[1..], Recipes=confirmed.Recipes.Skip(1).ToArray(),
-                    Trail=Array.Empty<KernelPlanningState>(), FirstHp=null, Rounds=null, Kills=null, Formations=null,
-                    BridgeAfter=0, JoinProof=null, RequireJoin=false, OrderProof=null, RequireSameEnding=false
-                };
+                pendingSuffix=shownLine=TrimRoundSuffix(confirmed,1,requireSameEnding:false);
                 savedResult=null;routeDiverged=false;pendingCheckVisible=pendingInputMatched=true;
                 liveMessage="正在核对选牌后的余线";
                 return;
@@ -574,10 +713,7 @@ internal sealed partial class Advisor
         // opening suffix from the native position before classifying departure.
         var (line,_,used)=cursor;
         ClearRecommendations();
-        shownLine=pendingSuffix=line with {
-            Steps=line.Steps[used..],Recipes=line.Recipes.Skip(used).ToArray(),
-            Trail=line.Trail.Skip(used).ToArray(),Kills=null,Rounds=null,FirstHp=null
-        };
+        shownLine=pendingSuffix=TrimRoundSuffix(line,used,requireSameEnding:false);
         savedResult=null;pendingCheckVisible=pendingInputMatched=true;
         lastTrim=liveMessage="正在核对开局路线的余下步骤";
         return true;
@@ -936,9 +1072,11 @@ internal sealed partial class Advisor
     private void RenderLine(InteractiveSearch.Line value,OpeningResult? preparedResult=null)
     {
         if(value.Ending is not {Verified:true})return;
+        if(!Follow && exchange?.Contradicted(value)==true)return;
+        bool repair=!Follow && exchange?.Contradicted(shownLine)==true;
         var record=preparedResult??RouteRecord(value);
         var model=record.Hud!;var seed=record.Seed;
-        if(!record.Improves(savedResult,recommending:true))
+        if(!repair && !record.Improves(savedResult,recommending:true))
         {
             if(shownLine==null && savedResult?.Seed!=null && seed!=null &&
                 savedResult.Seed.Steps.Length==seed.Steps.Length && record.Route==savedResult.Route)
@@ -967,7 +1105,17 @@ internal sealed partial class Advisor
         orderedMove=null;transitionPlan=null;routeDiverged=pendingCheckVisible=pendingInputMatched=false;
         shownLine=value;(owner??this).nextHud=0;
         liveMessage=Follow?(reconciled?lastTrim.Split('·')[0]+"· 已复核可继续执行的步骤":"当前盘面已复核"):"";
-        Publish(record);
+        if(repair)
+        {
+            if(savedResult?.Seed is {} replaced)exchange!.Superseded.Add(replaced);
+            potions.RemoveWhere(row=>{
+                if(!exchange!.Contradicted(row.Line))return false;
+                if(row.Result.Seed is {} stale)exchange.Superseded.Add(stale);
+                return true;
+            });
+            RouteTrace.Write("opening_result_corrected",new {before=savedResult?.Hud?.Party.Sum(p=>p.ToEnd),after=record.Hud?.Party.Sum(p=>p.ToEnd)});
+        }
+        Publish(record,repair);
     }
 
     private void ReuseConfirmedRound(HudPlan model,InteractiveSearch.Line value)

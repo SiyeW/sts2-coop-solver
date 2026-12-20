@@ -1,0 +1,44 @@
+--- a/src/CoopBots.Kernel/Vendor/Prediction/CorePowerSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/CorePowerSupport.cs
+@@ -650,7 +650,6 @@
+             Creature enemy = enemies[enemyIndex];
+             if (enemy.CombatId is not uint combatId
+                 || processedDeaths.Contains(combatId)
+-                || combat.IsPerformingEnemyMove(enemy)
+                 || simulator.State.GetCreature(enemy).IsAlive)
+             {
+                 continue;
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.Damage.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.Damage.cs
+@@ -456,8 +456,12 @@
+                 ? primarySemantics.IsPrimaryEnemy(creature)
+                 : creature.IsPrimaryEnemy;
+ 
+-            // Enemy powers are cleaned by the deferred death pass; player powers are cleaned
+-            // in HandlePlayerDeath before orb and pet teardown.
++            // Stable removes powers before damage is calculated for the next
++            // player. Only roster removal waits for the attacker to finish.
++            if (creature.Side == CombatSide.Enemy && State.CombatState is SimulatedCombatState acting &&
++                acting.IsPerformingEnemyMove(creature) && !creatureState.IsAlive &&
++                !CorePowerSupport.ApplyEnemyDeathPowers(this, acting, new[] { creature }, new HashSet<uint>()))
++                return false;
+ 
+             if (creature.Side == CombatSide.Enemy)
+             {
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
+@@ -2458,12 +2458,11 @@
+ 
+         if (deferEnemyCleanup)
+         {
+-            // STS2 0.114.0 CreatureCmd.cs:753-770 / AttackCommand.cs:552-565 / MonsterModel.cs:458-469:
+-            // defer roster removal and RemoveAllPowersAfterDeath until AttackCommand.Execute / PerformMove completes.
++            // Stable defers roster removal only, not the power cleanup.
+             if (targetSlot < 32)
+                 scratch.DeferredDeathCleanupSlotMask |= 1u << targetSlot;
+         }
+-        else if (isNowReviving)
++        if (isNowReviving)
+         {
+             HotMonsters.RemovePowersAfterDeath(ref s, rules, targetSlot, removeAllBecauseDeparted: false);
+         }

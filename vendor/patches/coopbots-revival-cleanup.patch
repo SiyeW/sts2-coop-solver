@@ -1,0 +1,21 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
+@@ -2419,15 +2419,9 @@
+ 
+         if (deathPrevented)
+         {
+-            if (deferEnemyCleanup)
+-            {
+-                if (targetSlot < 32)
+-                    scratch.DeferredDeathCleanupSlotMask |= 1u << targetSlot;
+-            }
+-            else
+-            {
+-                HotMonsters.RemovePowersAfterDeath(ref s, rules, targetSlot, removeAllBecauseDeparted: false);
+-            }
++            // CreatureCmd runs this immediately when AfterDeath revived the
++            // attacker. End-of-move cleanup only handles creatures still dead.
++            HotMonsters.RemovePowersAfterDeath(ref s, rules, targetSlot, removeAllBecauseDeparted: false);
+             s.ActiveHookMask = RecomputeActiveHookMask(in s, rules);
+             return;
+         }

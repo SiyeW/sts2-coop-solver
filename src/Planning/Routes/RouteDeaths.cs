@@ -50,11 +50,13 @@ internal sealed class RouteDeaths
     internal RouteKill[] Freeze()=>kills.ToArray();
     internal EnemyFormation[] Formations()=>formations.ToArray();
     private void Note(int step,string row)=>damageNotes[step]=damageNotes.TryGetValue(step,out var prior)?prior+"\n"+row:row;
-    internal void Observe(KernelSession session,int step,KernelTeamSearch.Action? action=null)
+    internal void Observe(KernelSession session,int step,KernelTeamSearch.Action? action=null,KernelSession? transition=null)
     {
         if(action!=null && !action.EndTurn)energyAfter[step]=session.Energy(action.Player);
-        var sim=session.Simulator;
-        var combat=(SimulatedCombatState)sim.State.CombatState;
+        // A fresh capture has its own history starting at zero. The input's
+        // damage entries belong to the outgoing replay, never to the new root.
+        var sim=(transition??session).Simulator;
+        var combat=(SimulatedCombatState)session.Simulator.State.CombatState;
         var enemies=combat.Enemies.Where(enemy=>session.Hp(enemy)>0 && enemy.CombatId.HasValue)
             .Select(enemy=>enemy.CombatId!.Value).ToArray();
         if(formations.Count==0 || !formations[^1].Enemies.SequenceEqual(enemies))
@@ -62,7 +64,7 @@ internal sealed class RouteDeaths
         int entries=sim.History.Entries.Count;
         var doomKills=DamageAttribution.TakeDoomKills(sim);
         Dictionary<Creature,(ulong? Seat,TurnKillEffect Effect)>? endingHits=null;
-        foreach(var (hit,amount,ownerId,credit) in DamageAttribution.EnemyHits(session,historyIndex))
+        foreach(var (hit,amount,ownerId,credit) in DamageAttribution.EnemyHits(transition??session,historyIndex))
         {
             if(action?.EndTurn==true && hit.Result.WasTargetKilled)
             {
@@ -94,7 +96,7 @@ internal sealed class RouteDeaths
             }
             if(action?.Card!=null && action.Player.NetId==ownerId)cardDamage[step]=cardDamage.GetValueOrDefault(step)+amount;
         }
-        historyIndex=entries;
+        historyIndex=transition==null?entries:session.Simulator.History.Entries.Count;
         var head=DeathSaves.Read(session);
         Revival[] events=System.Array.Empty<Revival>();
         if(step>=0 && !ReferenceEquals(head,lastRevive) && head!=null)
@@ -118,8 +120,9 @@ internal sealed class RouteDeaths
                 int hp=session.Hp(session.Party[i].Creature);
                 var creature=session.Party[i].Creature;
                 int currentRecovery=combat.GetRecoveredHp(creature),currentLoss=combat.GetCumulativeHpLost(creature);
-                int restored=Math.Max(0,currentRecovery-priorRestored[i]);
-                int lost=Math.Max(currentLoss-priorLost[i],previousHp[i]-hp+restored);
+                int restored=Math.Max(0,(transition==null?currentRecovery:
+                    ((SimulatedCombatState)transition.Simulator.State.CombatState).GetRecoveredHp(creature))-priorRestored[i]);
+                int lost=Math.Max(transition==null?currentLoss-priorLost[i]:0,previousHp[i]-hp+restored);
                 restored=Math.Max(restored,hp-previousHp[i]+lost);
                 priorRestored[i]=currentRecovery;priorLost[i]=currentLoss;roundLost[i]+=lost;
                 roundRestored[i]+=restored;

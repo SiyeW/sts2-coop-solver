@@ -20,7 +20,6 @@ internal sealed partial class Advisor
     internal sealed record Played(ulong Seat,string Kind,string Id,uint? Target,int Slot,CardModel? Physical,CardCopy? Copy=null)
     {
         internal InteractiveSearch.Line? ConfirmedMenu {get;init;}
-        internal bool AutoPlayed {get;init;}
         internal bool FollowedShownGuide {get;init;}
 
         internal bool Matches(KernelTeamSearch.Action expected,KernelSession? origin)
@@ -103,6 +102,14 @@ internal sealed partial class Advisor
         if(chosen?.Hud is {} plan && (potion?.Line??advisor.shownLine) is {} current &&
             dependencyGraphs.TryGet(plan,origin,current,origin.TurnNumber,out var proof) && proof!=null &&
             Match(plan,origin,current,proof) is {} matched)return matched;
+        if(!readiness && chosen?.Hud is {} linear &&
+            chosen.Seed?.Steps.ElementAtOrDefault(Used(linear,origin).Length) is {} next &&
+            next.Seat==input.Seat && next.Id==input.Id && next.Target==input.Target &&
+            (input.Kind=="potion"?next.Slot==input.Slot:next.Slot<0 && input.Copy?.Key==next.Key))
+        {
+            var used=Used(linear,origin);
+            return new(linear,origin,new(origin.TurnNumber,used.Append(used.Length).ToArray()));
+        }
         if(ReferenceEquals(advisor.recommendationsRoot,origin))
             for(int i=advisor.displayedRounds.Count-1;i>=0;i--)
             {
@@ -113,12 +120,6 @@ internal sealed partial class Advisor
         if(prior is {Line:{} old,Proof:{} retained} && prior.Origin.TurnNumber==origin.TurnNumber &&
             Match(prior.Plan,prior.Origin,old,retained) is {} continuation)return continuation;
 
-        if(readiness || chosen?.Hud is not {} linear)return null;
-        int[] used=Used(linear,origin);
-        if(chosen.Seed?.Steps.ElementAtOrDefault(used.Length) is {} next &&
-            next.Seat==input.Seat && next.Id==input.Id && next.Target==input.Target &&
-            (input.Kind=="potion"?next.Slot==input.Slot:next.Slot<0 && input.Copy?.Key==next.Key))
-            return new(linear,origin,new(origin.TurnNumber,used.Append(used.Length).ToArray()));
         return null;
     }
 
@@ -196,6 +197,14 @@ internal sealed partial class Advisor
         internal KernelSession? Root=root;
         internal Move? Move=move;
         internal KernelChoice[] Choices=choices;
+        // Remote selection can arrive after a newer search has replaced the prompt.
+        private readonly KernelChoice[] startingChoices=choices;
+        internal KernelChoice? OriginalChoice((ulong Owner,uint Id) key)
+        {
+            var pos=MenuPosition(key);
+            return startingChoices.Where(c=>c.Owner==pos.Owner && IsEndChoice(c)==pos.End &&
+                c.Options is {Count:>0}).ElementAtOrDefault(pos.Ordinal);
+        }
         internal PackedGameplaySearch.Input? Compact;
         internal string? CompactError;
         internal readonly SimulationMeter MenuMeter=new();
@@ -220,7 +229,7 @@ internal sealed partial class Advisor
                         menus=known.Select(x=>new {x.Key.Owner,x.Key.Ordinal,x.Key.End,slots=x.Value.Answer?.Slots,x.Value.Offer.Min,x.Value.Offer.Max,x.Value.Offer.Options}).ToArray()
                     });
                 Probe=new(Root,Move,MenuMeter,memory,Compact,CompactError,
-                    known.Length==0?null:choices=>MatchesObservedMenus(known,choices),Battle,Before);
+                    known.Length==0?null:choices=>MatchesObservedMenus(known,choices),Battle,Before,Rendered);
             }
             else Probe?.SetPaused(!enabled);
         }
@@ -297,20 +306,13 @@ internal sealed partial class Advisor
             return order<0 || order==0 && SearchCapacity.KeepEqualRecommendations;
         }
         internal KernelChoice[] ActiveRecommendations=System.Array.Empty<KernelChoice>();
-        internal KernelChoice[]? AutoMenus;
-        internal bool HasChoiceSequence=>PresentationChoices>0 || AutoMenus is {Length:>0} || Choices.Length>0;
-        internal KernelChoice[] Sequence=>AutoMenus??(Waiting?ActiveRecommendations:Choices);
+        internal bool HasChoiceSequence=>PresentationChoices>0 || Choices.Length>0;
+        internal KernelChoice[] Sequence=>Waiting?ActiveRecommendations:Choices;
         internal IEnumerable<KernelChoice> Remaining((ulong Owner,uint Id) key)
         {
             var position=MenuPosition(key);
             return Sequence.Where(c=>c.Owner==position.Owner && IsEndChoice(c)==position.End &&
                 c.Options is {Count:>0}).Skip(position.Ordinal);
-        }
-        internal KernelChoice? AutoChoice((ulong Owner,uint Id) key)
-        {
-            var position=MenuPosition(key);
-            return AutoMenus?.Where(pick=>pick.Owner==position.Owner &&
-                IsEndChoice(pick)==position.End && pick.Options is {Count:>0}).ElementAtOrDefault(position.Ordinal);
         }
     }
     private readonly Dictionary<GameAction,PendingHand> openChoices=new();
@@ -439,11 +441,6 @@ internal sealed partial class Advisor
             if(id!=null)startedPotions[bottleAction]=(id,move?.Target??NativePotionTarget(bottleAction,nativePotion));
         }
         var pending=new PendingHand(action,source,move,same && ReferenceEquals(source,view.root)?HandChoiceProbe.Choices(planned):System.Array.Empty<KernelChoice>());
-        if(playback is {Pending:{} queued,Line:{} automatic} && ReferenceEquals(queued,action))
-        {
-            pending.AutoMenus=automatic.Steps[automatic.Index-1].Input.Menus.ToArray();
-            pending.Display=automatic.Plan;
-        }
         if(!FollowingHost && searchEnabled && SearchCapacity.OpeningPercent<100 && source!=null && move!=null && room!=null)
         {
             pending.Compact=ReferenceEquals(source,view.root)?view.engine?.InputFor(source):null;
@@ -453,7 +450,7 @@ internal sealed partial class Advisor
         }
         pending.Potion=nativePotion;
         pending.Battle=exchange;
-        if(pending.AutoMenus==null && same && ReferenceEquals(source,view.root) && previous?.Ending is {Verified:true} &&
+        if(same && ReferenceEquals(source,view.root) && previous?.Ending is {Verified:true} &&
             (presented?.Plan??view.displayedPotion?.Result.Hud??view.savedResult?.Hud) is {} current && pending.Choices.Length>0)
         {
             pending.Inherited=(previous,current);
@@ -533,7 +530,7 @@ internal sealed partial class Advisor
     {
         if(s.Waiting)return;
         s.Waiting=true;nextChoicePaint=0;nextHud=0;battleRecord=null;
-        s.ActiveRecommendations=s.AutoMenus??(s.Display!=null || s.PresentationPlan!=null?s.Choices:System.Array.Empty<KernelChoice>());
+        s.ActiveRecommendations=(s.Display!=null || s.PresentationPlan!=null?s.Choices:System.Array.Empty<KernelChoice>());
     }
     private long nextChoicePaint;
     private void RefreshChoice()
@@ -549,11 +546,6 @@ internal sealed partial class Advisor
             if(s.ObservedMenus.Count>0 && !nativeChoices.Values.Any(p=>ReferenceEquals(p,s)) &&
                 s.Action is PlayCardAction or UsePotionAction)continue;
             RefreshVisibleOffer(s);
-            if(s.AutoMenus is {} committed)
-            {
-                s.ActiveRecommendations=committed;
-                continue;
-            }
             bool wantProbe=!FollowingHost && searchEnabled && SearchCapacity.OpeningPercent<100 && !manuallyPaused;
             s.UpdateProbe(wantProbe,Memory);
             var answer=s.Probe?.Latest;
@@ -668,7 +660,8 @@ internal sealed partial class Advisor
             if(stoppedAction is {} sent && (rejected || !ReferenceEquals(sent.Action,action) ||
                 !ReferenceEquals(sent.Room,hudRoom)))stoppedAction=null;
             var dispatched=ReferenceEquals(playback?.Pending,action)?playback?.Line:stoppedAction?.Line;
-            observed=observed with {AutoPlayed=!rejected && dispatched!=null,
+            stoppedAction=null;
+            observed=observed with {
                 FollowedShownGuide=!rejected && recordedInputs.TryGetValue(action,out var record) &&
                     record is {Expected:not null,Followed:true}};
             try{FinishBattleRecord(action,observed,rejected);}
@@ -698,7 +691,7 @@ internal sealed partial class Advisor
             {
                 int round=observed.Kind=="end"?endActionRounds.GetValueOrDefault(observed.Seat):
                     observed.Kind=="undo" && hudRoom!=null?RouteTurnClock.Current(hudRoom):0;
-                var saved=observed.AutoPlayed && dispatched is {Index:>0} auto?
+                var saved=!rejected && dispatched is {Index:>0} auto?
                     auto.Steps.ElementAtOrDefault(auto.Index-1)?.Input:null;
                 if(saved==null && input?.Root is {} origin && observed.ConfirmedMenu is {Steps.Length:>0} confirmedLine)
                     saved=SavedStep.From(origin,confirmedLine.Steps[0],confirmedLine.Recipes.FirstOrDefault());

@@ -104,6 +104,8 @@ internal sealed class InteractiveSearch
     internal sealed record Line(KernelTeamSearch.Action[] Steps,KernelPlanningState[] Trail,TerminalRecord? Ending,
         int EndTurn,int[] Hp,int EnemyCount,int EnemyHp,int Bottles,string[] Risks,double Score,long FoundAt,long FoundNodes,int[]? FirstHp,TreeStep?[] Recipes,int BridgeAfter=0,KernelPlanningState? JoinProof=null,RouteKill[]? Kills=null,HudRoundHp[]? Rounds=null,bool RequireJoin=false,OrderedPrefixProof? OrderProof=null,bool RequireSameEnding=false,EnemyFormation[]? Formations=null)
     {
+        internal int CorrectedThrough {get;init;}
+        internal Line? MenuAlternative {get;init;}
         // Until replay produces a new Line, Ending still includes potions
         // used before the first remaining step.
         internal int TrimmedPotionUses {get;init;}
@@ -147,7 +149,7 @@ internal sealed class InteractiveSearch
         internal double? InheritedProofCoverage {get;init;}
     }
     private sealed record Request(int Generation,KernelSession Root,bool Follow,SimulationMeter Meter,Line? Suffix,
-        SearchMemoryBudget Memory,PackedGameplaySearch.Input? Packed,string? CaptureError);
+        SearchMemoryBudget Memory,PackedGameplaySearch.Input? Packed,string? CaptureError,Func<Line?>? MenuFallback);
     private Request? wanted,owned,exhausted,memoryParked;
     private PackedGameplaySearch? packed;
     private bool lastPackedCandidateVerified;
@@ -180,10 +182,10 @@ internal sealed class InteractiveSearch
         =>Volatile.Read(ref wanted) is {} request && ReferenceEquals(request.Root,root)?request.Packed:null;
 
     internal void Bind(int generation,KernelSession root,bool follow,SimulationMeter meter,Line? suffix,
-        SearchMemoryBudget memory,PackedGameplaySearch.Input? packedInput,string? captureError=null,KernelSession? samePosition=null)
+        SearchMemoryBudget memory,PackedGameplaySearch.Input? packedInput,string? captureError=null,KernelSession? samePosition=null,Func<Line?>? menuFallback=null)
     {
         meter.BeginRoot(root,samePosition,awaitingPackedWork:packedInput?.Battle?.PackedBytes>0);
-        Volatile.Write(ref wanted,new(generation,root,follow,meter,suffix,memory,packedInput,captureError));
+        Volatile.Write(ref wanted,new(generation,root,follow,meter,suffix,memory,packedInput,captureError,menuFallback));
     }
 
     internal void Pump(bool run)
@@ -276,7 +278,7 @@ internal sealed class InteractiveSearch
             lastPackedCandidateVerified=false;
             if(request.Suffix is {} suffix)
                 foreach(var _ in CheckRequestedSuffix(request.Root,suffix,(verified,_)=>{
-                    Consider(verified with { PackedResult = suffixIssue==null ? suffix.PackedResult : null });
+                    Consider(verified with { PackedResult = suffixIssue==null && suffix.MenuAlternative==null ? suffix.PackedResult : null });
                 },CompleteRequestedSuffix,()=>orderConfirmed=true,reason=>suffixIssue=reason)){}
             string? continuationError=null;
             if (input.Continuation is {} continuation &&
@@ -389,7 +391,12 @@ internal sealed class InteractiveSearch
             else if(result.CombatOutcome!=CoopBots.Kernel.ReferenceHot.HotCombatOutcome.Ongoing && !lastPackedCandidateVerified)
                 error=replayError?.StartsWith("compact:",StringComparison.Ordinal)==true?replayError:"compact:replay:"+replayError;
             else if(line==null && previewLine==null && input.Policy.RequiredFirst is {} action)
-                error="compact:action:"+action.Kind;
+            {
+                // A constrained expansion can finish without producing a route.
+                // Replay the observed action against the native offer before giving up.
+                if(request.MenuFallback?.Invoke() is {} fallback)Consider(fallback);
+                if(line==null && previewLine==null)error="compact:action:"+action.Kind;
+            }
         }
         bool exhaustedCompact=error==null && completed && input.Policy.ContinueFrontier &&
             result is {WasLosslesslyExhausted:true,HadCapacityRejection:false};
@@ -461,6 +468,8 @@ internal sealed class InteractiveSearch
         }
         foreach(var tick in ReplayKnown(root,suffix,null,(line,state)=>{
             verified=true;
+            if(RouteTrace.Detailed)RouteTrace.Write("suffix_replayed",new {root=RouteTrace.RootId(root),
+                expected=suffix.Ending?.PostCombatHp,result=line.Ending?.PostCombatHp,order,cards=line.Steps.Length});
             if(suffix.Ending is {Verified:true,Victory:true} expected && line.Ending is {} ending &&
                 (!ending.Victory || !expected.PostCombatHp.SequenceEqual(ending.PostCombatHp)))
                 Issue("live-ending-changed",line);
@@ -482,6 +491,16 @@ internal sealed class InteractiveSearch
                 }))yield return tick;
             }
             if(!verified)Issue("live-suffix-rejected",null);
+        }
+        if(suffix.MenuAlternative is {} menu)
+        {
+            foreach(var tick in ReplayKnown(root,menu,null,(line,state)=>{
+                if(line.Ending is not {Verified:true} || line.Risks.Length!=0)return;
+                verified=true;
+                if(RouteTrace.Detailed)RouteTrace.Write("alternate_replayed",new {root=RouteTrace.RootId(root),
+                    expected=menu.Ending?.PostCombatHp,result=line.Ending.PostCombatHp});
+                accept(line,state);
+            }))yield return tick;
         }
         complete(verified);
     }

@@ -1,0 +1,13 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotStatePacker.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotStatePacker.cs
+@@ -420,7 +420,9 @@
+     {
+         if (canonicalize)
+             CanonicalizeForPack(ref src, ref cold);
+-        if (rules != null) CombatPowerOrder.Normalize(ref src, rules);
++        // A completed multiplayer action publishes ReadForSearch's primary
++        // projection, even when a different player generated the choice.
++        if (rules != null) CombatPowerOrder.Normalize(ref src, cold?.Team?.PrimaryRules ?? rules);
+ 
+         int packedSize = ComputePackedSize(in src);
+         if (dst.Length < packedSize)

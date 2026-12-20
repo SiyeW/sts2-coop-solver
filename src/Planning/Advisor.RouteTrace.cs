@@ -9,6 +9,7 @@ namespace CoopSolver;
 
 internal sealed partial class Advisor
 {
+    private static readonly bool traceActionBoards=Environment.GetEnvironmentVariable("COOP_BATCH_EVENTS")!=null;
     private CombatState? traceBoard;
     private string? traceBattle;
     private sealed record RouteTraceId(int Id);

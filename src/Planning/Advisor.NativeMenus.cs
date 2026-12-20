@@ -385,13 +385,10 @@ internal sealed partial class Advisor
         if(!nativeChoices.Remove(key,out var pending))return;
         var observedAnswer=pending.ReadAnswer(key,result);
         // Peers receive the selected combat cards without opening the owner's native menu.
-        if(observedAnswer==null && pending.AutoMenus==null && result.type==PlayerChoiceType.CombatCard &&
+        if(observedAnswer==null && result.type==PlayerChoiceType.CombatCard &&
             VisibleChoice(pending,player,id) is {Pile:PileType.Hand} hand &&
             ReceiptCards(player,hand) is {} offered)
             observedAnswer=NativeAutoMenu.ReadAnswer(NativeAutoMenu.CaptureOffer(offered,hand.Minimum,hand.Maximum),result);
-        if(playback is {Choices.Count:0} run && ReferenceEquals(run.Pending,pending.Action) &&
-            ReferenceEquals(pending,turnStartPending) && !pending.EndMenus.Contains(key) && hudRoom!=null)
-            run.AnsweredRound=RouteTurnClock.Current(hudRoom);
         CheckVisibleChoice(pending,player,id,result,observedAnswer);
         pending.AnsweredMenus.Add(key);
         RecordConfirmedMenu(pending,key,player,result,observedAnswer);
@@ -405,7 +402,6 @@ internal sealed partial class Advisor
 
     private KernelChoice? VisibleChoice(PendingHand pending,Player player,uint id)
     {
-        if(pending.AutoMenus!=null)return pending.AutoChoice((player.NetId,id));
         // Preserve a confirmed action through its menu only when this answer
         // agrees with the route that was being shown.
         var menu=hudFrame?.PotionMenu??share?.Remote?.PotionMenu;
@@ -450,6 +446,10 @@ internal sealed partial class Advisor
             ReferenceEquals(expected,bound.BoundChoice)
             ? bound.MatchesReceipt(result,answer) : MatchChoiceReceipt(player,expected,result,answer);
         if(receipt!=false)return;
+        // Accept the original prompt only on the remote side, with the same
+        // offered cards and an exact confirmed selection for this ordinal.
+        if(player.NetId!=hudNet?.NetId && pending.OriginalChoice((player.NetId,id)) is {} original &&
+            answer?.Matches(original)==true)return;
         if(hudRoom is {} room)
             TraceRoute(room,playback!=null?"auto_play_choice_departure":"choice_departure",new {
                 actionId=pending.Action.Id,choiceId=id,receipt=result.type.ToString(),
@@ -483,7 +483,7 @@ internal sealed partial class Advisor
         NativeAutoMenu.ConfirmedAnswer? answer)
     {
         confirmedMenus.Remove(pending.Action);
-        if(pending.AutoMenus!=null || pending.Rendered is not {HasVerifiedRoute:true,Steps.Length:>1} line ||
+        if(pending.Rendered is not {HasVerifiedRoute:true,Steps.Length:>1} line ||
             pending.EndMenus.Contains(key))return;
         var menus=HandChoiceProbe.FirstChoices(line).Where(choice=>!IsEndChoice(choice) && choice.Options is {Count:>0}).ToArray();
         int ordinal=pending.ObservedMenus.TakeWhile(observed=>observed!=key)

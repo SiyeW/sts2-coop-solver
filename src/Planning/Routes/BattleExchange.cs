@@ -23,6 +23,9 @@ internal sealed partial class BattleExchange
         private SeedRoute? best;
         internal TreeStep[]? IncomingSteps;
         internal int IncomingSpan=1;
+        internal Correction? Repair;
+        internal volatile WeakReference<KernelSession>? Observed;
+        internal (int Revision,int Through,int Count)? FailedRecovery;
         internal void Offer(SeedRoute? value){lock(this)best=value;}
         internal SeedRoute? Read(SeedRoute? seen){lock(this)return best==seen?null:best;}
     }
@@ -40,6 +43,7 @@ internal sealed partial class BattleExchange
             foreach(var pos in positions)
             {
                 s.Owned(144+SearchTreeMemory.Survey.Buffer(pos.Continuations.Capacity,8)+32L*pos.Continuations.Count+32L*pos.Counters.Count);
+                if(pos.Repair is {} repair)s.Board(repair.Snapshot);
                 s.Text(pos.Witness);s.Seed(pos.Read(null));
                 if(pos.IncomingSteps is {} steps)foreach(var step in steps)s.Step(step);
                 if(pos.Incoming is {} group)
@@ -47,6 +51,7 @@ internal sealed partial class BattleExchange
                         s.Saved(input.MenuStep);
                 foreach(var cont in pos.Continuations)s.Seed(cont.Route);
             }
+            if(priorityPromotion is {} first)s.Seed(first.Route);
             foreach(var pending in promotions)s.Seed(pending.Route);
             s.Line(confirmedLine);s.Line(lastDelivered);
             foreach(var row in openingOptions.Rows)s.Line(row.Value);
@@ -119,8 +124,14 @@ internal sealed partial class BattleExchange
         lock(positions)
         {
             position.Offer(route);
-            if(route.Terminal && route.Won)promotions.Enqueue((position,route));
             int index=positions.IndexOf(position);
+            if(index>=0 && route.Terminal && route.Won)
+            {
+                // Prioritize the displayed winner, preserving older potion alternatives.
+                if(priorityPromotion is {} older && !ReferenceEquals(older.Route,route))
+                    promotions.Enqueue(older);
+                priorityPromotion=(position,route);
+            }
             if(index>=0 && route.Terminal)Remember(index,route);
         }
     }
@@ -279,17 +290,22 @@ internal sealed partial class BattleExchange
         }
     }
     private readonly Queue<(Position Position,SeedRoute Route)> promotions=new();
+    private (Position Position,SeedRoute Route)? priorityPromotion;
     private IEnumerator<bool>? activePromotion;
     private bool scheduledPromotion;
     private readonly string? logDirectory;
     private string? lastPromotionFailure;
-    internal void PumpPromotions(SimulationMeter? meter)
+    internal void PumpPromotions(SimulationMeter? meter,int extraSlices=3)
     {
+        bool urgent;
         lock(positions)
         {
-            if(scheduledPromotion || activePromotion==null && promotions.Count==0)return;
+            if(scheduledPromotion || activePromotion==null && priorityPromotion==null && promotions.Count==0)return;
+            urgent=priorityPromotion!=null || extraSlices<3;
             scheduledPromotion=true;
         }
+        // A bounded burst on the simulation thread avoids waiting for a HUD
+        // tick and another search batch between every two milliseconds of replay.
         InteractiveSearch.Dispatcher.Post(()=>{
             try
             {
@@ -298,7 +314,12 @@ internal sealed partial class BattleExchange
                 if(activePromotion==null)
                 {
                     (Position Position,SeedRoute Route) next;
-                    lock(positions)next=promotions.Dequeue();
+                    lock(positions)
+                    {
+                        if(priorityPromotion is {} primary){next=primary;priorityPromotion=null;}
+                        else if(!promotions.TryDequeue(out next))return;
+                        if(!positions.Contains(next.Position))return;
+                    }
                     activePromotion=PromoteLive(next.Position,next.Route).GetEnumerator();
                 }
                 long start=System.Diagnostics.Stopwatch.GetTimestamp();
@@ -312,8 +333,17 @@ internal sealed partial class BattleExchange
             {
                 activePromotion?.Dispose();activePromotion=null;Failure(ex.GetBaseException().Message);
             }
-            finally{lock(positions)scheduledPromotion=false;}
-        },true);
+            finally
+            {
+                lock(positions)
+                {
+                    scheduledPromotion=false;
+                    if(!urgent || extraSlices<=0 || activePromotion==null && priorityPromotion==null)
+                        extraSlices=0;
+                }
+                if(extraSlices>0)PumpPromotions(meter,extraSlices-1);
+            }
+        },urgent?null:true);
     }
     internal void Failure(string message)
     {
@@ -343,13 +373,71 @@ internal sealed partial class BattleExchange
     }
     private InteractiveSearch.Line? confirmedLine,lastDelivered;
     internal InteractiveSearch.Line? ConfirmedOpening=>System.Threading.Volatile.Read(ref confirmedLine);
+    private sealed record CorrectedPrefix(KernelTeamSearch.Action[] Steps,string Predicted);
+    private volatile CorrectedPrefix[] correctedPrefixes=[];
+    // Keep only the identities of results actually superseded this attempt.
+    // Disk writes finish asynchronously and may still carry an older winner.
+    internal readonly HashSet<SeedRoute> Superseded=new(ReferenceEqualityComparer.Instance);
+    private static bool SameInput(KernelTeamSearch.Action a,KernelTeamSearch.Action b)
+    {
+        if(a.Player!=b.Player || a.EndTurn!=b.EndTurn || a.Target?.CombatId!=b.Target?.CombatId ||
+            a.Card?.Id!=b.Card?.Id || !(ReferenceEquals(a.Potion,b.Potion) || CapturedBelt.SameGenerated(a.Potion,b.Potion)))return false;
+        if(a.Card!=null && !ReferenceEquals(a.Card,b.Card) &&
+            (string.IsNullOrEmpty(a.CardStateKey) || a.CardStateKey!=b.CardStateKey ||
+            a.CardStateOccurrence!=b.CardStateOccurrence))return false;
+        return RouteComparison.SameChoices(a.Choices??[],b.Choices??[]) &&
+            RouteComparison.SameChoices(a.TurnStartChoices?.Choices??[],b.TurnStartChoices?.Choices??[]);
+    }
+    internal bool Contradicted(InteractiveSearch.Line? line)
+    {
+        if(line==null)return false;
+        foreach(var prefix in correctedPrefixes)
+        {
+            int count=prefix.Steps.Length;
+            if(line.CorrectedThrough>=count || line.Steps.Length<count)continue;
+            int i=0;
+            while(i<count && SameInput(prefix.Steps[i],line.Steps[i]))i++;
+            if(i==count)return true;
+            // Independent teammates may interleave differently. Require both
+            // the same per-seat inputs and the same erroneous simulated state.
+            if(Opening.Party.Count<2 || line.Trail.Length<count ||
+                !line.Trail[count-1].Semantics.StartsWith(prefix.Predicted,StringComparison.Ordinal))continue;
+            bool same=true;
+            foreach(var p in Opening.Party)
+            {
+                int cursor=0;
+                foreach(var a in prefix.Steps)
+                {
+                    if(a.Player!=p)continue;
+                    while(cursor<count && line.Steps[cursor].Player!=p)cursor++;
+                    if(cursor>=count || !SameInput(a,line.Steps[cursor++])){same=false;break;}
+                }
+                if(!same)break;
+            }
+            if(same)return true;
+        }
+        return false;
+    }
+
     internal void PublishLine(InteractiveSearch.Line line)
     {
         lock(positions)
         {
+            if(Contradicted(line))return;
+            if(line.CorrectedThrough>0)
+            {
+                foreach(var point in positions)
+                {
+                    if(point.Repair is not {} repair || repair.Count>line.CorrectedThrough ||
+                        correctedPrefixes.Any(p=>p.Steps.Length==repair.Count))continue;
+                    correctedPrefixes=[..correctedPrefixes,new(line.Steps[..repair.Count],repair.Predicted)];
+                    openingOptions.RemoveWhere(Contradicted);
+                    lastDelivered=null;
+                }
+            }
             if(line.Ending is {Verified:true})
                 openingOptions.Offer(PotionCost.From(Opening,line),line,RouteComparison.CompareLines);
-            if(confirmedLine==null || RouteComparison.ComparePlans(line.Ending!,line.Steps.Length,confirmedLine.Ending!,confirmedLine.Steps.Length,line.Rounds,confirmedLine.Rounds)>0)
+            if(confirmedLine==null || Contradicted(confirmedLine) || RouteComparison.ComparePlans(line.Ending!,line.Steps.Length,confirmedLine.Ending!,confirmedLine.Steps.Length,line.Rounds,confirmedLine.Rounds)>0)
                 System.Threading.Volatile.Write(ref confirmedLine,line);
         }
     }
@@ -396,7 +484,7 @@ internal sealed partial class BattleExchange
         matching?.Dispose();matching=null;matchingFailed=false;waitingForIndex=matchedThrough=0;
         lock(positions)
         {
-            activePromotion?.Dispose();activePromotion=null;promotions.Clear();
+            activePromotion?.Dispose();activePromotion=null;priorityPromotion=null;promotions.Clear();
             openingRoute=null;confirmedLine=lastDelivered=null;openingOptions.Clear();
             undoneReadyWork=0;menuSuffixes.Clear();menuCombinations.Clear();
             foreach(var p in positions)
@@ -453,6 +541,7 @@ internal sealed partial class BattleExchange
                     for(int i=from;i<positions.Count;i++)
                         if(positions[i].Connected)foreach(var counter in positions[i].Counters)undoneReadyWork+=counter.Total;
                     positions.RemoveRange(from,positions.Count-from);
+                    correctedPrefixes=correctedPrefixes.Where(p=>p.Steps.Length<=positions[^1].ActionCount).ToArray();
                     System.Threading.Interlocked.Increment(ref tapeRevision);
                 }
                 if(remaining.Count==0 && positions[^1].Witness==group.Witness)return;
@@ -479,7 +568,7 @@ internal sealed partial class BattleExchange
             KernelSession? match=null;
             TreeStep[]? steps=null;
             string? reason=null;
-            foreach(var tick in MatchGroup(state,group,(after,recorded)=>{match=after;steps=recorded.ToArray();},why=>reason=why))
+            foreach(var tick in MatchGroup(state,group,(after,recorded)=>{match=after;steps=recorded.ToArray();},why=>reason=why,next))
                 yield return tick;
             if(!ReferenceEquals(At(index),next))yield break;
             if(match==null || steps==null)
@@ -502,7 +591,7 @@ internal sealed partial class BattleExchange
                         yield break;
                     }
                     combined=following with {Actions=combined.Actions.Concat(following.Actions).ToArray()};
-                    foreach(var tick in MatchGroup(state,combined,(after,recorded)=>{match=after;steps=recorded.ToArray();},why=>reason=why))
+                    foreach(var tick in MatchGroup(state,combined,(after,recorded)=>{match=after;steps=recorded.ToArray();},why=>reason=why,later))
                     {
                         if(++attempts>4096){Failure($"Tape group {index}: combined replay budget exceeded");yield break;}
                         yield return tick;
@@ -528,7 +617,58 @@ internal sealed partial class BattleExchange
         }
     }
 
-    internal void Observe(Position? position,KernelSession state)
+    // A capture is independent of both search engines. Only use a snapshot
+    // from this attempt, after exhausting exact legal replays of the input.
+    internal void ObserveLive(Position? position,KernelSession state)
+    {
+        if(position!=null)position.Observed=new(state);
+        Observe(position,state);
+    }
+
+    internal sealed record Correction(int Count,string Before,string After,KernelSession Snapshot,string Predicted);
+    private bool TryCorrect(Position point,TapeGroup group,KernelSession predicted,string hash,out KernelSession corrected)
+    {
+        corrected=predicted;
+        if(point.Observed is not {} capture || !capture.TryGetTarget(out var observed) || group.ObservedBoard==null ||
+            point.Witness!=group.Witness || predicted.HasTerminal || group.Actions.Length==0)return false;
+        if(observed.HasTerminal || observed.TurnNumber!=predicted.TurnNumber ||
+            !observed.Party.SequenceEqual(predicted.Party) ||
+            observed.Party.Any(p=>observed.MaxHp(p.Creature)!=predicted.MaxHp(p.Creature)) ||
+            SlCache.BoardText(observed)!=group.ObservedBoard)return false;
+        var snapshot=observed.ForkForReplay();
+        if(SlCache.Witness(snapshot)!=group.Witness)return false;
+        lock(positions)
+        {
+            if(!positions.Contains(point))return false;
+            point.Repair=new(point.ActionCount,hash,group.Witness,snapshot,predicted.PartyStateText());
+        }
+        corrected=snapshot.ForkForReplay();
+        RouteTrace.Write("opening_step_corrected",new {step=point.ActionCount,turn=observed.TurnNumber,
+            difference=SlCache.Difference(group,predicted,hash)});
+        return true;
+    }
+
+    private Correction[] Corrections(Position end)
+    {
+        lock(positions)return positions.Take(positions.IndexOf(end)+1)
+            .Select(p=>p.Repair).OfType<Correction>().ToArray();
+    }
+
+    private static bool ApplyCorrection(Correction[] repairs,int count,ref KernelSession child)
+    {
+        foreach(var repair in repairs)
+        {
+            if(repair.Count!=count)continue;
+            var actual=SlCache.Witness(child);
+            if(actual==repair.After)continue;
+            if(actual!=repair.Before)return false;
+            child=repair.Snapshot.ForkForReplay();
+            if(SlCache.Witness(child)!=repair.After)return false;
+        }
+        return true;
+    }
+
+    private void Observe(Position? position,KernelSession state)
     {
         if(position==null)return;
         position.PastRevives=DeathSaves.Read(state);
@@ -558,18 +698,20 @@ internal sealed partial class BattleExchange
         var prefix=Prefix(anchor);
         if(prefix==null)yield break;
         var state=Opening.ForkForReplay();
+        var repairs=Corrections(anchor);
+        int count=0;
         foreach(var step in prefix)
         {
             var child=state.ForkForReplay();
             TreeStep? recipe=step;
-            if(!ActionFrontier.ReplayRecorded(state,ref child,null,ref recipe,out _,out _))yield break;
+            if(!ActionFrontier.ReplayRecorded(state,ref child,null,ref recipe,out _,out _) || !ApplyCorrection(repairs,++count,ref child))yield break;
             state=child;
             yield return true;
         }
         TreeStep[]? steps=null;
         KernelSession? endpoint=null;
         int work=0;
-        foreach(var tick in MatchGroup(state,combined,(after,path)=>{endpoint=after;steps=path.ToArray();}))
+        foreach(var tick in MatchGroup(state,combined,(after,path)=>{endpoint=after;steps=path.ToArray();},observed:goal))
         {
             if(++work>4096)yield break;
             yield return tick;
@@ -609,11 +751,29 @@ internal sealed partial class BattleExchange
             yield return true;
         }
         if(position.Incoming!=null && position.IncomingSteps==null && seed.Won)
+        {
+            // A console edit or simulation mismatch can leave a valid live board
+            // with no replayable prefix. Retry only when the evidence changes.
+            (int Revision,int Through,int Count) stamp;
+            lock(positions)stamp=(tapeRevision,matchedThrough,positions.Count);
+            if(position.FailedRecovery==stamp)yield break;
             foreach(var tick in RecoverEndpoint(position))yield return tick;
-        var prefix=Prefix(position);
+            if(position.IncomingSteps==null)
+            {
+                position.FailedRecovery=stamp;
+                yield break;
+            }
+        }
+        TreeStep[]? prefix;
+        int promotionRevision;
+        lock(positions)
+        {
+            promotionRevision=tapeRevision;
+            prefix=Prefix(position);
+        }
         if(prefix==null)yield break;
-        int promotionRevision=System.Threading.Volatile.Read(ref tapeRevision);
         var state=Opening.ForkForReplay();
+        var repairs=Corrections(position);
         var events=new RouteDeaths(state);var risks=new HashSet<string>();
         var actions=new List<KernelTeamSearch.Action>();var recipes=new List<TreeStep?>();
         var trail=new List<KernelPlanningState>();int[]? firstHp=null;
@@ -636,16 +796,19 @@ internal sealed partial class BattleExchange
             if(recipe!=null && saved!=null)recipe=ActionFrontier.RebindEquivalent(child,recipe,saved.Occurrence);
             var input=recipe==null?saved!.Bind(child):null;
             bool ok=ActionFrontier.ReplayRecorded(state,ref child,input,ref recipe,out actual,out var reason);
+            var transition=child;
+            if(ok && i<prefix.Length && !ApplyCorrection(repairs,i+1,ref child))yield break;
             ReplayCoverage.Collect(child,risks);
             state=child;
             if(!ok){Failure($"Turn {state.TurnNumber}, step {i+1} ({saved?.Id??recipe?.Move.Key}): {reason}");yield break;}
-            actions.Add(actual!);recipes.Add(recipe);events.Observe(state,i,actual);
+            actions.Add(actual!);recipes.Add(recipe);events.Observe(state,i,actual,ReferenceEquals(state,transition)?null:transition);
             trail.Add(state.PlanningState(Opening.Party.Select(player=>player.NetId)));
             if(firstHp==null && (state.HasTerminal || state.TurnNumber!=Opening.TurnNumber))
                 firstHp=Opening.Party.Select(p=>state.Hp(p.Creature)).ToArray();
             yield return true;
         }
-        if(promotionRevision!=System.Threading.Volatile.Read(ref tapeRevision))yield break;
+        if(promotionRevision!=System.Threading.Volatile.Read(ref tapeRevision) ||
+            seed.Steps.Length==0 && SlCache.Witness(state)!=position.Witness)yield break;
         var bottles=Opening.Party.Sum(state.HeldPotionCount);
         var hp=Opening.Party.Select(p=>state.Hp(p.Creature)).ToArray();
         if(!state.HasTerminal || !state.HasWon || state.TurnNumber!=seed.Turn || !hp.SequenceEqual(seed.Hp) ||
@@ -655,10 +818,22 @@ internal sealed partial class BattleExchange
             yield break;
         }
         var ending=DeathSaves.WithInventory(TerminalRecord.Capture(state,Opening.Party,true,""),Opening,state);
-        RouteTrace.Write("opening_promotion_verified",new {root=RouteTrace.RootId(Opening),
-            steps=actions.Count,round=state.TurnNumber,loss=ending.IrreversibleLoss});
-        PublishLine(new(actions.ToArray(),trail.ToArray(),ending,state.TurnNumber,
-            ending.PostCombatHp.ToArray(),ending.RemainingEnemies,ending.RemainingEnemyHp,bottles,ReplayCoverage.RouteDetails(risks.ToArray(),actions),0,
-            ConnectedWork,0,firstHp,recipes.ToArray(),Kills:events.Freeze(),Rounds:events.Rounds(),Formations:events.Formations()));
+        var rounds=events.Rounds();
+        // The native cumulative counters restart on every live capture.
+        if(repairs.Length>0)
+            ending=GoalResult.Tag(ending with {
+                ConsumablePreservationPremium=hp.Sum()-Opening.Party.Sum(p=>Opening.Hp(p.Creature))+rounds.Sum(r=>r.Loss.Sum()),
+                RoundsSurvived=rounds.Length-1,ResourcesConsumed=rounds.Sum(r=>r.Potions?.Sum()??0)},GoalResult.For(ending));
+
+        lock(positions)
+        {
+            if(promotionRevision!=tapeRevision)yield break;
+            RouteTrace.Write("opening_promotion_verified",new {root=RouteTrace.RootId(Opening),
+                steps=actions.Count,round=state.TurnNumber,loss=rounds.Sum(r=>r.Loss.Sum()),correctedThrough=repairs.LastOrDefault()?.Count??0});
+            PublishLine(new(actions.ToArray(),trail.ToArray(),ending,state.TurnNumber,
+                ending.PostCombatHp.ToArray(),ending.RemainingEnemies,ending.RemainingEnemyHp,bottles,ReplayCoverage.RouteDetails(risks.ToArray(),actions),0,
+                ConnectedWork,0,firstHp,recipes.ToArray(),Kills:events.Freeze(),Rounds:rounds,Formations:events.Formations())
+                {CorrectedThrough=repairs.LastOrDefault()?.Count??0});
+        }
     }
 }

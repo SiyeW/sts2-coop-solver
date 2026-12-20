@@ -29,7 +29,7 @@ internal static class PackedRouteReplay
             var steps=result.BestNode.Actions.Where(action=>action.Turn>=result.StartTurnNumber).ToArray();
             RouteTrace.Write("packed_replay_error",new {
                 root=RouteTrace.RootId(root),replayRound=root.TurnNumber,packedRound=result.StartTurnNumber,
-                failure,recovered=route!=null,stepCount=steps.Length,
+                failure,recovered=route!=null,stepCount=steps.Length,result.CombatOutcome,result.PartyCombatEndHp,result.Snapshot.EnemyHp,
                 steps=steps.Take(80).Select(action=>new {
                     round=action.Turn,seat=action.PlayerSeat+1,kind=action.Kind.ToString(),
                     cardOrPotion=action.Kind==Hot.PlanActionKind.UsePotion?action.PotionId:action.CardId,
@@ -312,7 +312,7 @@ internal static class PackedRouteReplay
             }
             catch (Exception error) when (error is InvalidOperationException or ArgumentException or NotSupportedException)
             {
-                replayFailure = $"Packed route step {index + 1}, turn {action.Turn}, {action.Kind}/{model}: {error.Message}";
+                replayFailure = $"Packed route step {index + 1}, turn {action.Turn}, {action.Kind}/{model}: {error.Message}"+(BatchDiagnostics ? " before="+BoardEvidence(parent)+" after="+BoardEvidence(child) : "");
                 return false;
             }
             finally

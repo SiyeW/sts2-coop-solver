@@ -114,7 +114,7 @@ internal sealed partial class Advisor
     }
 
     private static InteractiveSearch.Line TrimRoundSuffix(InteractiveSearch.Line route,int start,bool requireSameEnding)
-        => route with {Steps=route.Steps[start..],Recipes=route.Recipes.Skip(start).ToArray(),
+        => route with {MenuAlternative=null,Steps=route.Steps[start..],Recipes=route.Recipes.Skip(start).ToArray(),
             TrimmedPotionUses=route.TrimmedPotionUses+route.Steps.Take(start).Count(step=>step.Potion!=null),
             Kills=null,Rounds=null,Formations=null,FirstHp=null,RoundReplay=null,Trail=Array.Empty<KernelPlanningState>(),
             BridgeAfter=0,JoinProof=null,RequireJoin=false,OrderProof=null,RequireSameEnding=requireSameEnding,PackedResult=null};
@@ -145,7 +145,7 @@ internal sealed partial class Advisor
             PotionsUsedSoFar=allPotions.Length,PotionIdsUsedSoFar=allPotions},seats);
     }
 
-    private PendingHand? ForecastMenu=>roundAdvance is {NeedsChoice:true,Boundary.AutoMenus:null} advance
+    private PendingHand? ForecastMenu=>roundAdvance is {NeedsChoice:true} advance
         ?advance.Boundary:null;
 
     private void ClearRoundAdvance(bool handingOffMenu=false)
@@ -227,8 +227,7 @@ internal sealed partial class Advisor
 
         // The native board confirms the active search root. Keep its request,
         // work counters and frontier while attaching the native witness.
-        bool followedPlayback=completedInputs is [{AutoPlayed:true}] && controller.PlaybackContinuation(actual)!=null;
-        bool departed=!followedPlayback && next.Suffix==null && HasDepartureEvidence(shownLine,previous,completedInputs);
+        bool departed=next.Suffix==null && HasDepartureEvidence(shownLine,previous,completedInputs);
         // Confirming the forecast board alone must not silently discard
         // the old win. Fall back to full input reconciliation in this case.
         if(!departed && next.Suffix?.Ending==null && shownLine is {Ending.Verified:true,Ending.Victory:true})

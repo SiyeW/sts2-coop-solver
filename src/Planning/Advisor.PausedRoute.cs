@@ -30,7 +30,9 @@ internal sealed partial class Advisor
         // A winning opening may arrive after the first live lookup, or a
         // pending suffix can displace that lookup and subsequently fail.
         if(retainedLiveRoute==null && owner is {searchEnabled:true,exchange:{} battle} controller &&
-            root!=null && capturedWitness!=null && root.Party.Count>1 && controller.livePotion.Manual==null &&
+            root!=null && capturedWitness!=null && controller.livePotion.Manual==null &&
+            (root.Party.Count>1 || savedResult?.Ending is not {Verified:true,Victory:true} ||
+                (savedResult.Hud?.TeamLoss is int current && controller.savedResult?.Hud?.TeamLoss is int best && current>best)) &&
             !pendingCheckVisible && pendingSuffix==null &&
             battle.OpeningRoute is {Terminal:true,Won:true} opening &&
             (!ReferenceEquals(lastTeamRoot,root) || !ReferenceEquals(lastTeamSeed,opening)) &&
@@ -260,7 +262,7 @@ internal sealed partial class Advisor
                 {
                     foreach(var tick in InteractiveSearch.ReplayKnown(board,null,candidate,Keep))yield return tick;
                 }
-                if(board.Party.Count>1 && battle.PreviousTeamSuffix(position,teamSeed) is {} prior)
+                if(battle.PreviousTeamSuffix(position,teamSeed) is {} prior)
                     foreach(var tick in InteractiveSearch.ReplayKnown(board,null,prior,Keep))yield return tick;
             }
             if(localSeed is {Terminal:true})
