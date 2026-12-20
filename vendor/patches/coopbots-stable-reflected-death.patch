@@ -1,0 +1,44 @@
+--- a/src/CoopBots.Kernel/Vendor/Prediction/CorePowerSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/CorePowerSupport.cs
+@@ -650,7 +650,6 @@
+             Creature enemy = enemies[enemyIndex];
+             if (enemy.CombatId is not uint combatId
+                 || processedDeaths.Contains(combatId)
+-                || combat.IsPerformingEnemyMove(enemy)
+                 || simulator.State.GetCreature(enemy).IsAlive)
+             {
+                 continue;
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.Damage.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.Damage.cs
+@@ -456,8 +456,12 @@
+                 ? primarySemantics.IsPrimaryEnemy(creature)
+                 : creature.IsPrimaryEnemy;
+ 
+-            // Enemy powers are cleaned by the deferred death pass; player powers are cleaned
+-            // in HandlePlayerDeath before orb and pet teardown.
++
++
++            if (creature.Side == CombatSide.Enemy && State.CombatState is SimulatedCombatState acting &&
++                acting.IsPerformingEnemyMove(creature) && !creatureState.IsAlive &&
++                !CorePowerSupport.ApplyEnemyDeathPowers(this, acting, new[] { creature }, new HashSet<uint>()))
++                return false;
+ 
+             if (creature.Side == CombatSide.Enemy)
+             {
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
+@@ -2458,12 +2458,11 @@
+ 
+         if (deferEnemyCleanup)
+         {
+-
+-
++
+             if (targetSlot < 32)
+                 scratch.DeferredDeathCleanupSlotMask |= 1u << targetSlot;
+         }
+-        else if (isNowReviving)
++        if (isNowReviving)
+         {
+             HotMonsters.RemovePowersAfterDeath(ref s, rules, targetSlot, removeAllBecauseDeparted: false);
+         }

@@ -1,0 +1,13 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.CardPlay.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.CardPlay.cs
+@@ -610,6 +610,10 @@
+             };
+             DispatchHooks(ref s, ref cold, rules, scratch, HotHookMask.ModifyCardPlayResultLocation, ref locArgs);
+             resultPile = locArgs.ResultPile;
++
++
++            if (resultPile == ResultPileHandTop)
++                resultOwner = s.PlayerSeat;
+         }
+ 
+ 

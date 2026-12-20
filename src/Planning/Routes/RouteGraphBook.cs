@@ -54,6 +54,7 @@ internal sealed class RouteGraphBook
     internal HudBattleCue? NextBattleCue(HudFrame frame,ulong viewer)
     {
         if(frame.Hidden || !frame.Live || frame.RouteDiverged ||
+            frame.TurnOpeningRoute && frame.Plan is {Party.Length:>1} ||
             !frame.TurnOpeningRoute && (frame.LiveHold!=LiveRouteHold.None || frame.LiveSettling) || frame.Plan is not {} plan ||
             frame.ReadyRound==frame.Round && frame.ReadyEnds?.Contains(viewer)==true ||
             frame.PotionMenu?.Prompts.Any(prompt=>prompt.Chooser==viewer)==true ||

@@ -146,6 +146,16 @@ $patches += Join-Path $patchDirectory 'coopbots-remove-card-bonuses.patch'
 $patches += Join-Path $patchDirectory 'coopbots-living-summons.patch'
 $patches += Join-Path $patchDirectory "coopbots-per-applier-$Profile.patch"
 $patches += Join-Path $patchDirectory 'coopbots-prevented-autoplay.patch'
+$patches += Join-Path $patchDirectory "coopbots-observed-effects-$Profile.patch"
+if ($Profile -eq 'stable') { $patches += Join-Path $patchDirectory 'coopbots-stable-vigor.patch' }
+$patches += Join-Path $patchDirectory 'coopbots-turn-start-terminal.patch'
+$patches += Join-Path $patchDirectory 'coopbots-intercept-facts.patch'
+$patches += Join-Path $patchDirectory 'coopbots-projection-rules.patch'
+$patches += Join-Path $patchDirectory 'coopbots-revival-cleanup.patch'
+$patches += Join-Path $patchDirectory 'coopbots-feral-owner.patch'
+$patches += Join-Path $patchDirectory 'coopbots-downed-duration.patch'
+if ($Profile -eq 'stable') { $patches += Join-Path $patchDirectory 'coopbots-stable-reflected-death.patch' }
+
 if ($extraPatch) { $patches += $extraPatch }
 
 $kernelProject = 'src/CoopBots.Kernel/CoopBots.Kernel.csproj'

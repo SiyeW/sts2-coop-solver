@@ -1,0 +1,14 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Turn.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Turn.cs
+@@ -1809,7 +1809,10 @@
+ 
+ 
+ 
+-                bool ticksHere = def.HasRelevantSkipDurationTick;
++
++
++                bool ticksHere = def.HasRelevantSkipDurationTick &&
++                    (p.OwnerSlot != 0 || (s.Player.Flags & HotCreatureFlags.Alive) != 0);
+                 if (ticksHere)
+                 {
+                     if ((p.Flags & HotPowerFlags.SkipNextDurationTick) != 0)

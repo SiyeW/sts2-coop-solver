@@ -87,15 +87,25 @@ internal static class LocalRouteSlots
 
     internal static LocalBattleRoutes? Last(string path,LocalRouteRole role)=>Read(path).Get(role);
 
-    internal static LocalBattleRoutes Save(string path,LocalRouteRole role,string battle,string witness,OpeningResult result,bool opening,string? runKey=null,OpeningResult[]? options=null)
+    internal static LocalBattleRoutes Save(string path,LocalRouteRole role,string battle,string witness,OpeningResult result,bool opening,string? runKey=null,OpeningResult[]? options=null,SeedRoute[]? superseded=null)
     {
         if(result.Ending is not {Verified:true} || result.Seed is not {Terminal:true})
             throw new ArgumentException("A complete local route is required.",nameof(result));
         return Change(path,role,battle,runKey,entry=>{
             var previous=entry.ForPosition(witness);
+            var priorOptions=entry.OptionsFor(witness);
+            if(opening && superseded is {Length:>0})
+            {
+                bool Stale(OpeningResult row)=>row.Seed is {} saved && superseded.Any(old=>
+                    saved.Steps.Length==old.Steps.Length && saved.Hp.SequenceEqual(old.Hp) &&
+                    JsonSerializer.SerializeToUtf8Bytes(saved).AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(old)));
+                if(previous!=null && Stale(previous))previous=null;
+                priorOptions=priorOptions?.Where(row=>!Stale(row)).ToArray();
+                options=options?.Where(row=>!Stale(row)).ToArray();
+            }
             if(previous!=null && !result.Improves(previous) &&
                 !AddsRoundGraphs(result,previous))result=previous;
-            var alternatives=MergeOptions(entry.OptionsFor(witness),previous,result,options);
+            var alternatives=MergeOptions(priorOptions,previous,result,options);
             var updated=opening
                 ?entry with {OpeningWitness=witness,Opening=result,OpeningOptions=alternatives,LiveWitness=witness,Live=null,LiveOptions=null}
                 :entry with {LiveWitness=witness,Live=result,LiveOptions=alternatives};

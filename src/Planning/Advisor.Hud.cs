@@ -271,7 +271,7 @@ internal sealed partial class Advisor
         var goal=GoalResult.For(line.Ending);
         var battleGoal=origin!=null?goal?.FromBattleStart(origin,(owner??this).battleStartMaxHp):null;
         var battleParty=outcome!=HudOutcome.Unknown && (Follow || choiceOrigin!=null)
-            ?(owner??this).BattleParty(seats,(Follow?livePosition:liveAdvisor?.livePosition)?.PastRevives,forecast):null;
+            ?(owner??this).BattleParty(seats,(Follow?livePosition:liveAdvisor?.livePosition)?.PastRevives,forecast??origin?.ObservedBattleActivity):null;
         var model=new HudPlan(choiceOrigin?.TurnNumber??rootRound,line.EndTurn,seats,route,summary,string.Join("\n",line.Risks),
             kills,line.Rounds,line.EnemyHp,(battleParty??seats).Sum(s=>s.ToEnd??0),Ui.Terms(line),Ui.Language,
             goal,targets,moves,outcome){BattleGoal=battleGoal==goal?null:battleGoal,VerifiedPrefix=line.VerifiedPrefix,
@@ -421,7 +421,9 @@ internal sealed partial class Advisor
             side.meter.BranchVisits(side.root,line.Steps[0]):null;
         var party=plan?.Party??Array.Empty<HudSeat>();
         if(side.Follow && party.Length!=0)
-            party=BattleParty(party,side.livePosition?.PastRevives);
+
+
+            party=plan!.BattleParty??party;
         var forecast=side.Follow?side.ForecastMenu:null;
 
 
@@ -664,7 +666,12 @@ internal sealed partial class Advisor
                     BattleDeviations=net is NetHostGameService?BattleDeviations(room):null};
                 bool liveGraphSettled=currentLive;
                 HudPlan? openingRoute=null;
-                if(turnOpening && livePlan==null && captureWarnings.Length==0 && tickError==null)
+
+
+                bool previewTurn=turnOpening && (room.Players.Count==1 ||
+                    RunManager.Instance.ActionQueueSynchronizer.CombatState!=
+                        MegaCrit.Sts2.Core.Entities.Multiplayer.ActionSynchronizerCombatState.PlayPhase);
+                if(previewTurn && livePlan==null && captureWarnings.Length==0 && tickError==null)
                 {
                     var candidates=new[]{
                         liveSide.CompletedRoundFor(routeTurn)?.Plan,
@@ -685,13 +692,7 @@ internal sealed partial class Advisor
                     openingHistory.Record(meter,opening.Visits,opening,openingEnd?.RemainingEnemyHp);
                 if(liveSide.root!=null && ReferenceEquals(liveSide.board,room))
                 {
-
-
-                    var visible=!liveSide.routeDiverged && raw.LiveHold!=LiveRouteHold.Unverified &&
-                        playback?.Line is {Verified:not null,Plan:{} activePlan}
-                        ?PlaybackBest(realtime,activePlan)
-                        :realtime;
-                    liveHistory.Record(liveSide.meter,liveSide.meter.NewActions,visible,liveEnd?.RemainingEnemyHp);
+                    liveHistory.Record(liveSide.meter,liveSide.meter.NewActions,realtime,liveEnd?.RemainingEnemyHp);
                 }
 
 
@@ -727,9 +728,7 @@ internal sealed partial class Advisor
                     if(!frame.Hidden && pending!=null && frame.Realtime is {} liveRow)
                     {
                         var display=pending.Display;
-                        var party=display?.Party.Select(seat=>seat with {ToEnd=seat.ToEnd+PastLoss(seat.Id),
-                            Potions=seat.Potions+(exchange?.UsedPotions(seat.Id)??0)+DeathSaves.AutomaticBottles(liveAdvisor?.livePosition?.PastRevives,seat.Id)}).ToArray()
-                            ??Array.Empty<HudSeat>();
+                        var party=display?.BattleParty??display?.Party??Array.Empty<HudSeat>();
 
 
                         long menuWork=pending.MenuMeter.Actions;
@@ -814,9 +813,7 @@ internal sealed partial class Advisor
                                 dependencyGraphs.Snapshot(progress.Plan),progress.Origin.Party.Where(progress.Origin.IsReady)
                                     .Select(player=>player.NetId).ToArray());
                     }
-                    frame=WithReadyEnds(WithPlaybackRoute(frame,routeTurn));
-                    if(local && playback?.Line?.Plan is {} automatic && !frame.Hidden)
-                        TraceRecommendation(room,true,automatic,frame.Realtime);
+                    frame=WithReadyEnds(frame);
                     return frame with {BattleCue=dependencyGraphs.NextBattleCue(frame,viewer)};
                 }
                 hudFrame=ForViewer(net.NetId,showLive,openingPotion,livePotion,true,RequestedGraphRounds(),WantsHistory);
@@ -834,7 +831,9 @@ internal sealed partial class Advisor
             else
             {
                 hudFrame=share?.Remote??new(0,null,routeTurn,"等待房主共享","",true,false,null);
-                if(hudFrame.TurnOpeningRoute && !turnOpening)
+                if(hudFrame.TurnOpeningRoute && (!turnOpening ||
+                    RunManager.Instance.ActionQueueSynchronizer.CombatState==
+                        MegaCrit.Sts2.Core.Entities.Multiplayer.ActionSynchronizerCombatState.PlayPhase))
                     hudFrame=hudFrame.HoldLive(LiveRouteHold.Settling);
                 string localBoard=ShareBoard(room);
                 hudFrame=KeepSharedGraph(hudFrame.ForLocalBoard(routeTurn,localBoard),routeTurn,localBoard,now);
