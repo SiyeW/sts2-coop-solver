@@ -1,6 +1,6 @@
 # 原生试算
 
-本地测试包在独立测试目录用 `scripts/build.ps1 -LocalNativePreview` 构建双版本后执行 `scripts/add-native-preview.ps1 -BuildDir <构建输出目录>`，将 Engine.dll 放在 CoopSolver/native 下。构建脚本会检查双版本信息及入口程序集的哈希。普通构建无需此步骤。
+每次发布从同一份源码运行 `scripts/build-pair.ps1 -BuildDir <新目录> -GameData <测试版数据目录> -StableGameData <稳定版数据目录> -RitsuLibRoot <依赖目录>`。标准版构建在 standard，玩法模组支持版构建在 manual，压缩包输出到 dist。两版都在稳定版和测试版上验证。GitHub 同时提供两个包，创意工坊只上传 standard/CoopSolver。只有手动安装的 ModSupport 包包含 native/Engine.dll。
 
 常规求解器报告玩法扩展不兼容时，NativeBridge 才尝试接管。单人或 2～4 人联机的房主负责计算，跟随房主的客户端接收路线和选牌提示。原生引擎按游戏当前加载的玩法模组收集补丁和新增模型，保留补丁优先级、先后关系和模型归属，并在读取存档前检查模型编号。未重放模组的启动脚本，也不能保证复原它们在外部维护的状态。独立加载上下文用于分离程序集和战斗状态，无法隔离任意第三方代码产生的系统级副作用。
 

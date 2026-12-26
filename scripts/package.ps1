@@ -1,12 +1,13 @@
 param(
     [Parameter(Mandatory)][string]$BuildDir,
-    [string]$OutputDir
+    [string]$OutputDir,
+    [switch]$ModSupport
 )
 
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
 $info = Get-Content -Raw -LiteralPath (Join-Path $BuildDir 'build-info.json') | ConvertFrom-Json
-if ($info.localNativePreview -ne $false) { throw "Expected a checked release build. Rebuild without -LocalNativePreview." }
+if ($info.localNativePreview -ne [bool]$ModSupport) { throw "Build and requested package variants do not match." }
 if ($info.gameVersion -notmatch '^v?0\.115\.') { throw "Expected a v0.115 build at $BuildDir." }
 if ($info.stableVersion -notmatch '^v?0\.111\.1$') { throw 'Rebuild with -StableGameData before packaging.' }
 if (!$OutputDir) { $OutputDir = Join-Path $project 'work/dist' }
@@ -29,7 +30,20 @@ foreach ($file in Get-ChildItem -LiteralPath "$root/licenses" -File -Recurse | W
     $entries[$name] = $file.FullName
 }
 
-$target = Join-Path $output "CoopSolver-$($manifest.version).zip"
+$suffix = ''
+$engine = Join-Path $root 'native/Engine.dll'
+if ($ModSupport) {
+    $compiled = Join-Path $BuildDir 'turn-engine/Engine.dll'
+    if (!(Test-Path -LiteralPath $engine -PathType Leaf) -or
+        (Get-FileHash -LiteralPath $engine).Hash -ne (Get-FileHash -LiteralPath $compiled).Hash) {
+        throw 'Missing or stale gameplay engine. Build both packages again.'
+    }
+    $entries['native/Engine.dll'] = $engine
+    $suffix = '-ModSupport'
+} elseif (Test-Path -LiteralPath "$root/native") {
+    throw 'Unexpected gameplay engine folder in standard build.'
+}
+$target = Join-Path $output "CoopSolver-$($manifest.version)$suffix.zip"
 $temporary = "$target.$([guid]::NewGuid().ToString('N')).tmp"
 try {
     $zip = [IO.Compression.ZipFile]::Open($temporary, [IO.Compression.ZipArchiveMode]::Create)

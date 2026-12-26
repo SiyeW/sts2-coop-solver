@@ -40,6 +40,11 @@
 
 可从 [Steam 创意工坊](https://steamcommunity.com/sharedfiles/filedetails/?id=3846346247)订阅，或通过 GitHub 手动安装。工坊更新需经过 Steam 审核。
 
+- **标准版** `CoopSolver-<版本号>.zip`，与创意工坊版相同。
+- **玩法模组支持版** `CoopSolver-<版本号>-ModSupport.zip`，仅在 GitHub 提供。包含标准版功能，另为部分第三方玩法模组提供实验性支持。启用该功能时搜索较慢，不提供最优证明。
+
+**两个版本只装一个。** 手动安装前请退出游戏，取消订阅创意工坊里的 CoopSolver，并将已有的 `mods/CoopSolver` 文件夹移出游戏目录。保留 RitsuLib。
+
 当前支持的游戏版本：**Windows 0.111.1 / public-beta 0.115.x**
 
 1. 在 Steam 库中右键点击《杀戮尖塔 2》，选择［管理］→［浏览本地文件］，打开游戏安装目录。
@@ -110,6 +115,11 @@ The resulting plan shows action dependencies between players:
 ### Download & Installation
 
 Subscribe on the [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3846346247) or install manually from GitHub. Workshop updates are subject to Steam review.
+
+- **Standard** `CoopSolver-<version>.zip` matches the Workshop edition.
+- **Mod Support** `CoopSolver-<version>-ModSupport.zip` is available only on GitHub. It includes the standard features and experimental support for some gameplay mods. When this fallback is active, search is slower and optimality proofs are unavailable.
+
+**Install only one edition.** Before installing manually, close the game, unsubscribe from CoopSolver on the Workshop and move any existing `mods/CoopSolver` folder outside the game directory. Keep RitsuLib installed.
 
 Currently supported game versions: **Windows 0.111.1 / public-beta 0.115.x**
 
