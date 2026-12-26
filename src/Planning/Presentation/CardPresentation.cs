@@ -117,8 +117,8 @@ internal static class CardPresentation
         }
 
 
-        if(choice.Timing!=null)return broadIndex;
         if(choice.Options!=null && choice.RequestedMinimum.HasValue)return keyIndex;
+        if(choice.Timing!=null)return broadIndex;
         if(keyIndex==broadIndex || broadIndex<0)return keyIndex;
         if(keyIndex<0)return broadIndex;
         return -1;

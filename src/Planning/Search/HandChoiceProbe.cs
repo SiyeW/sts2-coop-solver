@@ -116,7 +116,7 @@ internal sealed class HandChoiceProbe
             else
             {
                 battle.RememberMenu(witness,line);
-                if(before!=null)battle.PublishLive(before,seed);
+                if(before!=null)battle.PublishLive(before,seed,line,root);
             }
         },true);
     }

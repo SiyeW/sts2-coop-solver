@@ -222,6 +222,15 @@ internal static class SearchWorkerEntry
                 var bound=FindLayout(id,command);
                 layout=bound.Layout;
                 var bundle=bound.Root;
+
+
+                if(layout!=null && bundle.RootCold?.Team is {} live &&
+                    layout.Graph.MatchLiveTeam(live) is {} retained)
+                {
+                    var current=bundle.RootState;
+                    var resolved=retained.ReadForSearch(ref current,out var aux);
+                    bundle=new(resolved,current,aux);
+                }
                 var root=Hot.CombatRootSnapshot.FromWire(command.Root,bundle);
                 var names=Hot.SolverDisplayNames.FromWire(command.Names);
                 var reader=layout?.Graph.Open();
@@ -259,6 +268,8 @@ internal static class SearchWorkerEntry
                     Interlocked.Exchange(ref transitions,count);
                     long now=Stopwatch.GetTimestamp();
                     if(lastFrame!=0 && Stopwatch.GetElapsedTime(lastFrame,now).TotalMilliseconds<100)return;
+
+                    if(lastFrame==0 && count<=(reader?.ReusedCalls??0) && (reader?.InheritedTransitions??0)==0)return;
                     lastFrame=now;
                     Send(new("progress",id,Work:CurrentWork(),Footprints:Footprints()));
                 }

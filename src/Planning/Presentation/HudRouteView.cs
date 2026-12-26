@@ -306,7 +306,7 @@ internal sealed class HudRouteView
     }
 
     internal static string[] WaitFields(HudGraphAction[] waits,HudPlan? plan)
-        =>HudRouteProjection.WaitFields(waits.Select(action=>new HudRouteProjection.Source(action.Step,action.Seat,action.Caption(plan))));
+        =>HudRouteProjection.WaitFields(waits.Select(action=>HudRouteProjection.Source.FromAction(action,plan)));
 
     private static HBoxContainer TextFields(Color ink,bool small,params string[] fields)
     {
@@ -440,7 +440,7 @@ internal sealed class HudRouteView
             foreach(var hint in hints)
             {
                 if(hint.Text.Length==0 || (uint)hint.Seat>=(uint)menu.Party.Length ||
-                    OwnOnly && menu.Party[hint.Seat].Id!=potionViewer)continue;
+                    OwnOnly && !originalOrderOnly && menu.Party[hint.Seat].Id!=potionViewer)continue;
                 var (row,badge)=AddSeatRow(menu.Party,hint.Seat+1,stripe++%2==0);
                 if(menu.Party.Length==1 && menu.Prompts.Any(p=>p.Contract?.Timing=="PlayerTurnStart"))
                     row.GetParent().SetMeta("turnStartRound",menu.Round);
@@ -506,7 +506,7 @@ internal sealed class HudRouteView
             yield return false;
         }
         var report=lastPlan?.Rounds?.FirstOrDefault(r=>r.Round==selected);
-        if(!ReviewingHistory && !OwnOnly && report is {IncludesBlockDamage:true,StepDamage:null,Damage:not null})
+        if(!ReviewingHistory && (!OwnOnly || originalOrderOnly) && report is {IncludesBlockDamage:true,StepDamage:null,Damage:not null})
         {
             int unlisted=report.Damage.Sum()-(report.CardDamage?.Values.Sum()??0);
             if(unlisted>0)RowOutput.AddChild(TextFields(HudTypography.Damage,false,Ui.Text("ui.076"),Ui.Text("ui.077",unlisted)));

@@ -53,6 +53,15 @@ internal static partial class Ui
         ["开局搜索出错："]="status.039",
         ["实战搜索出错："]="status.040",
         ["自动打牌已停止："]="status.041",
+        ["原生搜索启动失败，请查看游戏日志"]="notice.mod_start",
+        ["原生试算与当前战斗不一致，已停止推荐"]="notice.mod_stopped",
+        ["原生试算无法恢复本场操作记录，请重新载入战斗"]="notice.mod_restart",
+        ["实战偏离原路线"]="ui.058",
+        ["选牌已变化"]="notice.pick_changed",
+        ["当前盘面没有已核实的路线"]="extra.no_verified",
+        ["当前推荐无法按原战损和用药继续"]="notice.play_cost",
+        ["需要使用计划外的药水"]="notice.play_potion",
+        ["动作或路线复核超时"]="notice.play_timeout",
         ["检测到其他操作"]="status.042",
         ["扣血超过起始路线"]="status.043",
         ["无法核实当前局面"]="status.044",
@@ -85,6 +94,7 @@ internal static partial class Ui
         ["主机已关闭广播"]="extra.host_disabled",
         ["已验证队友动作的换序 · 正在核对盘面"]="extra.reordered_verified",
         ["正在核对选牌后的余线"]="extra.checking_after_choice",
+        ["提前结束回合，正在复核余线"]="extra.early_end",
         ["提前结束回合 · 正在复核余线"]="extra.early_end",
         ["本机旧路线未清除："]="extra.old_routes_not_removed",
         ["本机路线读取失败："]="notice.routes_read_failed",
@@ -135,7 +145,7 @@ internal static partial class Ui
     private static readonly Regex legacyGraphError=new(@"^第(?<round>\d+)回合(?<status>(?:路线图|分列图)生成失败|仅支持原顺序)：(?<reason>.*)$",
         RegexOptions.Compiled|RegexOptions.Singleline);
     private static readonly Regex graphStepFailure=new(
-        @"^(?:原路线未通过复[算核]|无法恢复该回合起点)：#(?<step>\d+) P(?<seat>\d+) (?<move>.+?) · (?<cause>.*)$",
+        @"^(?:原路线未通过复[算核]|无法恢复该回合起点)：#(?<step>\d+) P(?<seat>\d+) (?<move>.+?)(?:，| · )(?<cause>.*)$",
         RegexOptions.Compiled|RegexOptions.Singleline);
     private static readonly Regex graphEffectState=new(
         @"facts-unavailable:(?<cause>missing-captured-power-state|unqualified-internal-power-state|unqualified-field):(?<type>[\w.]+)",
@@ -148,6 +158,13 @@ internal static partial class Ui
             separator>=0 && raw.AsSpan(separator+1).TrimStart().StartsWith("compact:replay:",StringComparison.Ordinal);
     }
 
+    internal static bool IsInformation(string raw)=>
+        IsRouteVerificationNotice(raw) ||
+        raw is "计算已暂停" or "手动暂停" or "搜索因内存回收不足而停滞" or
+            "主机已关闭广播" or "提前结束回合，正在复核余线" or "提前结束回合 · 正在复核余线" or
+            "已验证队友动作的换序 · 正在核对盘面" or "正在核对选牌后的余线" or
+            "自动打牌已停止：检测到其他操作" or "自动打牌已停止：实战偏离原路线";
+
     internal static string Warning(string raw)
     {
         const string legacyHoverSuffix="悬停查看详情。";
@@ -155,6 +172,8 @@ internal static partial class Ui
             raw=raw[..^legacyHoverSuffix.Length].TrimEnd();
         if(raw=="内存已达到搜索上限，计算暂停。")return "";
         if(IsRouteVerificationNotice(raw))return Text("compact.error.replay");
+        if(raw.StartsWith("compact:",StringComparison.Ordinal))return Text("compact.error.title",CompactWarning(raw));
+        if(legacyStatuses.TryGetValue(raw,out var exact))return WarningTitle(Text(exact));
         var graph=legacyGraphError.Match(raw);
         if(graph.Success)
         {
@@ -162,7 +181,7 @@ internal static partial class Ui
             string rawReason=graph.Groups["reason"].Value.Trim();
             const string missingEndpoint="原路线终点缺少可比较的盘面";
             if(rawReason.StartsWith(missingEndpoint,StringComparison.Ordinal))
-                rawReason=rawReason[missingEndpoint.Length..].Trim().TrimStart('·','：',':').TrimStart();
+                rawReason=rawReason[missingEndpoint.Length..].Trim().TrimStart('·','，','：',':').TrimStart();
             var step=graphStepFailure.Match(rawReason);
             string rawCause=step.Success?step.Groups["cause"].Value.Trim():rawReason;
             if(rawCause is "无法复算原行动顺序" or "无法复核原行动顺序")rawCause="";
@@ -237,8 +256,10 @@ internal static partial class Ui
                     if((subject=EffectTitle(table,entry+".title"))!=null)break;
             }
         }
+        if(kind is not ("effect" or "action" or "capacity" or "position"))
+            return WarningTitle(Text("status.054"));
         string caption=Text("compact.error."+kind);
-        return subject==null?caption:WarningPunctuation(caption+" · "+subject);
+        return subject==null?caption:caption+CaptionSeparator+subject;
     }
 
     private static string? RouteEffectName(string details)
@@ -281,19 +302,20 @@ internal static partial class Ui
         if(!match.Success || match.Length!=raw.Length)return null;
         string type=match.Groups["type"].Value.Split('.')[^1];
         string cause=match.Groups["cause"].Value;
-        if(cause=="unqualified-field")return Text("notice.graph_state_type",type);
+        if(cause=="unqualified-field")return Text("notice.graph_unknown_cause");
         var power=MegaCrit.Sts2.Core.Models.ModelDb.All.OfType<MegaCrit.Sts2.Core.Models.PowerModel>()
             .FirstOrDefault(model=>model.GetType().Name==type);
         key=cause=="missing-captured-power-state"?"notice.graph_power_state_missing":"notice.graph_power_state_unverified";
-        return Text(key,power?.Title.GetFormattedText() is {Length:>0} name?name:type);
+        return power?.Title.GetFormattedText() is {Length:>0} name?Text(key,name):Text("notice.graph_unknown_cause");
     }
 
-    private static string WarningPunctuation(string text)=>text.Replace(" · ",Language switch
+    private static string WarningPunctuation(string text)=>text.Replace(" · ",CaptionSeparator,StringComparison.Ordinal);
+    private static string CaptionSeparator=>Language switch
     {
         "zhs" or "zht" or "jpn"=>"：",
         "fra"=>" : ",
         _=>": "
-    },StringComparison.Ordinal);
+    };
 
     private static string WarningTitle(string text)=>text.TrimEnd().TrimEnd(':','：').TrimEnd();
 

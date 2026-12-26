@@ -47,8 +47,13 @@ internal sealed class OpeningChoiceProbe
     private Publication? publication;
     private Display? restored,preview;
     internal VerifiedOpening? VerifiedRoute=>Volatile.Read(ref publication)?.Verified;
-    internal Display? CurrentDisplay=>Volatile.Read(ref publication)?.Display ??
-        Volatile.Read(ref restored) ?? Volatile.Read(ref preview);
+    internal Display? ReadDisplay(out VerifiedOpening? verified)
+    {
+        var current=Volatile.Read(ref publication);
+        verified=current?.Verified;
+        return current?.Display ?? Volatile.Read(ref restored) ?? Volatile.Read(ref preview);
+    }
+    internal Display? CurrentDisplay=>ReadDisplay(out _);
     internal bool Finished=>finished && !cancelled;
     internal string? Error {get;private set;}
 

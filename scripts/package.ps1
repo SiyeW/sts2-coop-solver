@@ -6,6 +6,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
 $info = Get-Content -Raw -LiteralPath (Join-Path $BuildDir 'build-info.json') | ConvertFrom-Json
+if ($info.localNativePreview -ne $false) { throw "Expected a checked release build. Rebuild without -LocalNativePreview." }
 if ($info.gameVersion -notmatch '^v?0\.115\.') { throw "Expected a v0.115 build at $BuildDir." }
 if ($info.stableVersion -notmatch '^v?0\.111\.1$') { throw 'Rebuild with -StableGameData before packaging.' }
 if (!$OutputDir) { $OutputDir = Join-Path $project 'work/dist' }

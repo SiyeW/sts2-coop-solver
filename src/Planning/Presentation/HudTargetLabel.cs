@@ -19,7 +19,8 @@ internal sealed record HudTargetLabel(string? Prefix,string Name,int Seat=0)
         {
             var players=party??plan?.Party;
             string playerName=players?.ElementAtOrDefault(seat-1)?.Name??"";
-            return new($"P{seat}",playerName,seat);
+            string prefix=$"P{seat}";
+            return new(prefix,playerName==prefix?"":playerName,seat);
         }
 
         if(target is { } known)

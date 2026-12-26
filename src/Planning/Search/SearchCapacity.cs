@@ -68,6 +68,13 @@ internal static class SearchCapacity
     private static int openingPercent=DefaultOpeningPercent;
     internal static int LiveOpeningPercent {get;private set;}=DefaultOpeningPercent;
     internal static int OpeningPercent=>Volatile.Read(ref openingPercent);
+    internal static bool SerialPartyMoves {get;private set;}
+    internal static void SetSerialPartyMoves(bool enabled)
+    {
+        SerialPartyMoves=enabled;
+        var cfg=new Godot.ConfigFile();cfg.Load("user://coop-solver-window.cfg");
+        cfg.SetValue("hud","serial_party_moves",enabled);cfg.Save("user://coop-solver-window.cfg");
+    }
     private static volatile bool keepEqualRecommendations;
     internal static bool KeepEqualRecommendations=>keepEqualRecommendations;
 
@@ -96,6 +103,7 @@ internal static class SearchCapacity
             if(mb is >0 and <MinimumLimitMb)mb=MinimumLimitMb;
             Volatile.Write(ref memoryLimitMb,memoryLimits.Contains(mb)?mb:DefaultLimitMb);
             Limit=cfg.GetValue("search","cores",DefaultCores).AsInt32();
+            SerialPartyMoves=cfg.GetValue("hud","serial_party_moves",false).AsBool();
             keepEqualRecommendations=cfg.GetValue("search","keep_equal_recommendations",false).AsBool();
             openingPercent=Math.Clamp(cfg.GetValue("search","opening_percent",DefaultOpeningPercent).AsInt32(),0,100);
             LiveOpeningPercent=openingPercent<100?openingPercent:Math.Clamp(

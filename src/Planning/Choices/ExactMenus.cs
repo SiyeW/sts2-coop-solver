@@ -124,10 +124,11 @@ internal sealed class ExactMenus : IDisposable
         var actor=options.FirstOrDefault()?.Preview.Owner??owner;
         if(actor!=null)
         {
+            var menu=KernelChoice.MenuTokens(options);
             var choice=new KernelChoice(actor.NetId,request.SourceId,request.Effect.ToString(),request.SourcePile,
-                request.ContextId,min,max,tokens.Select(t=>new KernelChoiceCard(t.CardId,t.UpgradeLevel,t.StateKey,t.OptionOccurrence)).ToArray())
+                request.ContextId,min,max,KernelChoice.SelectedTokens(menu,tokens))
             {
-                Options=KernelChoice.MenuTokens(options),
+                Options=menu,
                 RequestedMinimum=spec.MinCount,RequestedMaximum=spec.MaxCount,MenuSource=request.MenuSource,Timing=request.Timing.ToString()
             };
             ChoiceLayout.Record(spec,choice.Options);

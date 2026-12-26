@@ -1,0 +1,10 @@
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.CardEventHistory.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.CardEventHistory.cs
+@@ -163,4 +163,7 @@
+         switch (preview)
+         {
++            case Midnight midnight:
++                midnight.EnergyCost.AddThisCombat(-CombatExhausts);
++                break;
+             case BansheesCry bansheesCry:
+             {

@@ -1,0 +1,26 @@
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.ReactiveRelics.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.ReactiveRelics.cs
+@@ -253,5 +253,6 @@
+         foreach (RelicModel relic in Players
+                      .SelectMany(RelicsOf)
+-                     .Where(relic => !relic.IsMelted && participants.Contains(relic.Owner.Creature)))
++                     .Where(relic => !relic.IsMelted && participants.Contains(relic.Owner.Creature)
++                         && simulator.State.GetCreature(relic.Owner.Creature).IsAlive))
+         {
+             switch (relic)
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs
+@@ -1790,5 +1790,5 @@
+ 
+             case HotPowerId.StranglePower:
+-                if (args.ActorSlot == 0 && ownerSlot >= 3 && amount > 0)
++                if (args.ActorSlot == 0 && ownerSlot >= 3 && s.Powers[powerIdx].ApplierSlot == args.ActorSlot && amount > 0)
+                     LatchCardPlayAmount(ref s.Powers[powerIdx], amount);
+                 break;
+@@ -2041,5 +2041,5 @@
+             case HotPowerId.StranglePower:
+             {
+-                if (args.ActorSlot == 0 && ownerSlot >= 3)
++                if (args.ActorSlot == 0 && ownerSlot >= 3 && s.Powers[powerIdx].ApplierSlot == args.ActorSlot)
+                 {
+                     int snapAmt = ConsumeCardPlayAmount(ref s.Powers[powerIdx]);

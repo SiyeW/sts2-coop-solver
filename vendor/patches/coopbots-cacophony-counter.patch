@@ -1,0 +1,33 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/PlanReplayState.Powers.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Contracts/PlanReplayState.Powers.cs
+@@ -29,5 +29,5 @@
+     private readonly record struct Power(string Id, Participant Owner, Participant Applier,
+         Participant Target, int Amount, int StartAmount, bool SkipDuration,long StolenDeckIdentity,
+-        int PlatingDecrement, ulong CoveredSeats, int? SurroundedFacing);
++        int PlatingDecrement, ulong CoveredSeats, int? SurroundedFacing, int DrawsLeft);
+ 
+     private static readonly Comparer<Power> PowerOrder = Comparer<Power>.Create(static (a, b) =>
+@@ -115,5 +115,6 @@
+                 def.PowerId==HotPowerId.PlatingPower?Math.Max(1,power.Aux0):0,
+                 def.PowerId==HotPowerId.InterceptPower?HotCombatEngine.ReadCoverMask(in power):0,
+-                def.PowerId == HotPowerId.SurroundedPower ? (power.Aux0 == 1 ? 1 : 0) : null));
++                def.PowerId == HotPowerId.SurroundedPower ? (power.Aux0 == 1 ? 1 : 0) : null,
++                def.PowerId == HotPowerId.CacophonyPower ? power.Aux0 : 0));
+         }
+     }
+@@ -143,5 +144,7 @@
+                 power is PlatingPower plating?plating.DynamicVars["Decrement"].IntValue:0,
+                 power is InterceptPower intercept?combat.GetInterceptState(intercept, writable: false).Seats:0,
+-                power is SurroundedPower surrounded ? (int)PowerPredictionStateSupport.SurroundedFacing(session.Simulator, surrounded) : null));
++                power is SurroundedPower surrounded ? (int)PowerPredictionStateSupport.SurroundedFacing(session.Simulator, surrounded) : null,
++                power is CacophonyPower song ? session.Simulator.StateStore.Peek(song, static p =>
++                    new CoopBots.Kernel.Vendor.Engine.InCombat.Mirrors.Hooks.Card.CacophonyPredictionState(p)).CardsDrawn : 0));
+         }
+ 
+@@ -155,4 +158,6 @@
+             if (expected.StolenDeckIdentity!=observed.StolenDeckIdentity)
+                 return $"power {expected.Id} stolen card";
++            if (expected.Id == observed.Id && expected.DrawsLeft != observed.DrawsLeft)
++                return $"power {expected.Id} draws left ({expected.DrawsLeft}/{observed.DrawsLeft})";
+             if (expected != observed)
+                 return $"power {expected}/{observed}";

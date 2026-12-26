@@ -113,7 +113,7 @@ internal sealed class RouteDependencySession
         return value!;
     }
 
-    internal IEnumerable<bool> RequestSteps(int number,int actionBudget,Action<Entry> complete)
+    internal IEnumerable<bool> RequestSteps(int number,int actionBudget,Action<Entry> complete,Action<int>? progress=null)
     {
         if(analyzed.TryGetValue(number,out var ready)){complete(ready with {PrefixActions=0});yield break;}
         var round=Rounds.First(r=>r.Number==number);
@@ -131,7 +131,7 @@ internal sealed class RouteDependencySession
             var action=route.Steps[index];
             int seat=Array.FindIndex(root.Party.ToArray(),player=>player.NetId==action.Player.NetId)+1;
             string move=action.Card?.Id.Entry??action.Potion?.Id.Entry??"结束回合";
-            return $"#{index+1} P{seat} {move} · {reason}";
+            return $"#{index+1} P{seat} {move}，{reason}";
         }
         for(int i=start;i<round.Start;i++)
         {
@@ -157,7 +157,7 @@ internal sealed class RouteDependencySession
         }
         foreach(var tick in RouteDependencies.AnalyzeSteps(state,actions,recipes,actionBudget,result=>
             complete(analyzed[number]=WithTransition(round,result,spent) with {ReusedOriginal=original!=null,Start=state}),
-            round.Transition.HasValue?SettleRound:null,original?.Original))yield return tick;
+            round.Transition.HasValue?SettleRound:null,original?.Original,progress))yield return tick;
     }
 
     private Entry WithTransition(Round round,RouteDependencies.Result graph,int spent)

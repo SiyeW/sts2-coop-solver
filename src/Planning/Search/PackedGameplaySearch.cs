@@ -439,7 +439,7 @@ internal sealed class PackedGameplaySearch
                 Interlocked.Exchange(ref expanded,metrics.Expanded);
                 var work=new Work(Math.Max(0,metrics.Transitions-metrics.Reused),metrics.Reused,metrics.Inherited);
                 if(message.Result!=null)publishedWork.AddOrUpdate(message.Result,work);
-                PublishWork(work);
+                PublishWork(work,message.Kind=="done");
                 if(metrics.Lookahead>lookahead)
                 {
                     tracking.CountLookahead((int)Math.Min(int.MaxValue,metrics.Lookahead-lookahead));
@@ -492,7 +492,7 @@ internal sealed class PackedGameplaySearch
         },token);
     }
 
-    private void PublishWork(Work work)
+    private void PublishWork(Work work,bool completed)
     {
 
 
@@ -504,7 +504,10 @@ internal sealed class PackedGameplaySearch
                 InheritedTransitions=Math.Max(work.InheritedTransitions,previous.InheritedTransitions)
             };
         Volatile.Write(ref latestWork,work);
-        publishPacked(work.NewTransitions,work.InheritedTransitions);
+
+
+        if(completed || work.NewTransitions>0 || work.InheritedTransitions>0)
+            publishPacked(work.NewTransitions,work.InheritedTransitions);
     }
 
     internal Work CountWork(Hot.SolverResult result)

@@ -14,6 +14,38 @@ internal sealed class SearchWarnings
     private (string Caption,bool IsWarning)[] shown=Array.Empty<(string,bool)>();
     private (HudFrame Frame,string? Status,string? GraphStatus,string Language)? lastInput;
 
+    private Label? notice;
+    private PanelContainer? expansion;
+
+    internal void HideExpansion()
+    {
+        if(expansion==null)return;
+        expansion.Hide();expansion.QueueFree();expansion=null;
+        if(notice!=null)notice.Modulate=Colors.White;
+    }
+
+    internal void UpdateHover(Control overlay,Vector2 mouse,bool active)
+    {
+        if(!active || notice==null || !Panel.IsVisibleInTree()){HideExpansion();return;}
+        var local=overlay.GetGlobalTransform().AffineInverse();
+        var rect=local*notice.GetGlobalRect();
+        if(!rect.HasPoint(mouse) || !(local*Panel.GetGlobalRect()).HasPoint(mouse)){HideExpansion();return;}
+        float width=Mathf.Ceil(notice.GetThemeFont("font").GetStringSize(notice.Text,
+            fontSize:notice.GetThemeFontSize("font_size")).X);
+        if(width<=rect.Size.X){HideExpansion();return;}
+        if(expansion==null)
+        {
+            expansion=new PanelContainer{Name="HudExpandedNotice",ZIndex=10,MouseFilter=Control.MouseFilterEnum.Ignore};
+            expansion.AddThemeStyleboxOverride("panel",HudSurface.Box("#151e24","",0,0));
+            var full=CombatHud.Caption(notice.Text,HudTypography.Ink,small:true);
+            full.ClipText=true;
+            expansion.AddChild(full);
+            overlay.AddChild(expansion);
+            notice.Modulate=Colors.Transparent;
+        }
+        HudDependencyView.PlaceExpansion(overlay,expansion,rect,width+2);
+    }
+
     internal SearchWarnings()
     {
         Panel.AddChild(rows);
@@ -46,12 +78,17 @@ internal sealed class SearchWarnings
         void Add(string? text,bool isWarning=true)
         {
             if(string.IsNullOrWhiteSpace(text))return;
+            if(text.Trim() is "计算中" or "正在计算" or "搜索中" or "正在搜索当前盘面")return;
             string caption=isWarning?Ui.Warning(text.Trim()):text.Trim();
-            if(isWarning && Ui.IsRouteVerificationNotice(text))isWarning=false;
-            if(caption.Length!=0 && !messages.Any(message=>message.Caption==caption))messages.Add((caption,isWarning));
+            if(isWarning && Ui.IsInformation(text.Trim()))isWarning=false;
+            if(caption.Length==0)return;
+            int index=messages.FindIndex(message=>message.Caption==caption);
+            if(index<0)messages.Add((caption,isWarning));
+            else if(isWarning)messages[index]=(caption,true);
         }
         if(!frame.Hidden)
         {
+            if(frame.NativeSearch)Add(Ui.Text("notice.native_search"),false);
             if(frame.Warnings!=null)foreach(var item in frame.Warnings)Add(item);
             if(frame.SearchError!=null)Add((frame.Live?"实战搜索出错：":"开局搜索出错：")+frame.SearchError);
             if(!frame.Running)Add(frame.PauseReason);
@@ -70,6 +107,7 @@ internal sealed class SearchWarnings
         }
         Panel.Visible=messages.Count>0;
         if(messages.SequenceEqual(shown))return;
+        HideExpansion();notice=null;
         shown=messages.ToArray();
         foreach(var child in rows.GetChildren()){rows.RemoveChild(child);child.QueueFree();}
         foreach(var (caption,isWarning) in shown)
@@ -79,7 +117,13 @@ internal sealed class SearchWarnings
                 row.AddChild(new TextureRect{Texture=HudIcons.Warning,Modulate=red,StretchMode=TextureRect.StretchModeEnum.KeepCentered,
                     SizeFlagsVertical=Control.SizeFlags.ShrinkBegin,CustomMinimumSize=new(20,22),MouseFilter=Control.MouseFilterEnum.Ignore});
             var label=CombatHud.Caption(caption,isWarning?red:HudTypography.Ink,small:true);
-            label.AutowrapMode=TextServer.AutowrapMode.WordSmart;
+            if(frame.NativeSearch && !isWarning && caption==Ui.Text("notice.native_search"))
+            {
+                notice=label;
+                label.ClipText=true;
+                label.TextOverrunBehavior=TextServer.OverrunBehavior.TrimEllipsis;
+            }
+            else label.AutowrapMode=TextServer.AutowrapMode.WordSmart;
             label.SizeFlagsHorizontal=Control.SizeFlags.ExpandFill;
             row.AddChild(label);rows.AddChild(row);
         }
