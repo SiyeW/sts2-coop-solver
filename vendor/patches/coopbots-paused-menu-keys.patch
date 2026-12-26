@@ -1,0 +1,29 @@
+--- a/src/CoopBots.Kernel/Vendor/Prediction/TurnStartChoiceSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/TurnStartChoiceSupport.cs
+@@ -20,7 +20,12 @@
+     string ContextId = "",
+     PlanChoiceTiming Timing = PlanChoiceTiming.Action,
+     string? MenuSource = null,
+-    Player? Owner = null);
++    Player? Owner = null)
++{
++    // A suspended player-start menu precedes the shared side-start hooks.
++    // These keys travel with the option order across a continuation fork.
++    internal string[]? PausedOptionKeys { get; init; }
++}
+ 
+ internal sealed class InvalidPlannedChoiceBranchException(string message)
+     : InvalidOperationException(message);
+@@ -327,6 +332,12 @@
+                     + $"count={request.Count} spec={(request.Spec is null ? "null" : "set")} "
+                     + $"cursor={(cursor is null ? "null" : "present")} "
+                     + $"owner={player.NetId} hand={simulator.State.GetPlayerCombatState(player).Hand.Cards.Count}");
++                if (request.Timing == PlanChoiceTiming.PlayerTurnStart && request.PausedOptionKeys == null)
++                    request = request with
++                    {
++                        PausedOptionKeys = spec.Options.Select(c =>
++                            ReferenceHot.HotImportSupport.FormatLiveChoiceCardKey(c.Preview)).ToArray()
++                    };
+                 combat.SetPendingTurnStartChoice(request);
+                 simulator.CaptureExecutionChoice(new SimulatedCombatState.TurnSelectionExecutionFrame(player, request));
+             }

@@ -1,0 +1,45 @@
+--- a/src/CoopBots.Kernel/KernelSession.cs
++++ b/src/CoopBots.Kernel/KernelSession.cs
+@@ -14,6 +14,17 @@
+ 
+ public sealed partial class KernelSession
+ {
++    // Main thread only. Populate the same immutable templates as demand import.
++    public static IEnumerable<bool> PrepareCardTemplates()
++    {
++        foreach (var card in ModelDb.AllCards)
++        {
++            if (card.IsCanonical && card.GetType().Assembly == typeof(CardModel).Assembly)
++                ReferenceHot.HotRootBuilder.PrepareTemplate(card);
++            yield return true;
++        }
++    }
++
+     public static long LiveRevision => KernelIsolation.LiveRevision;
+ 
+     /// <summary>
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotRootBuilder.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotRootBuilder.cs
+@@ -2359,6 +2359,8 @@
+     // =========================================================================
+     // Per-root BuilderContext
+     // =========================================================================
++    internal static void PrepareTemplate(CardModel card) => BuilderContext.PrepareTemplate(card);
++
+     private sealed class BuilderContext
+     {
+         public readonly List<HotCardDef> Cards = [];
+@@ -2825,6 +2827,13 @@
+             return variantId;
+         }
+ 
++        internal static void PrepareTemplate(CardModel sample)
++        {
++            string entry = sample.Id.Entry;
++            if (!CanonicalCardCache.ContainsKey(entry))
++                CanonicalCardCache.TryAdd(entry, BuildCanonicalCardTemplate(sample));
++        }
++
+         public ushort EnsureCanonicalCardDef(CardModel sample)
+         {
+             string entry = sample.Id.Entry;

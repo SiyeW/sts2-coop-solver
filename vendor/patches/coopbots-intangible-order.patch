@@ -1,0 +1,32 @@
+--- a/src/CoopBots.Kernel/Vendor/Prediction/CorePowerSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/CorePowerSupport.cs
+@@ -597,3 +597,3 @@
+-        TickDurations(combat);
++        TickDurations(combat, intangibleAlreadyProcessed: true);
+         return HookMirrors.AfterSideTurnEndLate(simulator, CombatSide.Enemy, enemies);
+     }
+@@ -763,5 +763,5 @@
+     }
+ 
+-    public static void TickDurations(SimulatedCombatState combat)
++    public static void TickDurations(SimulatedCombatState combat, bool intangibleAlreadyProcessed = false)
+     {
+         foreach (Creature creature in combat.Creatures)
+@@ -770,5 +770,5 @@
+             Tick<VulnerablePower>(combat, creature);
+             Tick<FrailPower>(combat, creature);
+-            Tick<IntangiblePower>(combat, creature);
++            if (!intangibleAlreadyProcessed) Tick<IntangiblePower>(combat, creature);
+             int noBlock = combat.GetAmount<NoBlockPower>(creature);
+             if (noBlock > 0)
+--- a/src/CoopBots.Kernel/Vendor/Prediction/EndTurnPowerSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/EndTurnPowerSupport.cs
+@@ -37,4 +37,8 @@
+                     combat.SetPowerAmount(power, 0);
+                     break;
++                // The damage cap may expire before a later end-of-turn damage effect.
++                case IntangiblePower when side == CombatSide.Enemy:
++                    combat.TickDuration<IntangiblePower>(owner);
++                    break;
+                 case ColossusPower when side == CombatSide.Enemy:
+                     combat.SetAmount<ColossusPower>(owner, power.Amount - 1);

@@ -6,6 +6,21 @@ from pathlib import Path
 import zipfile
 
 
+def phase_summary(windows):
+    """Inclusive totals, sorted separately by total and single-call duration."""
+    totals = {}
+    for window in windows:
+        for name, entry in (window or {}).items():
+            row = totals.setdefault(name, {})
+            for key, value in entry.items():
+                old = row.get(key, 0)
+                row[key] = max(old, value) if key == "maxMs" else old + value
+    def ranked(key):
+        return sorted(totals, key=lambda name: -totals[name][key])
+    return dict(byTotal={name: totals[name] for name in ranked("totalMs")},
+                byPeak=ranked("maxMs")) if totals else None
+
+
 def report(path, target=None):
     with zipfile.ZipFile(path) as data:
         events = [json.loads(line) for line in data.read("seat-1.jsonl").splitlines()]
@@ -52,7 +67,11 @@ def report(path, target=None):
                 gcPauseMs=round(sum(f[1] for f in frames), 2),
                 long100SolverMs=[round(f[2], 2) if f[2] is not None else None for f in long],
                 # CPU deltas are quantized by Windows. GC, wall and CPU overlap.
-                longFrames=[dict(frameMs=round(ms, 2), **{
+                phaseTotalsCompleteSearchWindows=phase_summary(
+                    e["detail"].get("phaseTotals") for e in samples
+                    if first <= timestamp(e) - e["detail"].get("elapsedMs", 0)/1000 and timestamp(e) <= end),
+                phaseTotalsLong100=phase_summary(info.get("phaseCalls") for _, _, _, info in long),
+                longFrames=[dict(frameMs=round(ms, 2), phaseCalls=info.get("phaseCalls"), **{
                     key: round(info[key], 2) for key in
                     ("solverMs", "solverCpuMs", "frameCpuMs", "gapMs", "drawMs", "gen2", "blockedSamples", "lockDelta", "mainAllocatedBytes")
                     if info.get(key) is not None}, pauseMs=round(gc, 2))

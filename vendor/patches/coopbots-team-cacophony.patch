@@ -39,10 +39,10 @@
 +            HotTeamState.ApplyToCardRecipient(ref s, ref cold, rules, scratch, seat, 0,
 +                static (ref CombatHotState owner, ref HotColdSidecar? side, HotRules local, HotExecScratch work, int _) =>
 +                {
-+                    ushort id = local.GetPowerDefId(HotPowerId.CacophonyPower);
++                    // Imported powers may have instance-specific variable defaults.
 +                    for (int p = 0; p < owner.PowerCount; p++)
 +                    {
-+                        if (owner.Powers[p].OwnerSlot != 0 || owner.Powers[p].PowerDefId != id) continue;
++                        if (owner.Powers[p].OwnerSlot != 0 || local.Powers[owner.Powers[p].PowerDefId].PowerId != HotPowerId.CacophonyPower) continue;
 +                        CountCacophonyDraw(ref owner, ref side, local, work, p, owner.Powers[p].Amount);
 +                        if (work.NeedsChoice || IsOverOrEnding(in owner)) break;
 +                    }

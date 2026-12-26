@@ -1,0 +1,32 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs
+@@ -6,4 +6,6 @@
+ internal sealed partial class HotTeamState
+ {
++    internal HotRules SpawnRules(int seat) => seats[seat].Rules;
++
+     internal bool TryAdvanceRound(HotExecScratch scratch, out HotTeamState next,
+         ReadOnlySpan<HotChoiceSelection> choices = default, ushort groupOffset = 0)
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs
+@@ -3486,9 +3486,15 @@
+         // STS2 0.114.0 Hook.AfterCreatureAddedToCombat -> CombatState.IterateHookListeners():
+         // Player relics (PhilosophersStone, FurCoat) run inside _allies BEFORE Modifiers -> RunModels -> Dominion.
+-        if (rules.HasRelic(HotRelicId.PhilosophersStone))
+-            HotCombatEngine.ApplyPowerById(ref s, ref cold, rules, scratch, newOwnerSlot, 0, HotPowerId.StrengthPower, 1);
+-
+-        if (rules.IsFurCoatActiveInCurrentRoom && rules.HasRelic(HotRelicId.FurCoat) && s.Enemies[newEnemySlot].Vital.CurrentHp > 1)
+-            s.Enemies[newEnemySlot].Vital.CurrentHp = 1;
++        // Spawn hooks visit each player's relics. The stone applies Strength without a creature source.
++        var team = s.TeamSize > 1 ? scratch.TeamEnemyTurn?.CurrentState ?? scratch.TeamActionState : null;
++        for (int seat = 0; seat < (team?.PlayerCount ?? 1); seat++)
++        {
++            var ownerRules = team?.SpawnRules(seat) ?? rules;
++            if (ownerRules.HasRelic(HotRelicId.PhilosophersStone))
++                HotCombatEngine.ApplyPowerById(ref s, ref cold, rules, scratch, newOwnerSlot, 0xFF, HotPowerId.StrengthPower, 1);
++
++            if (ownerRules.IsFurCoatActiveInCurrentRoom && ownerRules.HasRelic(HotRelicId.FurCoat) && s.Enemies[newEnemySlot].Vital.CurrentHp > 1)
++                s.Enemies[newEnemySlot].Vital.CurrentHp = 1;
++        }
+ 
+         if (rules.HasMurderousModifier)

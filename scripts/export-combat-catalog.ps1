@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$GameData,
-    [Parameter(Mandatory)][string]$Output
+    [Parameter(Mandatory)][string]$Output,
+    [switch]$Differential
 )
 
 $ErrorActionPreference = 'Stop'
@@ -58,7 +59,7 @@ function Read-Method($method) {
         }
     }
     $bytes = [Text.Encoding]::UTF8.GetBytes([string]::Join("`n", $lines))
-    [ordered]@{
+    $record = [ordered]@{
         name = $method.Name
         signature = $method.FullName
         virtual = $method.IsVirtual
@@ -70,13 +71,20 @@ function Read-Method($method) {
         strings = @($strings | Sort-Object)
         moveConstructors = @($moves)
     }
+    if ($Differential) {
+        $record.references = @([regex]::Matches([string]::Join(" ", $lines), 'MegaCrit\.Sts2\.Core\.Models\.(?:Cards|Potions|Powers|Relics|Orbs|Dread|Blitz|Enchantments|Afflictions)\.(?:Dominions\.)?\w+') | ForEach-Object Value | Sort-Object -Unique)
+        if ($method.Name -eq 'get_MultiplayerConstraint') { $record.constraint = $lines -join ' ' }
+    }
+    $record
 }
 
 try {
     $rows = foreach ($type in $module.GetTypes()) {
         if ($type.IsNested -or $type.IsInterface -or !$type.IsClass) { continue }
-        if ($type.Namespace -notmatch '^MegaCrit\.Sts2\.Core\.Models(?:\.(Cards|Potions|Relics|Powers|Monsters|Encounters|Enchantments|Afflictions|Orbs|Dread|Modifiers|Events)(?:\.Dominions)?)?$') { continue }
-        $kind = if ($Matches[1]) { $Matches[1] } else { 'Models' }
+        if ($Differential -and $type.FullName -match '^MegaCrit\.Sts2\.Core\.(Models\.Blitz\.|Entities\.Merchant\.Blitz|Map\.Blitz|Combat\.CombatManager$|Hooks\.Hook$|Commands\.\w+Cmd$|Runs\.RunState$)') {
+            $kind = if ($type.Name -like 'Blitz*') { 'Blitz' } else { 'Runtime' }
+        } elseif ($type.Namespace -notmatch '^MegaCrit\.Sts2\.Core\.Models(?:\.(Cards|Potions|Relics|Powers|Monsters|Encounters|Enchantments|Afflictions|Orbs|Dread|Modifiers|Events)(?:\.Dominions)?)?$') { continue }
+        else { $kind = if ($Matches[1]) { $Matches[1] } else { 'Models' } }
         [ordered]@{
             type = $type.FullName
             kind = $kind
@@ -88,7 +96,7 @@ try {
                 [ordered]@{ name = $_.Name; type = $_.FieldType.FullName; static = $_.IsStatic }
             })
             methods = @($type.Methods | Where-Object {
-                $_.IsVirtual -or $_.Name -match 'Move|Damage|Turn|Choose|Play|Combat|Potion'
+                $Differential -or $_.IsVirtual -or $_.Name -match 'Move|Damage|Turn|Choose|Play|Combat|Potion'
             } | ForEach-Object { Read-Method $_ })
         }
     }

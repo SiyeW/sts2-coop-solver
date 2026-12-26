@@ -1,0 +1,21 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
+@@ -287,13 +287,16 @@
+             var livePlayer = room.Players[i];
+             bool participates = livePlayer.Creature.IsAlive &&
+                 (extraTurn.Count == 0 || extraTurn.Contains(livePlayer));
++            // Inactive teammates stay in Start throughout someone else's extra turn.
++            if (!participates)
++                player.CombatFlags &= ~HotCombatFlags.PendingTurnSetup;
+             bool ready = manager.IsPlayerReadyToEndTurn(livePlayer);
+ #if COOPSOLVER_GAME_STABLE
+             // Stable clears readiness directly. The common team phase gate still
+             // rejects undo once everybody's end turn has settled.
+-            bool canUndo = ready && livePlayer.Creature.IsAlive;
++            bool canUndo = ready && participates;
+ #else
+-            bool canUndo = ready && manager.CanUnEndTurn(livePlayer);
++            bool canUndo = ready && participates && manager.CanUnEndTurn(livePlayer);
+ #endif
+             seats[i] = StoreSeat(root.Rules, ref player, root.RootCold,
+                 participates, ready, canUndo);

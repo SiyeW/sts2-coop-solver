@@ -1,0 +1,30 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs
+@@ -65,6 +65,27 @@
+         {
+             next = advanced;
+             return true;
++        }
++
++        // HappenedThisTurn expires for the whole party when any turn clock
++        // advances. Inactive seats skip the personal counter reset below.
++        Seat[]? clearedSeats = null;
++        for (int i = 0; i < PlayerCount; i++)
++        {
++            var prior = advanced.seats[i];
++            if (prior.Alive && (!extraTurn || extraSeats[i])) continue;
++            foreach (var hit in prior.PoweredHits)
++            {
++                if (hit.Count == 0) continue;
++                clearedSeats ??= (Seat[])advanced.seats.Clone();
++                clearedSeats[i] = prior with { PoweredHits = [] };
++                break;
++            }
++        }
++        if (clearedSeats != null)
++        {
++            advanced = (HotTeamState)advanced.MemberwiseClone();
++            advanced.seats = clearedSeats;
+         }
+ 
+         if (!TryStartParty(scratch, advanced, extraTurn, extraSeats, choices, ref consumed,

@@ -1194,16 +1194,6 @@
                  case HotCustomCardId.Prepared:
                  {
                      bool hasCard = TryFindSourceCard(in stateBefore, in probeState, action, sourceCardDefId, out HotCard played);
---- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRelics.cs
-+++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotRelics.cs
-@@ -762,6 +762,7 @@
-                     {
-                         HotCombatEngine.SetPendingGeneratedChoiceOptions(options[..rolled]);
-                         scratch.BeginChoiceGroup(HotChoiceGroupFlags.None);
-+                        scratch.BindOpeningMenu(in s, cold, rules, "TOOLBOX", 1, 1, options[..rolled]);
-                         if (!HotCombatEngine.RequestChoice(ref s, ref cold, scratch, HotChoiceKind.GeneratedCard, sourceCardDefId: 0, minCount: 1, maxCount: 1, out HotChoiceSelection sel))
-                             return;
-                         scratch.EndChoiceGroup(ref s, ref cold);
 --- a/src/CoopBots.Kernel/Vendor/Search/CardChoiceResolution.cs
 +++ b/src/CoopBots.Kernel/Vendor/Search/CardChoiceResolution.cs
 @@ -149,6 +149,21 @@
@@ -1413,21 +1403,7 @@
                      if (scratch.NeedsChoice)
 --- a/src/CoopBots.Kernel/Vendor/Prediction/TurnStartChoiceSupport.cs
 +++ b/src/CoopBots.Kernel/Vendor/Prediction/TurnStartChoiceSupport.cs
-@@ -20,7 +20,12 @@
-     string ContextId = "",
-     PlanChoiceTiming Timing = PlanChoiceTiming.Action,
-     string? MenuSource = null,
--    Player? Owner = null);
-+    Player? Owner = null)
-+{
-+    // A suspended player-start menu precedes the shared side-start hooks.
-+    // These keys travel with the option order across a continuation fork.
-+    internal string[]? PausedOptionKeys { get; init; }
-+}
- 
- internal sealed class InvalidPlannedChoiceBranchException(string message)
-     : InvalidOperationException(message);
-@@ -312,6 +317,23 @@
+@@ -317,6 +317,23 @@
          Player player, TurnStartChoiceCursor? cursor, TurnStartChoiceRequest request)
      {
          CardChoiceSpec spec = request.Spec!;
@@ -1451,19 +1427,6 @@
          if (cursor == null || !cursor.TryTake(request, out PlanCardChoice? choice))
          {
              if (!combat.HasPendingChoice)
-@@ -327,6 +349,12 @@
-                     + $"count={request.Count} spec={(request.Spec is null ? "null" : "set")} "
-                     + $"cursor={(cursor is null ? "null" : "present")} "
-                     + $"owner={player.NetId} hand={simulator.State.GetPlayerCombatState(player).Hand.Cards.Count}");
-+                if (request.Timing == PlanChoiceTiming.PlayerTurnStart && request.PausedOptionKeys == null)
-+                    request = request with
-+                    {
-+                        PausedOptionKeys = spec.Options.Select(c =>
-+                            ReferenceHot.HotImportSupport.FormatLiveChoiceCardKey(c.Preview)).ToArray()
-+                    };
-                 combat.SetPendingTurnStartChoice(request);
-                 simulator.CaptureExecutionChoice(new SimulatedCombatState.TurnSelectionExecutionFrame(player, request));
-             }
 --- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.ReactiveRelics.cs
 +++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.ReactiveRelics.cs
 @@ -186,7 +186,9 @@

@@ -1,0 +1,13 @@
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
+@@ -3135,5 +3135,10 @@
+             combat._performingEnemyMove = null;
+             if (combat._removeActingEnemyAfterMove)
++            {
+                 combat.RemoveCreature(enemy);
++                // Death hooks may have already run while the actor was
++                // still in the roster. Complete cleanup on actual removal.
++                combat.RemovePowersAfterDeath(enemy);
++            }
+             combat._removeActingEnemyAfterMove = false;
+         }

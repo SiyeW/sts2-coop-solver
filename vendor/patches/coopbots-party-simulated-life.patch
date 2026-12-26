@@ -1,0 +1,16 @@
+--- a/src/CoopBots.Kernel/Vendor/Prediction/CardEffectSpecRegistry.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/CardEffectSpecRegistry.cs
+@@ -294,5 +294,5 @@
+                 foreach (Creature ally in combat.GetTeammatesOf(ownerCreature))
+                 {
+-                    if (!ally.IsPlayer || !ally.IsAlive || ally.Player is not { } allyPlayer)
++                    if (!ally.IsPlayer || !simulator.State.GetCreature(ally).IsAlive || ally.Player is not { } allyPlayer)
+                         continue;
+                     simulator.GainEnergy(allyPlayer, card.DynamicVars.Energy.IntValue);
+@@ -325,5 +325,5 @@
+                 foreach (MegaCrit.Sts2.Core.Entities.Players.Player recipient in combat.Players)
+                 {
+-                    if (!recipient.Creature.IsAlive)
++                    if (!simulator.State.GetCreature(recipient.Creature).IsAlive)
+                         continue;
+                     simulator.CreateAndAddGeneratedCardsToCombat<Shiv>(

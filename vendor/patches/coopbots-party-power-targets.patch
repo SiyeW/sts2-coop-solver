@@ -1,0 +1,241 @@
+--- a/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs
+@@ -245,4 +245,8 @@
+         killedOwner = false;
+         var targets = partyTargets ?? new[] { player };
++        // Party damage skips fallen heroes. PowerCmd receives PlayerCreatures,
++        // including those still in the room after another player's turn begins.
++        var powerTargets = partyTargets != null && targets.Count < combat.Players.Count
++            ? combat.Players.Select(p => p.Creature).ToArray() : targets;
+         MonsterModel monster = move.Owner.Monster!;
+         string type = monster.GetType().Name;
+@@ -407,5 +411,5 @@
+                 return true;
+             case ("SludgeSpinner", "OIL_SPRAY_MOVE"):
+-                foreach (var partyTarget in targets)
++                foreach (var partyTarget in powerTargets)
+                     Debuff<WeakPower>(combat, partyTarget, 1, move.Owner);
+                 return true;
+@@ -414,9 +418,9 @@
+                 return true;
+             case ("Flyconid", "VULNERABLE_SPORES_MOVE"):
+-                foreach (var partyTarget in targets)
++                foreach (var partyTarget in powerTargets)
+                     Debuff<VulnerablePower>(combat, partyTarget, 2, move.Owner);
+                 return true;
+             case ("Flyconid", "FRAIL_SPORES_MOVE"):
+-                foreach (var partyTarget in targets)
++                foreach (var partyTarget in powerTargets)
+                     Debuff<FrailPower>(combat, partyTarget, 2, move.Owner);
+                 return true;
+@@ -425,5 +429,5 @@
+                 return true;
+             case ("FrogKnight", "TONGUE_LASH"):
+-                foreach (var partyTarget in targets)
++                foreach (var partyTarget in powerTargets)
+                     Debuff<FrailPower>(combat, partyTarget, 2, move.Owner);
+                 return true;
+@@ -439,5 +443,5 @@
+                 return true;
+             case ("GlobeHead", "SHOCKING_SLAP"):
+-                foreach (var partyTarget in targets)
++                foreach (var partyTarget in powerTargets)
+                     Debuff<FrailPower>(combat, partyTarget, 2, move.Owner);
+                 return true;
+@@ -446,5 +450,5 @@
+                 return true;
+             case ("BowlbugSilk", "TOXIC_SPIT_MOVE"):
+-                foreach (var partyTarget in targets)
++                foreach (var partyTarget in powerTargets)
+                     Debuff<WeakPower>(combat, partyTarget, 1, move.Owner);
+                 return true;
+@@ -453,5 +457,5 @@
+                 return true;
+             case ("HauntedShip", "HAUNT_MOVE"):
+-                foreach (var partyTarget in targets)
++                foreach (var partyTarget in powerTargets)
+                     Debuff<WeakPower>(combat, partyTarget, 3, move.Owner);
+                 foreach (var partyTarget in targets)
+@@ -486,9 +490,9 @@
+                 return true;
+             case ("KinPriest", "ORB_OF_FRAILTY_MOVE"):
+-                foreach (var partyTarget in targets)
++                foreach (var partyTarget in powerTargets)
+                     Debuff<FrailPower>(combat, partyTarget, 1, move.Owner);
+                 return true;
+             case ("KinPriest", "ORB_OF_WEAKNESS_MOVE"):
+-                foreach (var partyTarget in targets)
++                foreach (var partyTarget in powerTargets)
+                     Debuff<WeakPower>(combat, partyTarget, 1, move.Owner);
+                 return true;
+@@ -528,5 +532,5 @@
+                 return true;
+             case ("Mawler", "ROAR_MOVE"):
+-                foreach (var partyTarget in targets)
++                foreach (var partyTarget in powerTargets)
+                     Debuff<VulnerablePower>(combat, partyTarget, 3, move.Owner);
+                 return true;
+@@ -567,5 +571,5 @@
+                 return true;
+             case ("PunchConstruct", "FAST_PUNCH_MOVE"):
+-                foreach (var partyTarget in targets)
++                foreach (var partyTarget in powerTargets)
+                     Debuff<FrailPower>(combat, partyTarget, 1, move.Owner);
+                 return true;
+@@ -598,9 +602,9 @@
+                 return true;
+             case ("CorpseSlug", "GOOP_MOVE"):
+-                foreach (var partyTarget in targets)
++                foreach (var partyTarget in powerTargets)
+                     Debuff<FrailPower>(combat, partyTarget, combat.GetMonsterStaticInt(move.Owner, "GoopFrailAmt"), move.Owner);
+                 return true;
+             case ("SoulFysh", "SCREAM_MOVE"):
+-                foreach (var partyTarget in targets)
++                foreach (var partyTarget in powerTargets)
+                     Debuff<VulnerablePower>(combat, partyTarget, combat.GetMonsterStaticInt(move.Owner, "ScreamMoveAmount"), move.Owner);
+                 return true;
+@@ -634,5 +638,5 @@
+                 return true;
+             case ("Ovicopter", "TENDERIZER_MOVE"):
+-                foreach (var partyTarget in targets)
++                foreach (var partyTarget in powerTargets)
+                     Debuff<VulnerablePower>(combat, partyTarget, 2, move.Owner);
+                 return true;
+@@ -650,5 +654,5 @@
+                 return true;
+             case ("Stabbot", "STAB_MOVE"):
+-                foreach (var partyTarget in targets)
++                foreach (var partyTarget in powerTargets)
+                     Debuff<FrailPower>(combat, partyTarget, 1, move.Owner);
+                 return true;
+@@ -679,7 +683,7 @@
+                 return true;
+             case ("SoulNexus", "DRAIN_LIFE_MOVE"):
+-                foreach (var partyTarget in targets)
++                foreach (var partyTarget in powerTargets)
+                     Debuff<VulnerablePower>(combat, partyTarget, 2, move.Owner);
+-                foreach (var partyTarget in targets)
++                foreach (var partyTarget in powerTargets)
+                     Debuff<WeakPower>(combat, partyTarget, 2, move.Owner);
+                 return true;
+@@ -700,5 +704,5 @@
+                 return true;
+             case ("TerrorEel", "TERROR_MOVE"):
+-                foreach (var partyTarget in targets)
++                foreach (var partyTarget in powerTargets)
+                     Debuff<VulnerablePower>(combat, partyTarget, 99, move.Owner);
+                 return true;
+@@ -799,5 +803,5 @@
+                 return true;
+             case ("LouseProgenitor", "WEB_CANNON_MOVE"):
+-                foreach (var partyTarget in targets)
++                foreach (var partyTarget in powerTargets)
+                     Debuff<FrailPower>(combat, partyTarget, 2, move.Owner);
+                 return true;
+@@ -822,7 +826,7 @@
+                 return true;
+             case ("Crusher", "BUG_STING_MOVE"):
+-                foreach (var partyTarget in targets)
++                foreach (var partyTarget in powerTargets)
+                     Debuff<WeakPower>(combat, partyTarget, 2, move.Owner);
+-                foreach (var partyTarget in targets)
++                foreach (var partyTarget in powerTargets)
+                     Debuff<FrailPower>(combat, partyTarget, 2, move.Owner);
+                 return true;
+@@ -843,5 +847,5 @@
+                 return true;
+             case ("TrackerRubyRaider", "TRACK_MOVE"):
+-                foreach (var partyTarget in targets)
++                foreach (var partyTarget in powerTargets)
+                     Debuff<FrailPower>(combat, partyTarget, 2, move.Owner);
+                 return true;
+@@ -896,7 +900,7 @@
+                 return true;
+             case ("Axebot", "HAMMER_UPPERCUT_MOVE"):
+-                foreach (var partyTarget in targets)
++                foreach (var partyTarget in powerTargets)
+                     Debuff<WeakPower>(combat, partyTarget, 2, move.Owner);
+-                foreach (var partyTarget in targets)
++                foreach (var partyTarget in powerTargets)
+                     Debuff<FrailPower>(combat, partyTarget, 2, move.Owner);
+                 return true;
+@@ -966,5 +970,5 @@
+                 return true;
+             case ("FakeMerchantMonster", "THROW_RELIC_MOVE"):
+-                foreach (var partyTarget in targets)
++                foreach (var partyTarget in powerTargets)
+                     Debuff<FrailPower>(combat, partyTarget, 1, move.Owner);
+                 return true;
+@@ -974,5 +978,5 @@
+                 return true;
+             case ("FossilStalker", "TACKLE_MOVE"):
+-                foreach (var partyTarget in targets)
++                foreach (var partyTarget in powerTargets)
+                     Debuff<FrailPower>(combat, partyTarget, 1, move.Owner);
+                 return true;
+@@ -981,5 +985,5 @@
+                 return true;
+             case ("WaterfallGiant", "STOMP_MOVE"):
+-                foreach (var partyTarget in targets)
++                foreach (var partyTarget in powerTargets)
+                     Debuff<WeakPower>(combat, partyTarget, 1, move.Owner);
+                 ApplySteamBoost(combat, move.Owner);
+@@ -1018,5 +1022,5 @@
+             case ("DecimillipedeSegmentFront", "CONSTRICT_MOVE"):
+             case ("DecimillipedeSegmentMiddle", "CONSTRICT_MOVE"):
+-                foreach (var partyTarget in targets)
++                foreach (var partyTarget in powerTargets)
+                     Debuff<WeakPower>(combat, partyTarget, 1, move.Owner);
+                 return true;
+@@ -1031,5 +1035,5 @@
+             case ("GremlinMerc", "DOUBLE_SMASH_MOVE"):
+                 combat.RecordThievery(simulator, move.Owner);
+-                foreach (var partyTarget in targets)
++                foreach (var partyTarget in powerTargets)
+                     Debuff<WeakPower>(combat, partyTarget, 2, move.Owner);
+                 return true;
+@@ -1065,5 +1069,5 @@
+                 return true;
+             case ("TwoTailedRat", "SCREECH_MOVE"):
+-                foreach (var partyTarget in targets)
++                foreach (var partyTarget in powerTargets)
+                     Debuff<FrailPower>(combat, partyTarget, 1, move.Owner);
+                 return true;
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
+@@ -1762,4 +1762,6 @@
+         HotPowerId pid = def.PowerId;
+         if ((GetCreatureRef(ref s, ownerSlot).Flags & HotCreatureFlags.Alive) == 0 &&
++            !(ownerSlot == 0 && scratch?.TeamEnemyTurn != null && applierSlot >= 3 && !isCardSource &&
++              pid is HotPowerId.FrailPower or HotPowerId.WeakPower or HotPowerId.VulnerablePower) &&
+             !(ownerSlot == 0 && pid == HotPowerId.OneForAllPower && isCardSource &&
+               amount > 0 && HotPowerLink.IsRemote(applierSlot)))
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
+@@ -938,7 +938,6 @@
+     public void ApplyFromMonster<T>(Creature target, int amount, Creature applier) where T : PowerModel
+     {
+-        // The attack's target list predates damage settlement. A player can
+-        // go down before the monster applies the move's follow-up debuff.
+-        if (target.Player != null && _predictionState?.GetCreature(target).IsDead == true)
++        if (target.Player != null && _predictionState?.GetCreature(target).IsDead == true &&
++            typeof(T) != typeof(FrailPower) && typeof(T) != typeof(WeakPower) && typeof(T) != typeof(VulnerablePower))
+             return;
+ 
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs
+@@ -393,6 +393,5 @@
+             HotExecScratch scratch,byte dealer,HotPowerId power,int amount)
+         {
+-            if (state.seats[DriverSeat].Alive)
+-                HotCombatEngine.ApplyPowerById(ref active,ref cold,rules,scratch,0,dealer,power,amount);
++            HotCombatEngine.ApplyPowerById(ref active,ref cold,rules,scratch,0,dealer,power,amount);
+             if (scratch.NeedsChoice || !Update(DriverSeat,rules,ref active,cold))
+             {
+@@ -404,6 +403,4 @@
+             for(int seat=1;seat<state.PlayerCount;seat++)
+             {
+-                if (!state.seats[seat].Alive)
+-                    continue;
+                 var guestRules=state.Read(seat,ref guest,out var guestCold);
+                 var old=HotPiles.PushActiveRules(guestRules);

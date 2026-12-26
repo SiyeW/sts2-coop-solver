@@ -1,0 +1,151 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamRoundWorkspace.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamRoundWorkspace.cs
+@@ -147,20 +147,87 @@
+     // Only the immutable bytes may be shared. Each seat keeps its own
+     // sidecar, rules, counters and IDs. A collision or collection is a miss.
+     [ThreadStatic] private static byte[]? seatScratch;
+-    // Each thread appends immutable seat slices. Unlike graph edges, seats may
+-    // outlive a search (replay, cold state, continuation). Never overwrite or
+-    // pool a published page. The last slice owns its lifetime, not this cache.
+-    private readonly record struct SeatSlot(WeakReference<byte[]>? Page,int Offset,int Length);
++    // Slices hold the lease, not the buffer. The weak reference is never retargeted.
++    // A dead lease has no readers; CAS gives its bytes to one new writer only.
++    private sealed class SeatPage(byte[] data)
++    {
++        internal readonly byte[] Data=data;
++        private sealed record Ticket(byte[] Data, WeakReference<SeatPage> Lease);
++        private static readonly Ticket?[] tickets=new Ticket?[2048];
++        private static int cursor;
++        internal static SeatPage Rent(int length, out WeakReference<SeatPage> lease)
++        {
++            if(length<=8192)
++            {
++                int slot=System.Threading.Interlocked.Increment(ref cursor)&(tickets.Length-1);
++                var prior=System.Threading.Volatile.Read(ref tickets[slot]);
++                if(prior==null || !prior.Lease.TryGetTarget(out _))
++                {
++                    var page=new SeatPage(prior?.Data ?? new byte[8192]);
++                    lease=new(page);
++                    var next=new Ticket(page.Data,lease);
++                    if(ReferenceEquals(System.Threading.Interlocked.CompareExchange(ref tickets[slot],next,prior),prior))
++                        return page;
++                }
++            }
++            var fresh=new SeatPage(new byte[Math.Max(8192,length)]);
++            lease=new(fresh);
++            return fresh;
++        }
++    }
++    private sealed class SeatImageConverter : System.Text.Json.Serialization.JsonConverter<SeatImage>
++    {
++        public override SeatImage Read(ref System.Text.Json.Utf8JsonReader reader, Type type,
++            System.Text.Json.JsonSerializerOptions options)
++        {
++            var data=reader.GetBytesFromBase64();
++            return data.Length==0 ? default : new SeatImage(new SeatPage(data),0,data.Length);
++        }
++        public override void Write(System.Text.Json.Utf8JsonWriter writer,SeatImage image,
++            System.Text.Json.JsonSerializerOptions options)
++        {
++            if(image.Owner==null) writer.WriteBase64StringValue(ReadOnlySpan<byte>.Empty);
++            else writer.WriteBase64StringValue(image.Owner.Data.AsSpan(image.Offset,image.Length));
++            GC.KeepAlive(image.Owner);
++        }
++    }
++    [System.Text.Json.Serialization.JsonConverter(typeof(SeatImageConverter))]
++    private readonly record struct SeatImage(SeatPage? Owner,int Offset,int Length)
++    {
++        // Never return a view of reusable storage. Decode into thread-private memory.
++        internal ReadOnlySpan<byte> Decode()
++        {
++            if(Owner==null)return default;
++            var result=HotExecutionGraph.ExpandImage(Owner.Data.AsSpan(Offset,Length),ref seatDecoded);
++            GC.KeepAlive(Owner);
++            return result;
++        }
++        internal int Size()
++        {
++            if(Owner==null)return 0;
++            int n=System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(Owner.Data.AsSpan(Offset,Length));
++            GC.KeepAlive(Owner);
++            return n;
++        }
++        internal bool Same(SeatImage other)
++        {
++            bool same=Length==other.Length && (Length==0 ||
++                Owner!.Data.AsSpan(Offset,Length).SequenceEqual(other.Owner!.Data.AsSpan(other.Offset,Length)));
++            GC.KeepAlive(Owner);
++            GC.KeepAlive(other.Owner);
++            return same;
++        }
++    }
++    private readonly record struct SeatSlot(WeakReference<SeatPage>? Page,int Offset,int Length);
+     [ThreadStatic] private static SeatSlot[]? recentSeats;
+-    [ThreadStatic] private static byte[]? writingPage,seatDecoded;
+-    [ThreadStatic] private static WeakReference<byte[]>? writingReference;
++    [ThreadStatic] private static byte[]? seatDecoded;
++    [ThreadStatic] private static SeatPage? writingPage;
++    [ThreadStatic] private static WeakReference<SeatPage>? writingReference;
+     [ThreadStatic] private static int writingOffset;
+-    private static ReadOnlySpan<byte> ReadSeat(ReadOnlyMemory<byte> image)
+-        =>HotExecutionGraph.ExpandImage(image.Span,ref seatDecoded);
+-    private static int SeatSize(ReadOnlyMemory<byte> image)
+-        =>image.IsEmpty ? 0 : System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(image.Span);
+-
+-    private static ReadOnlyMemory<byte> PackSeat(ref CombatHotState state, ref HotColdSidecar? cold)
++    private static ReadOnlySpan<byte> ReadSeat(SeatImage image)=>image.Decode();
++    private static int SeatSize(SeatImage image)=>image.Size();
++
++    private static SeatImage PackSeat(ref CombatHotState state, ref HotColdSidecar? cold)
+     {
+         int size = HotStatePacker.ComputePackedSize(in state);
+         if (seatScratch == null || seatScratch.Length < size)
+@@ -174,19 +241,18 @@
+         var entry=table[index];
+         var encoded=HotExecutionGraph.EncodeImage(bytes);
+         if(entry.Page!=null && entry.Length==encoded.Length && entry.Page.TryGetTarget(out var page)
+-            && encoded.SequenceEqual(page.AsSpan(entry.Offset,entry.Length)))
+-            return new ReadOnlyMemory<byte>(page,entry.Offset,entry.Length);
+-        if(writingPage==null || writingPage.Length-writingOffset<encoded.Length)
+-        {
+-            writingPage=new byte[Math.Max(8192,encoded.Length)];
+-            writingReference=new WeakReference<byte[]>(writingPage);
++            && encoded.SequenceEqual(page.Data.AsSpan(entry.Offset,entry.Length)))
++            return new SeatImage(page,entry.Offset,entry.Length);
++        if(writingPage==null || writingPage.Data.Length-writingOffset<encoded.Length)
++        {
++            writingPage=SeatPage.Rent(encoded.Length,out writingReference);
+             writingOffset=0;
+         }
+         int offset=writingOffset;
+-        encoded.CopyTo(writingPage.AsSpan(offset));
++        encoded.CopyTo(writingPage.Data.AsSpan(offset));
+         writingOffset+=encoded.Length;
+         table[index]=new SeatSlot(writingReference,offset,encoded.Length);
+-        return new ReadOnlyMemory<byte>(writingPage,offset,encoded.Length);
++        return new SeatImage(writingPage,offset,encoded.Length);
+     }
+ 
+     private void FreezeRound()
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
+@@ -1035,7 +1035,7 @@
+         // order is used in the round workspace and in frozen search states.
+         CombatPowerOrder.Normalize(ref state, rules);
+         int workspaceRow = workspace?.Save(in state, previousSeat?.WorkspaceRow ?? -1) ?? -1;
+-        ReadOnlyMemory<byte> bytes = default;
++        SeatImage bytes = default;
+         if (workspaceRow < 0)
+         {
+             bytes = PackSeat(ref state, ref localCold);
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.Search.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.Search.cs
+@@ -416,7 +416,7 @@
+             var a=left.seats[i]; var b=right.seats[i];
+             if (!ReferenceEquals(a.Rules,b.Rules) || a.Participates!=b.Participates || a.Ready!=b.Ready ||
+                 a.CanUndo!=b.CanUndo || includePotionAccounting && !SamePotionAccounting(a,b) ||
+-                !a.Bytes.Span.SequenceEqual(b.Bytes.Span) ||
++                !a.Bytes.Same(b.Bytes) ||
+                 !a.PoweredHits.AsSpan().SequenceEqual(b.PoweredHits) ||
+                 !HotColdSidecar.StructuralEquals(a.Cold,b.Cold))
+                 return false;

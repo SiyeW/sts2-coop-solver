@@ -165,9 +165,17 @@ internal sealed partial class Advisor
         pendingSuffix=TakeOpeningRoute(live,root!);
         FreezeOpeningInput(live);
         meter=new();
+        // TakeOpeningRoute accepts only a verified line with the exact post-menu
+        // position and physical cards. Keep that line visible during tree binding.
+        if(pendingSuffix is {Ending.Verified:true,Steps.Length:>0} carried)
+        {
+            RenderLine(carried);
+            if(ReferenceEquals(shownLine,carried))
+                meter.ObserveInherited(carried.Steps.Length);
+        }
         if(retained!=null)
         {
-            meter.Retain(retained.Visits);
+            meter.ObserveInherited(retained.Visits);
             // Retained work predates this battle's fresh meter and its memory samples.
             liveHistory.Record(retained,retained.Visits,null,null);
         }
@@ -381,7 +389,7 @@ internal sealed partial class Advisor
             if(root==null || next!=stamp)
             {
                 engine?.Pump(false);
-                if(!CaptureLivePosition(live))
+                if(!CaptureLivePosition(live,next))
                 {waitingForStable=true;if(!captureDeferred)root=null;return;}
                 if(owner?.sharedOpening==true)return;
                 if(followWanted && !start){running=true;activeTime.Start();}
@@ -394,10 +402,10 @@ internal sealed partial class Advisor
         UpdateTree(true,start || begin);
     }
 
-    private bool CaptureLivePosition(CombatState live)
+    private bool CaptureLivePosition(CombatState live,string? observedStamp=null)
     {
         var previousRoot=root;
-        if(!Capture(live))return false;
+        if(!Capture(live,observedStamp))return false;
         livePressureSince=0;
 
         if(owner is {} controller && previousRoot!=null)
@@ -421,7 +429,6 @@ internal sealed partial class Advisor
             }
         }
         capturedWitness=SlCache.Witness(live);livePosition=owner?.exchange?.Current(capturedWitness);
-        owner?.exchange?.ObserveLive(livePosition,root!);
         if(ConfirmRoundAdvance(live,root!,previousRoot))
         {
             TraceRoute(live,"live_reconcile",new {previousRound=previousRoot?.TurnNumber,
@@ -430,6 +437,7 @@ internal sealed partial class Advisor
             completedInputs.Clear();
             return true;
         }
+        ConnectLivePosition(root!);
         ClearRoundAdvance();
         if(previousRoot!=null)owner?.liveHistory.Record(meter,meter.NewActions,null,null);
         meter=new SimulationMeter();
@@ -467,6 +475,14 @@ internal sealed partial class Advisor
         owner.dependencyGraphs.Request(NextRoundGraphWorker,plan,preparedNextRound,out _,interactive:false);
     }
 
+    private void ConnectLivePosition(KernelSession actual)
+    {
+        if(owner is not {} controller || controller.exchange is not {} battle)return;
+        battle.ObserveLive(livePosition,actual,root!);
+        if(livePosition?.Incoming!=null)
+            battle.PumpPromotions(controller.searchEnabled?controller.meter:null);
+    }
+
     private void ClearPreparedRound()
     {
         if(preparedNextPlan==null)return;
@@ -492,7 +508,12 @@ internal sealed partial class Advisor
             if(Follow && local.exchange is {} battle)
             {
                 var current=livePosition??battle.Current(witness);
-                if(current!=null)battle.PublishLive(current,seed);
+                if(current!=null)
+                {
+                    battle.PublishLive(current,seed,shownLine,root);
+                    // Dispatch on acceptance, not one frame after displaying the winner.
+                    if(seed.Won)battle.PumpPromotions(local.searchEnabled?local.meter:null);
+                }
                 else if(seed.Won)battle.Failure("No recorded position for live victory at "+witness);
             }
             bool opening=!Follow || witness==local.openingWitness;
@@ -543,7 +564,7 @@ internal sealed partial class Advisor
         }
         var result=pending.Result;
         var plan=result.Hud;
-        bool hasRoundGraphs=plan?.Party.Length>1;
+        bool hasRoundGraphs=!SearchCapacity.SerialPartyMoves && plan?.Party.Length>1;
         if(pending.GraphCount>=0 && hasRoundGraphs)
         {
             if(local.dependencyGraphs.Request(ArchiveGraphViewer,plan!,plan!.Start,out _,pending.Opening?0:1,interactive:false)==null)return;

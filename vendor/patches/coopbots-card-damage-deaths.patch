@@ -1,0 +1,13 @@
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.Damage.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.Damage.cs
+@@ -364,4 +364,10 @@
+                 return false;
++            // CreatureCmd.Damage finishes deaths before returning to OnPlay.
++            // The next effect (including the first orb evoked) sees any spawns.
++            if (cardSource != null && State.CombatState is ICombatPredictionEnemyDeathSink sink &&
++                killedCreatures.Any(target => target.Side == CombatSide.Enemy))
++                sink.ResolvePendingEnemyDeaths(this, new HashSet<uint>());
++            if (HasPendingChoice) return false;
+         }
+         else if (State.Players.All(player => State.GetCreature(player.Creature).IsDead))
+             LoseCombat();

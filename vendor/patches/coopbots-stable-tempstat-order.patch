@@ -1,0 +1,44 @@
+--- a/src/CoopBots.Kernel/Vendor/Prediction/CorePowerSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/CorePowerSupport.cs
+@@ -518,3 +518,2 @@
+     {
+-        combat.RestoreTemporaryStats(players);
+         foreach (Creature player in players)
+@@ -595,3 +594,2 @@
+         TriggerTransientSideTurnEndPowers(simulator, combat, CombatSide.Enemy, enemies);
+-        combat.RestoreTemporaryStats(enemies);
+         TickDurations(combat);
+--- a/src/CoopBots.Kernel/Vendor/Prediction/EndTurnPowerSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/EndTurnPowerSupport.cs
+@@ -82,2 +82,5 @@
+                     break;
++                case TemporaryFocusPower or TemporaryDexterityPower or TemporaryStrengthPower when ownerParticipates:
++                    combat.RestoreTemporaryStat(power);
++                    break;
+                 case ConsumingShadowPower when ownerParticipates && owner.Player is { } player:
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
+@@ -1337,11 +1337,14 @@
+                      && owners.Contains(power.Owner) && include(power)).ToArray())
+-        {
+-            int delta = power.TypeForCurrentAmount == PowerType.Buff ? -power.Amount : power.Amount;
+-            SetPowerAmount(power, 0);
+-            switch (power)
+-            {
+-                case TemporaryStrengthPower: Apply<StrengthPower>(power.Owner, delta, power.Owner); break;
+-                case TemporaryDexterityPower: Apply<DexterityPower>(power.Owner, delta, power.Owner); break;
+-                case TemporaryFocusPower: Apply<FocusPower>(power.Owner, delta, power.Owner); break;
+-            }
++            RestoreTemporaryStat(power);
++    }
++
++    internal void RestoreTemporaryStat(PowerModel power)
++    {
++        int delta = power.TypeForCurrentAmount == PowerType.Buff ? -power.Amount : power.Amount;
++        SetPowerAmount(power, 0);
++        switch (power)
++        {
++            case TemporaryStrengthPower: Apply<StrengthPower>(power.Owner, delta, power.Owner); break;
++            case TemporaryDexterityPower: Apply<DexterityPower>(power.Owner, delta, power.Owner); break;
++            case TemporaryFocusPower: Apply<FocusPower>(power.Owner, delta, power.Owner); break;
+         }

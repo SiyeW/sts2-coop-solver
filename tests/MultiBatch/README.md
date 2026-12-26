@@ -63,3 +63,13 @@ python -B tests/MultiBatch/replay-inputs.py inputs.json --game "<游戏目录>" 
 发布版不编译每秒转换次数限速逻辑。已完成动作的缓存计入用户配置的搜索树总上限，开局与实战搜索仍每 30 毫秒检查一次算力分配。仅在定义了 `COOP_BENCHMARK` 的专用对照构建中，可同时设置 `COOP_BATCH_EVENTS` 和 `COOP_BATCH_TRANSITIONS_PER_SECOND=6500` 复现旧版限速。
 
 `pwsh -NoProfile -File tests/MultiBatch/test-packed-compaction.ps1 -KernelSource "<已生成的内核源码目录>"` 核对单块回收、未搬动的句柄、哈希冲突判重和取消路径。批次间回收默认开启，从 128 KiB 的盘面数据起检查是否有可回收的已停止写入数据块。实机批测可用 `COOP_BATCH_PACKED_COMPACTION_KIB=262144` 对照 256 MiB 的检查阈值，通过 `search_packed_compaction` 日志核对每次处理的数据块和搬动的字节数。原有的回合结束及退出时的回收照常运行。
+
+## 联机记录与原生重放
+
+给 scripts/multi-batch.py 加上 --native-trace 才会在每场测试的输出目录写入战前存档和各端的逐步盘面。采集仅限隔离测试客户端。每场使用同一个数字前缀，第二个数字从 0 开始表示客户端。测试记录包含完整牌局信息，按需保留。
+
+在源码根目录使用与采集版本完全相同的游戏数据执行以下命令。
+
+    dotnet run -c Release --project tests/NativePartyChecks -- --replay <游戏数据目录> 1.save 1.0.native.jsonl 1.1.native.jsonl --search
+
+程序先核对人数、各端逐条记录和结束标记，再从存档还原战斗。省略 --search 时只执行记录中的实际操作。指定 --search 时，在每一步先让原生引擎提供一条复核过的候选路线，再执行记录里的实际操作，检查每步行动前的盘面和终局血量。任一差异都会令测试失败。此模式用于原版战斗规则，不加载第三方玩法补丁。它检验的是搜索后能否继续还原实战，不能据此断定推荐最优或已能向队友同步原生推荐。

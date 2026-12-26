@@ -115,10 +115,10 @@ internal static class CardPresentation
             if(choice.Options!=null && i<choice.Options.Count && ReferenceEquals(choice.Options[i],selected) &&
                 option==selected)return i;
         }
-        // The choice cursor records its timing and counts copies by name/upgrade.
-        // Menu-token producers select from Options, whose ordinals count equal keys.
-        if(choice.Timing!=null)return broadIndex;
+        // Captured choices identify copies by full state, even after the
+        // network round trip has broken object identity.
         if(choice.Options!=null && choice.RequestedMinimum.HasValue)return keyIndex;
+        if(choice.Timing!=null)return broadIndex;
         if(keyIndex==broadIndex || broadIndex<0)return keyIndex;
         if(keyIndex<0)return broadIndex;
         return -1;

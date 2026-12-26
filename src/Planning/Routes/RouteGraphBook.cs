@@ -29,6 +29,8 @@ internal sealed class RouteGraphBook
         internal readonly int Round=round;
         internal volatile bool Cancelled,Finished,Visible;
         internal IEnumerator<bool>? Steps;
+        internal volatile int Confirmed;
+        internal HudGraph? Preview;
     }
 
     private ConditionalWeakTable<HudPlan,Source> sources=new();
@@ -178,6 +180,10 @@ internal sealed class RouteGraphBook
         return sources.TryGetValue(plan,out var source) && ReferenceEquals(source.Root,root) &&
             ReferenceEquals(source.Line,line) && source.Results.TryGetValue(round,out result) && result!=null;
     }
+    internal InteractiveSearch.Line? LineAtRoot(HudPlan plan,KernelSession root)
+        => sources.TryGetValue(plan,out var source) && ReferenceEquals(source.Root,root)
+            ?source.Line:null;
+
     internal (InteractiveSearch.Line Line,VerifiedRound Proof)? PublishedRound(HudPlan plan,KernelSession root,HudGraph graph)
     {
         if(sources.TryGetValue(plan,out var source) && ReferenceEquals(source.Root,root) &&
@@ -193,9 +199,28 @@ internal sealed class RouteGraphBook
         return source.Session.Rounds.Any(entry=>entry.Number==round)?null:new("路线缺少该回合的动作");
     }
 
+    // Work is specific to a route and a round. Only the main thread materializes UI rows.
+    // An ordered preview cannot authorize reordering, enter the archive, or become a proof.
+    internal static HudGraph? Prefix(HudGraph ordered,int count)
+    {
+        if(!ordered.Conservative || count<=0 || count>ordered.Actions.Length)return null;
+        if(count==ordered.Actions.Length)return ordered;
+        return ordered with {Actions=ordered.Actions[..count],
+            Dependencies=ordered.Dependencies.Where(edge=>edge.After<count && edge.Before<count).ToArray(),
+            RoundDamageValues=null};
+    }
+    private static HudGraph? PreviewFor(Work work)
+    {
+        int count=work.Confirmed;
+        if(count<=0 || work.Cancelled || work.Finished)return null;
+        if(work.Preview?.Actions.Length==count)return work.Preview;
+        var ordered=OrderedView(work.Source.Plan,work.Round);
+        return work.Preview=ordered==null?null:Prefix(ordered,count);
+    }
     internal HudGraph? Request(ulong viewer,HudPlan? plan,int round,out bool waiting,int slot=0,bool settled=true,bool interactive=true)
     {
         waiting=false;
+        if(!interactive && SearchCapacity.SerialPartyMoves && plan?.Party.Length>1){Cancel(viewer,slot);return null;}
         HudGraph? cached=plan!=null && restoredGraphs.TryGetValue(plan,out var restored)
             ?restored.FirstOrDefault(item=>item.Round==round):null;
         if(!settled)
@@ -211,11 +236,11 @@ internal sealed class RouteGraphBook
         {Cancel(viewer,slot);return cached;}
         if(source.Results.TryGetValue(round,out var already)){Cancel(viewer,slot);return already?.View;}
         waiting=cached==null;var key=(viewer,slot);
-        bool SameWork(Work candidate)=>ReferenceEquals(candidate.Source,source) && candidate.Round==round && !candidate.Finished;
+        bool SameWork(Work candidate)=>ReferenceEquals(candidate.Source,source) && candidate.Round==round && !candidate.Finished && !candidate.Cancelled;
         if(requests.TryGetValue(key,out var active) && SameWork(active))
         {
             if(interactive)active.Visible=true;
-            return cached;
+            return cached??(interactive?PreviewFor(active):null);
         }
         Cancel(viewer,slot);
         var shared=requests.Values.FirstOrDefault(SameWork);
@@ -223,7 +248,7 @@ internal sealed class RouteGraphBook
         {
             if(interactive)shared.Visible=true;
             requests[key]=shared;
-            return cached;
+            return cached??(interactive?PreviewFor(shared):null);
         }
         var work=new Work(source,round){Visible=interactive};requests[key]=work;
         void Finish(){work.Steps?.Dispose();work.Steps=null;work.Finished=true;Interlocked.Increment(ref revision);}
@@ -247,10 +272,12 @@ internal sealed class RouteGraphBook
                         Godot.GD.Print($"[CoopSolver] Round {round} route display unavailable: {reason}");
                     }
                     source.Results.TryAdd(round,entry.Graph.Verified?new(Build(source,entry),entry):null);
-                }).GetEnumerator();
+                },count=>work.Confirmed=count).GetEnumerator();
+                int before=work.Confirmed;
                 long start=Stopwatch.GetTimestamp();
                 do { if(!work.Steps.MoveNext()){Finish();return;} }
                 while(!work.Cancelled && Stopwatch.GetElapsedTime(start).TotalMilliseconds<(work.Visible?8:3));
+                if(work.Visible && !work.Cancelled && work.Confirmed>before)Interlocked.Increment(ref revision);
                 Enqueue(Slice);
             }
             catch(Exception e) when(e is not OutOfMemoryException)
@@ -361,12 +388,12 @@ internal sealed class RouteGraphBook
             var energies=amounts?.EnergyValues;
             var damages=amounts?.DamageValues;
             string? digest=steps!=null && steps[i].Card!=null && !string.IsNullOrEmpty(steps[i].CardStateKey)
-                ?HudGraphAction.DigestCardState(steps[i].CardStateKey):null;
+                ?HudGraphAction.DigestCardState(steps[i].CardStateKey):move?.CardStateDigest;
             return new(i>=0?i-start:i,seat,action[0],action.ElementAtOrDefault(1),choices,damage,energy,lost,
                 targetKilled,others.Length>0?others:null,enemyId,energies==null?null:string.Join("|",energies),
                 damages==null?null:string.Join("|",damages),move,
                 otherKills.All(k=>k.Target!=null)?otherKills.Select(k=>k.Target!).ToArray():null,energies,damages,digest,
-                digest!=null?steps![i].CardStateOccurrence:null);
+                digest==null?null:steps!=null?steps[i].CardStateOccurrence:move?.CardOccurrence);
         }
         var actions=moves.Select(m=>Describe(m.Step,m.Seat,m.Caption,m.EnemyId)).ToArray();
         var closing=transition is int ending?snapshot?.StepDamage?.GetValueOrDefault(ending):null;

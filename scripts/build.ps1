@@ -7,6 +7,7 @@ param(
     [string]$BuildDir,
     [string]$RitsuLibSharedDir,
     [string]$UpstreamSource,
+    [switch]$LocalNativePreview,
     [string]$Dotnet = 'dotnet'
 )
 
@@ -90,7 +91,7 @@ Copy-Item -LiteralPath "$BuildDir/CoopSolver.Planning/CoopSolver.Planning.dll" -
 Copy-Item -LiteralPath $KernelDll -Destination "$out/CoopBots.Kernel.dll" -Force
 $stableVersion = $null
 if ($StableGameData) {
-    $stableVersion = & "$PSScriptRoot/build-stable-host.ps1" -StableGameData $StableGameData -BetaGameData $data `
+    $stableVersion = & "$PSScriptRoot/build-stable-host.ps1" -LocalNativePreview:$LocalNativePreview -StableGameData $StableGameData -BetaGameData $data `
         -BuildDir $BuildDir -RitsuLibRoot $RitsuLibRoot -UpstreamSource $UpstreamSource -Dotnet $Dotnet
 } else {
     # A beta-only development build must never claim stable support.
@@ -98,7 +99,9 @@ if ($StableGameData) {
     $manifest.min_game_version = '0.115.0'
     $manifest | ConvertTo-Json -Depth 5 | Set-Content "$out/CoopSolver.json" -Encoding utf8
 }
-& "$PSScriptRoot/check-workshop-package.ps1" -BuildDir $BuildDir -GameData $data
+if (!$LocalNativePreview) {
+    & "$PSScriptRoot/check-workshop-package.ps1" -BuildDir $BuildDir -GameData $data
+}
 
 $notices = Join-Path $project 'third-party/CoopBots'
 Copy-Item -LiteralPath "$project/LICENSE" -Destination "$out/CoopSolver-LICENSE.txt" -Force
@@ -115,5 +118,5 @@ if (Test-Path -LiteralPath "$project/tests/CaseDriver") {
 if (Test-Path -LiteralPath "$project/tests/GuestReady") {
     Build-Library 'GuestReady' "$project/tests/GuestReady"
 }
-@{gameVersion=$version; stableVersion=$stableVersion; entryHash=(Get-FileHash "$out/CoopSolver.dll").Hash} | ConvertTo-Json | Set-Content -LiteralPath $buildInfo -Encoding utf8
+@{localNativePreview=[bool]$LocalNativePreview; gameVersion=$version; stableVersion=$stableVersion; entryHash=(Get-FileHash "$out/CoopSolver.dll").Hash} | ConvertTo-Json | Set-Content -LiteralPath $buildInfo -Encoding utf8
 

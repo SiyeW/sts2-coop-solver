@@ -1,0 +1,57 @@
+--- a/src/CoopBots.Kernel/KernelPlanningState.cs
++++ b/src/CoopBots.Kernel/KernelPlanningState.cs
+@@ -7,24 +7,23 @@
+ /// Exact equality evidence for supported, settled states of one battle. This
+ /// is deliberately not a transposition hash or a proof for unknown mechanics.
+ /// </summary>
+-public sealed class KernelPlanningState
++public sealed partial class KernelPlanningState
+ {
+     private readonly object battle;
+     private readonly CardModel[] physicalCards;
+     private readonly int permanentReferencesStart;
+     private readonly string? reuseFailure;
+-    internal KernelPlanningState(object battle, string semantics, CardModel[] physicalCards, int permanentReferencesStart,
++    internal KernelPlanningState(object battle, StringBuilder semantics, CardModel[] physicalCards, int permanentReferencesStart,
+         bool reusable, string? reuseFailure = null)
+     {
+         this.battle = battle;
+-        Semantics = semantics;
++        (PlainText, PackedText, textLength, textHash) = FreezeText(semantics);
+         this.physicalCards = physicalCards;
+         this.permanentReferencesStart = permanentReferencesStart;
+         Reusable = reusable;
+         this.reuseFailure = reuseFailure;
+     }
+ 
+-    public string Semantics { get; }
+     /// <summary>
+     /// Exact branch scoring values relative to their captured search root.
+     /// These remain in the simulator's evaluation/fork machinery; they do not
+@@ -54,7 +53,7 @@
+     {
+         if (permanentReferencesStart != other.permanentReferencesStart) return false;
+         if (!Reusable || !other.Reusable || !ReferenceEquals(battle, other.battle)
+-            || !string.Equals(Semantics, other.Semantics, StringComparison.Ordinal)
++            || !SameText(other)
+             || physicalCards.Length != other.physicalCards.Length) return false;
+         for (var i = 0; i < physicalCards.Length; i++)
+             if (!ReferenceEquals(physicalCards[i], other.physicalCards[i]))
+@@ -99,7 +98,7 @@
+                 + $"expectedReason={ReuseReason()} actualReason={other.ReuseReason()}";
+         if (!ReferenceEquals(battle, other.battle))
+             return "cacheMissAxis=battle-reference field=battle.same-reference expected=True actual=False";
+-        if (!string.Equals(Semantics, other.Semantics, StringComparison.Ordinal))
++        if (!SameText(other))
+             return FirstSemanticMismatch(Semantics, other.Semantics);
+         if (physicalCards.Length != other.physicalCards.Length)
+             return $"cacheMissAxis=card-count field=physical-card-count expected={physicalCards.Length} actual={other.physicalCards.Length}";
+@@ -239,7 +238,7 @@
+         string? reuseFailure = null;
+         int permanentReferencesStart = cards.Count;
+         AppendStolenDeckCards(text, cards);
+-        return new(liveRoot, text.ToString(), cards.ToArray(), permanentReferencesStart,
++        return new(liveRoot, text, cards.ToArray(), permanentReferencesStart,
+             Qualify(mechanismsAvailable, "facts-unavailable", ref reuseFailure)
+             && Qualify(CanFork, "cannot-fork", ref reuseFailure)
+             && Qualify(ProjectionDifferences.Count == 0, "projection-differences", ref reuseFailure)

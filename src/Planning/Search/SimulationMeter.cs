@@ -26,6 +26,17 @@ internal sealed class SimulationMeter
     private long PackedTransitions=>currentBook is {} book?Interlocked.Read(ref book.PackedTransitions):0;
     private long PackedInherited=>currentBook is {} book?Interlocked.Read(ref book.PackedInherited):0;
     internal bool WorkPending=>currentBook?.WorkPending==true;
+    internal (long Count,bool Pending) ReadWork()
+    {
+        // PublishPacked writes the counts before clearing the volatile flag.
+        // Read in the opposite order and stay on the same root throughout.
+        var book=currentBook;
+        if(book==null)return (ActionsWithPacked(0,0),false);
+        bool pending=book.WorkPending;
+        long count=ActionsWithPacked(Interlocked.Read(ref book.PackedTransitions),
+            Interlocked.Read(ref book.PackedInherited));
+        return (count,pending && count==0);
+    }
     internal void SetPackedTransitions(KernelSession root,long count,long inherited=0)
     {
         if(tags.TryGetValue(root,out var tag))tag.Book.SetPacked(count,inherited);

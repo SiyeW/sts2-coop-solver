@@ -1,0 +1,30 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs
+@@ -631,5 +631,5 @@
+                 int eGain = GetNamedVarInt(in playedCard, def, "Energy", magic > 0 ? magic : 2);
+                 DealDamageInternal(ref s, ref cold, rules, scratch, dealerSlot: 0, targetSlot: 0, baseDamage: hpLoss, isPoweredAttack: false, isUnblockable: true, cardIdx: livePlayIdx, cardDefId: playedCard.CardDefId);
+-                if (!scratch.NeedsChoice && (s.Player.Flags & HotCreatureFlags.Alive) != 0)
++                if (!scratch.NeedsChoice)
+                     GainEnergy(ref s, rules, eGain);
+                 break;
+@@ -857,7 +857,6 @@
+-                if (!scratch.NeedsChoice && (s.Player.Flags & HotCreatureFlags.Alive) != 0)
+-                {
++                if (!scratch.NeedsChoice)
+                     GainEnergy(ref s, rules, eGain);
++                if (!scratch.NeedsChoice && (s.Player.Flags & HotCreatureFlags.Alive) != 0)
+                     DrawCards(ref s, ref cold, rules, scratch, draw, fromHandDraw: false);
+-                }
+                 break;
+             }
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
+@@ -1506,4 +1506,8 @@
+     internal static void GainEnergy(ref CombatHotState s, HotRules rules, int amount)
+     {
++        // Self damage can finish death cleanup before the energy command.
++        // Only a party wipe ends combat and prevents that gain.
++        if ((s.Player.Flags & HotCreatureFlags.Alive) == 0 && (s.CombatFlags & HotCombatFlags.OtherPlayerAlive) == 0)
++            return;
+         if (amount <= 0 || IsCombatEnding(in s, rules))
+             return;

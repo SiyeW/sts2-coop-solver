@@ -1,0 +1,80 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
+@@ -603,5 +603,5 @@
+         int TotalWithOverkill);
+ 
+-    private static int FinishDamage(ref CombatHotState s, ref HotColdSidecar? cold,
++    internal static int FinishDamage(ref CombatHotState s, ref HotColdSidecar? cold,
+         HotRules rules, HotExecScratch scratch, in DamageSettlement hit, bool deferKill)
+     {
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/Content/HotMonsters.cs
+@@ -813,5 +813,5 @@
+         ref int playerUnblockedHits,
+         ref int suckTriggeredHits,
+-        bool continuingPartyHit = false)
++        bool continuingPartyHit = false, System.Collections.Generic.List<HotCombatEngine.DamageSettlement>? batch = null)
+     {
+         if ((s.Player.Flags & HotCreatureFlags.Alive) == 0
+@@ -840,5 +840,5 @@
+             cardIdx: -1,
+             cardDefId: 0,
+-            dealerCheckedAtHitStart: continuingPartyHit);
++            batch: batch, dealerCheckedAtHitStart: continuingPartyHit);
+ 
+         if (scratch.NeedsChoice)
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs
+@@ -349,7 +349,10 @@
+ 
+             int hitVictims = 0;
++            // CreatureCmd.Damage applies the whole hit before any reactions.
++            // Otherwise retaliation can remove the attacker's powers mid-hit.
++            var hits = new System.Collections.Generic.List<HotCombatEngine.DamageSettlement>(state.PlayerCount);
+             if (state.seats[DriverSeat].Alive)
+                 HotMonsters.HitPlayer(ref active, ref cold, rules, scratch, enemySlot, dealerSlot, baseDamage,
+-                    ref fullyBlocked, ref playerUnblocked[DriverSeat], ref hitVictims);
++                    ref fullyBlocked, ref playerUnblocked[DriverSeat], ref hitVictims, batch: hits);
+             if (scratch.NeedsChoice || !Update(DriverSeat, rules, ref active, cold))
+                 return Reject();
+@@ -369,5 +372,5 @@
+                     HotMonsters.HitPlayer(ref guest, ref guestCold, guestRules, scratch, enemySlot, dealerSlot,
+                         baseDamage, ref fullyBlocked, ref playerUnblocked[seat], ref hitVictims,
+-                        continuingPartyHit: true);
++                        continuingPartyHit: true, batch: hits);
+                     if (scratch.NeedsChoice)
+                     {
+@@ -385,7 +388,33 @@
+ 
+             if (hitVictims > 0) suckHits++;
++            foreach (var hit in hits)
++                if (!SettlePartyHit(in hit, scratch, false)) return false;
++            foreach (var hit in hits)
++                if (hit.TargetKilled && !SettlePartyHit(in hit, scratch, true)) return false;
++
+             state.Read(DriverSeat, ref active, out cold);
+             return active.TerminalOutcome == HotCombatOutcome.Ongoing &&
+                 (active.Enemies[enemySlot].Vital.Flags & HotCreatureFlags.Alive) != 0;
++        }
++
++        private bool SettlePartyHit(in HotCombatEngine.DamageSettlement hit, HotExecScratch scratch, bool kill)
++        {
++            CombatHotState view = default;
++            var rules = state.Read(hit.PlayerSeat, ref view, out var cold);
++            var previous = HotPiles.PushActiveRules(rules);
++            try
++            {
++                if (!kill)
++                    HotCombatEngine.FinishDamage(ref view, ref cold, rules, scratch, in hit, deferKill: true);
++                else if (view.Player.CurrentHp <= 0)
++                    HotCombatEngine.KillCreature(ref view, ref cold, rules, scratch, 0);
++                if (scratch.NeedsChoice)
++                {
++                    scratch.SaveTeamChoice(in view, cold, rules, PlanChoiceTiming.EnemyTurn);
++                    return false;
++                }
++                return Update(hit.PlayerSeat, rules, ref view, cold) || Reject();
++            }
++            finally { HotPiles.PopActiveRules(previous); }
+         }
+ 

@@ -1,0 +1,33 @@
+--- a/src/CoopBots.Kernel/Vendor/Prediction/PowerPredictionStateSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/PowerPredictionStateSupport.cs
+@@ -59,4 +59,14 @@
+                     _ = store.GetReadOnly(value, static () => new CardPlayPairPredictionState());
+                 break;
++            case (SerpentFormPower value, SerpentFormPower original):
++                if (original.GetInternalData<SerpentFormPower.Data>() is { } serpentform
++                    && serpentform.amountsForPlayedCards.Count == 0)
++                    _ = store.GetReadOnly(value, static () => new CardPlayPairPredictionState());
++                break;
++            case (GravityPower value, GravityPower original):
++                if (original.GetInternalData<GravityPower.Data>() is { } gravity
++                    && gravity.amountsForPlayedCards.Count == 0)
++                    _ = store.GetReadOnly(value, static () => new CardPlayPairPredictionState());
++                break;
+             case (DarkEmbracePower value, DarkEmbracePower original):
+                 _ = store.GetReadOnly(value, () => new DarkEmbracePredictionState(original));
+--- a/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
++++ b/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
+@@ -105,4 +105,6 @@
+             [typeof(AfterimagePower)] = typeof(CardPlayPairPredictionState),
+             [typeof(StormPower)] = typeof(CardPlayPairPredictionState),
++            [typeof(SerpentFormPower)] = typeof(CardPlayPairPredictionState),
++            [typeof(GravityPower)] = typeof(CardPlayPairPredictionState),
+             [typeof(DarkEmbracePower)] = typeof(DarkEmbracePredictionState),
+             [typeof(SkittishPower)] = typeof(SkittishPredictionState),
+@@ -364,5 +366,5 @@
+                     continue;
+                 }
+-                if (entry.Model is StormPower or SubroutinePower or StranglePower or OblivionPower
++                if (entry.Model is StormPower or SerpentFormPower or GravityPower or SubroutinePower or StranglePower or OblivionPower
+                     && entry.Value is CardPlayPairPredictionState pair)
+                 {

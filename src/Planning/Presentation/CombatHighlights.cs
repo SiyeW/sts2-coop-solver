@@ -30,6 +30,26 @@ internal sealed class CombatHighlights
     private HudBattleCue? cue;
     private Control? action, target;
     private CardModel? selectedCard,leavingCard;
+    private (long Revision,uint Action,int Round,int Energy,int Stars,int Cards) checkedInput;
+    private long checkAgain;
+    private bool playable;
+
+    // Only the visual marker can use this short-lived result. Never gate execution on it.
+    private bool CanHighlight(CombatState room,Player actor,CardModel card)
+    {
+        var state=actor.PlayerCombatState;
+        if(state==null)return false;
+        var input=(KernelSession.LiveRevision,MegaCrit.Sts2.Core.Runs.RunManager.Instance.ActionQueueSet.NextActionId,
+            room.RoundNumber,(int)state.Energy,(int)state.Stars,state.Hand.Cards.Count);
+        long now=System.Environment.TickCount64;
+        if(input!=checkedInput || now>=checkAgain)
+        {
+            playable=card.CanPlay();
+            checkedInput=input;
+            checkAgain=now+100;
+        }
+        return playable;
+    }
     private NativeAutoMenu? boundMenu;
     private KernelChoice? boundChoice;
 
@@ -55,6 +75,7 @@ internal sealed class CombatHighlights
             selectedCard!=null && actor.PlayerCombatState?.Hand.Cards.Contains(selectedCard)!=true ||
             next.TargetId.HasValue && !Usable(target))
         {
+            checkAgain=0;
             cue=next;
             leavingCard=leaving;
             action=FindAction(actor,next,leaving,out selectedCard);
@@ -62,7 +83,7 @@ internal sealed class CombatHighlights
             target=creature==null?null:NCombatRoom.Instance?.GetCreatureNode(creature)?.Hitbox;
         }
         Show(Usable(action) && action is not NClickableControl {IsEnabled:false} &&
-            (selectedCard==null || selectedCard.CanPlay()) &&
+            (selectedCard==null || CanHighlight(room,actor,selectedCard)) &&
             (!next.TargetId.HasValue || Usable(target) && room.Creatures.Any(creature=>creature.CombatId==next.TargetId && creature.IsAlive)));
     }
 

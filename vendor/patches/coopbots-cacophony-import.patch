@@ -1,0 +1,21 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotRootBuilder.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Import/HotRootBuilder.cs
+@@ -2529,4 +2529,18 @@
+                     return existingId;
+                 }
++                // These mutable counters are stored separately in Aux0. Keep the
++                // original definition so later applications stack on the same power.
++                string? counter = existing.PowerId switch
++                {
++                    HotPowerId.CacophonyPower or HotPowerId.EnnuiPower => "Cards",
++                    HotPowerId.InfernoPower or HotPowerId.CrimsonMantlePower => "SelfDamage",
++                    _ => null
++                };
++                if (counter != null
++                    && existing.OrderedVarNames.Length == 1 && varNames.Length == 1
++                    && existing.OrderedVarNames[0] == counter && varNames[0] == counter
++                    && existing.Type == power.Type && existing.StackType == power.StackType
++                    && existing.InstanceType == power.InstanceType)
++                    return existingId;
+                 if (existing.PowerId == HotPowerId.ToricToughnessPower
+                     && existing.OrderedVarNames.Length == 1 && varNames.Length == 1

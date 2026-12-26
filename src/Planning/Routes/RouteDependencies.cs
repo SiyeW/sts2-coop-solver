@@ -109,8 +109,8 @@ internal static class RouteDependencies
 
     internal static IEnumerable<bool> AnalyzeSteps(KernelSession root,IReadOnlyList<KernelTeamSearch.Action> actions,
         IReadOnlyList<TreeStep?> recipes,int actionBudget,Action<Result> complete,SettleRound? settleRound=null,
-        OriginalOrder? verifiedOriginal=null)=>
-        new Analysis(root,actions,recipes,actionBudget,settleRound).Run(complete,verifiedOriginal);
+        OriginalOrder? verifiedOriginal=null,Action<int>? progress=null)=>
+        new Analysis(root,actions,recipes,actionBudget,settleRound).Run(complete,verifiedOriginal,progress);
 
     internal static bool HasReplayRisk(KernelSession state)=>
         state.LastActionHadEnvironmentalRisk && !string.IsNullOrWhiteSpace(state.LastActionRiskDetail);
@@ -196,7 +196,7 @@ internal static class RouteDependencies
             }
         }
 
-        internal IEnumerable<bool> Run(Action<Result> complete,OriginalOrder? verifiedOriginal=null)
+        internal IEnumerable<bool> Run(Action<Result> complete,OriginalOrder? verifiedOriginal=null,Action<int>? progress=null)
         {
             bool originalVerified=false;
             Result Fallback(string reason)=>new(false,Array.Empty<Edge>(),spent,checks,reason,OriginalOrderVerified:originalVerified);
@@ -212,11 +212,11 @@ internal static class RouteDependencies
                         var action=actions[i];
                         string move=action.Card?.Id.Entry??action.Potion?.Id.Entry??"结束回合";
                         complete(Fallback(exhausted?"达到验证预算":
-                            $"原路线未通过复核：#{i+1} P{lane[i]+1} {move} · {reason}"));
+                            $"原路线未通过复核：#{i+1} P{lane[i]+1} {move}，{reason}"));
                         yield break;
                     }
                     RecordOriginalKills(original,next,i,counts,kills);
-                    counts[lane[i]]++;original=next;yield return false;
+                    counts[lane[i]]++;original=next;progress?.Invoke(i+1);yield return false;
                 }
                 verifiedOriginal=new(original,kills.ToArray());
             }
@@ -234,6 +234,7 @@ internal static class RouteDependencies
                 yield return false;
             }
             originalVerified=true;
+            progress?.Invoke(actions.Count+(settleRound==null?0:1));
             if(queues.Count(queue=>queue.Length>0)<2)
             {complete(new(true,Array.Empty<Edge>(),spent,checks,null,verifiedOriginal.Kills));yield break;}
             killTargets=verifiedOriginal.Kills.Select(kill=>kill.Enemy).Distinct().ToArray();
@@ -248,7 +249,7 @@ internal static class RouteDependencies
                     string detail=expected.FirstMismatch(expected)??"";
                     Godot.GD.Print("[CoopSolver] Round endpoint comparison: "+detail);
                     var reason=System.Text.RegularExpressions.Regex.Match(detail,@"expectedReason=(?<reason>\S+)").Groups["reason"].Value;
-                    complete(Fallback("原路线终点缺少可比较的盘面"+(reason.Length==0?"":" · "+reason)));
+                    complete(Fallback("原路线终点缺少可比较的盘面"+(reason.Length==0?"":"，"+reason)));
                 }
                 yield break;
             }

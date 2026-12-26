@@ -27,10 +27,17 @@ internal static class PackedRouteReplay
         if(failure!=null && RouteTrace.SampleReplayError(root,failure))
         {
             var steps=result.BestNode.Actions.Where(action=>action.Turn>=result.StartTurnNumber).ToArray();
+            // Keep the failing action even in a long battle, without growing the trace.
+            const string marker="Packed route step ";
+            int offset=failure.Contains("Replay end:",StringComparison.Ordinal) ? Math.Max(0,steps.Length-80) : 0;
+            int end=failure.IndexOf(',');
+            if(failure.StartsWith(marker,StringComparison.Ordinal) &&
+               end>marker.Length && int.TryParse(failure.AsSpan(marker.Length,end-marker.Length),out int failedStep))
+                offset=Math.Clamp(failedStep-72,0,Math.Max(0,steps.Length-80));
             RouteTrace.Write("packed_replay_error",new {
                 root=RouteTrace.RootId(root),replayRound=root.TurnNumber,packedRound=result.StartTurnNumber,
                 failure,recovered=route!=null,stepCount=steps.Length,result.CombatOutcome,result.PartyCombatEndHp,result.Snapshot.EnemyHp,
-                steps=steps.Take(80).Select(action=>new {
+                firstStep=offset+1,steps=steps.Skip(offset).Take(80).Select(action=>new {
                     round=action.Turn,seat=action.PlayerSeat+1,kind=action.Kind.ToString(),
                     cardOrPotion=action.Kind==Hot.PlanActionKind.UsePotion?action.PotionId:action.CardId,
                     action.TargetCombatId,action.TargetIndex,action.TargetPlayerSeat,action.PotionSlot,
@@ -439,11 +446,7 @@ internal static class PackedRouteReplay
                 throw new InvalidOperationException($"Selection {source}: expected {choice.SourceId}/{choice.Effect}/{choice.SourcePile}/{choice.Timing}, "
                     + $"observed {request.SourceId}/{request.Effect}/{request.SourcePile}/{request.Timing}.");
             pending.Dequeue();
-#if COOPSOLVER_GAME_STABLE
-            return Select(options, choice, null, request.Spec?.SourceCards);
-#else
             return Select(options, choice, request.PausedOptionKeys, request.Spec?.SourceCards);
-#endif
         });
 
     private static Move Bind(KernelSession board, Hot.PlanAction action)

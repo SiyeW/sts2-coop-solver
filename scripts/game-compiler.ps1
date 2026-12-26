@@ -25,6 +25,7 @@ function Compile-GameLibrary(
     if ((Test-Path -LiteralPath $release) -and (Get-Content -Raw -LiteralPath $release | ConvertFrom-Json).version -match '^v?0\.111\.') {
         $flags += '/define:COOPSOLVER_GAME_STABLE'
     }
+    if ($LocalNativePreview) { $flags += "/define:COOPSOLVER_LOCAL_PREVIEW" }
     $flags += $gameReferences | ForEach-Object { "/reference:$GameData/$_.dll" }
     if ($References.Count) { $flags += $References | ForEach-Object { "/reference:$_" } }
     if ($Locales.Count) {

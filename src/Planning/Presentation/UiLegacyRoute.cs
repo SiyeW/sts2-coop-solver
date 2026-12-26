@@ -58,7 +58,7 @@ internal static partial class Ui
         if(raw.StartsWith("用药 ",StringComparison.Ordinal)){prefix=Text("route.use");raw=raw[3..];}
         if(!UsesHanSpacing)
             raw=Regex.Replace(raw,@"（([左右])(\d+)(?:上(\d+))?）",m=>
-                " ("+(m.Groups[1].Value=="左"?"L":"R")+m.Groups[2].Value+(m.Groups[3].Success?" · "+m.Groups[3].Value:"")+")");
+                " ("+(m.Groups[1].Value=="左"?"L":"R")+m.Groups[2].Value+(m.Groups[3].Success?Text("target.row",m.Groups[3].Value):"")+")");
         raw=legacyRoutePattern.Replace(raw,match=>
         {
             foreach(var (name,key) in LegacyArguments)

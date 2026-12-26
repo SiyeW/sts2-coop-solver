@@ -35,6 +35,8 @@ internal sealed partial class Advisor
     }
     private sealed record RecordedInput(int Round,HudMove Move,HudGraphAction? Expected,bool Followed,RecordedGuide? BeforeReady)
     {
+        internal int? PriorLoss;
+        internal string? PriorOutcome;
         internal readonly List<HudPick> Picks=new();
     }
 
@@ -89,8 +91,9 @@ internal sealed partial class Advisor
         }
 
         var displayed=presentedRoute;
-        var used=visible.OpeningChoiceRoute?OpeningProgress(room,graph):FollowingHost?sharedProgress??visible.Executed:
-            ReferenceEquals(displayed?.Plan,plan)?displayed.Progress:visible.Executed;
+        var used=visible.OpeningChoiceRoute?OpeningProgress(room,graph):FollowingHost?
+            visible.ProgressFor(sharedPresentation?.Plan,sharedProgress):
+            visible.ProgressFor(displayed?.Plan,displayed?.Progress);
         int[] steps=graph.Actions.Where(a=>used?.Includes(number,a.Step)==true || a.EndTurn &&
             visible.ReadyRound==number && visible.ReadyEnds?.Contains(graph.Party[a.Seat].Id)==true)
             .Select(a=>a.Step).ToArray();
@@ -145,21 +148,8 @@ internal sealed partial class Advisor
         int round=Math.Max(1,RouteTurnClock.Current(room));
         CloseRecordedRound(room,round);
         var (expected,followed,beforeReady)=RecordedRecommendation(room,round,played,seat);
-        if(!followed && played.Kind=="card" && !FollowingHost && played.Seat!=hudNet?.NetId &&
-            hudFrame is {Live:true,Plan:{} current} frame &&
-            share?.RecentView(played.Seat,frame.LiveBoard,current) is {Plan:{} old,RouteDiverged:false} sent &&
-            (VerifiedSharedGraph(sent,round)??RouteGraphBook.OrderedView(old,round)) is {} prior &&
-            (uint)seat<(uint)prior.Party.Length && prior.Party[seat].Id==played.Seat)
-        {
-            var used=prior.Actions.Where(a=>sent.Executed?.Includes(round,a.Step)==true).Select(a=>a.Step).ToHashSet();
-            var match=MatchRecordedGuide(room,prior.Actions,prior.Dependencies,used,played,seat);
-            if(match is {Followed:true,Expected:{Seat:var who} remote} && who==seat)
-            {
-                expected=remote;followed=true;
-                if(RouteTrace.Detailed)TraceRoute(room,"remote_guide_matched",new {seat,round});
-            }
-        }
-        followed|=FollowingHost?startingSharedProgress!=null:startingRoute!=null;
+        // The current guide grades the action. A cached continuation only
+        // tells us how to recover after it, even if a peer saw it earlier.
         var target=room.Creatures.FirstOrDefault(c=>c.CombatId.HasValue && c.CombatId==played.Target);
         int targetSeat=target?.Player is {} player?room.Players.ToList().FindIndex(p=>p==player)+1:0;
         var caption=target==null?null:HudTarget.Of(target,targetSeat,
@@ -173,7 +163,13 @@ internal sealed partial class Advisor
             _=>new HudMove(seat,HudMoveKind.Card,card==null?new(played.Id,0):
                 CardPresentation.Capture(card,played.Copy?.Key??KernelSession.LiveCardStateKey(card)),Target:caption)
         };
-        recordedInputs.Add(action,new(round,move,expected,followed,beforeReady));
+        var guide=hudFrame?.Live==true?hudFrame.Plan:null;
+        var party=guide?.BattleParty??guide?.Party;
+        recordedInputs.Add(action,new(round,move,expected,followed,beforeReady){
+            PriorLoss=party is {Length:>0} && party.All(p=>p.ToEnd.HasValue)
+                ?party.Sum(p=>p.ToEnd!.Value):guide?.TeamLoss??lastDisplayedLoss,
+            PriorOutcome=guide?.Outcome
+        });
     }
 
     private void RecordBattlePick(PendingHand source,uint id,Player player,IEnumerable<MegaCrit.Sts2.Core.Models.CardModel> selected,KernelChoice? choice)
@@ -236,17 +232,35 @@ internal sealed partial class Advisor
         });
         round.Actions.Add(new(new(move,damage,energy,round.Loss[move.Seat]-beforeLoss,
             !input.Followed || rejected?input.Expected:null,action.Id),actual with {ConfirmedMenu=null},input.BeforeReady));
+        // A confirmed deviation changes the baseline even if the next plan
+        // arrives before a single frame can show the intervening wait.
+        if(!FollowingHost && input.Expected!=null && (!input.Followed||rejected))
+        {
+            liveChanges.Depart(input.PriorLoss,input.PriorOutcome);
+            lastDisplayedLoss=null;
+            StopPlaybackForDeparture();
+            ClearLiveHistory();
+        }
         if(!FollowingHost && move.EndTurn && !input.Followed && input.Expected is {EndTurn:false} skipped)
         {
             if(earlyEndRound!=input.Round)earlyEndSeats.Clear();
             earlyEndRound=input.Round;
             earlyEndSeats.Add(actual.Seat);
-            StopPlaybackForDeparture();
             TraceRoute(room,"early_end_departure",new {actionId=action.Id,round=input.Round,seat=actual.Seat,
                 skipped=TraceGuide(skipped)});
         }
         ReadRecordedHp(room,round);
         battleRecord=null;
+    }
+
+    // Keep a verified cached graph visible while its suffix is checked.
+    // Every skipped lane must actually have ended in that graph.
+    private bool HasConfirmedEndContinuation(int round)
+    {
+        if((startingRoute??presentedRoute) is not {Proof:{} proof,Line.HasVerifiedRoute:true} cached ||
+            round!=earlyEndRound || cached.Progress.Round!=round || proof.View.Round!=round)return false;
+        return earlyEndSeats.All(id=>proof.View.Actions.Any(a=>a.EndTurn &&
+            proof.View.Party[a.Seat].Id==id && cached.Progress.Includes(round,a.Step)));
     }
 
     private static bool UndoRecordedEnd(CombatState room,RecordedRound round,int seat)

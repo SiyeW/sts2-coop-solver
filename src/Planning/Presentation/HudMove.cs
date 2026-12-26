@@ -194,10 +194,12 @@ internal sealed record HudPick(int Seat,HudCardLabel[] Cards,
 }
 
 internal sealed record HudMove(int Seat,HudMoveKind Kind,HudCardLabel? Card=null,HudName? Potion=null,int? PotionSlot=null,
-    HudTarget? Target=null,HudPick[]? Picks=null,int? NextRound=null,HudPick[]? NextPicks=null)
+    HudTarget? Target=null,HudPick[]? Picks=null,int? NextRound=null,HudPick[]? NextPicks=null,
+    string? CardStateDigest=null,int? CardOccurrence=null)
 {
     internal bool EndTurn=>Kind==HudMoveKind.EndTurn;
     internal bool IsPotion=>Kind==HudMoveKind.Potion;
+    public bool HidePotionSlot { get; init; }
 
     internal string Text(bool legacy=false)
     {
@@ -206,7 +208,7 @@ internal sealed record HudMove(int Seat,HudMoveKind Kind,HudCardLabel? Card=null
         if(Card!=null)return Card.Text(legacy);
         if(!IsPotion)return legacy?"选择":Ui.Text("route.choice");
         string title=Potion?.Read()??Ui.Missing;
-        string slot=PotionSlot is int n?
+        string slot=!HidePotionSlot && PotionSlot is int n?
             legacy?$"（药水槽 {n}）":Ui.UsesCompactCaptionSpacing?"（"+Ui.Text("format.006",n)+"）":" ("+Ui.Text("format.006",n)+")":"";
         return (legacy?"用药 ":"")+title+slot;
     }
@@ -216,7 +218,7 @@ internal sealed record HudMove(int Seat,HudMoveKind Kind,HudCardLabel? Card=null
 
     internal string? Choices()
     {
-        string result=string.Join(Ui.Text("ui.044"),InlinePicks().Select(pick=>pick.Text()));
+        string result=string.Join(Ui.Text("ui.044"),InlinePicks().Select(pick=>pick.Text(Seat+1)));
         return result.Length==0?null:result;
     }
 

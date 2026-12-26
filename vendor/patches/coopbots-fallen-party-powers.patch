@@ -1,0 +1,47 @@
+--- a/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
++++ b/src/CoopBots.Kernel/Vendor/Search/SimulatedCombatState.cs
+@@ -955,5 +955,12 @@
+     {
+         if (target.Player != null && _predictionState?.GetCreature(target).IsDead == true &&
+-            typeof(T) != typeof(FrailPower) && typeof(T) != typeof(WeakPower) && typeof(T) != typeof(VulnerablePower))
++            ((typeof(T) != typeof(FrailPower) && typeof(T) != typeof(WeakPower) && typeof(T) != typeof(VulnerablePower))
++             // The pets' ShouldAllowHitting checks every target, not just its owner.
++             // Use projected HP here instead of asking about the live creature.
++             || GetEffectiveHookListeners().Any(listener => listener is DieForYouPower
++#if !COOPSOLVER_GAME_STABLE
++                or WuppysLoyaltyPower
++#endif
++             )))
+             return;
+ 
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.EnemyTurn.cs
+@@ -419,4 +419,18 @@
+         }
+ 
++        // Only consulted for a fallen recipient. Pet powers survive pet death.
++        internal bool BlocksFallenPower()
++        {
++            CombatHotState view = default;
++            for (int seat = 0; seat < state.PlayerCount; seat++)
++            {
++                var rules = state.Read(seat, ref view, out _);
++                if (HotCombatEngine.GetPowerAmountById(in view, rules, 1, HotPowerId.DieForYouPower) > 0 ||
++                    HotCombatEngine.GetPowerAmountById(in view, rules, 2, HotPowerId.WuppysLoyaltyPower) > 0)
++                    return true;
++            }
++            return false;
++        }
++
+         internal void ApplyPowerToParty(ref CombatHotState active,ref HotColdSidecar? cold,HotRules rules,
+             HotExecScratch scratch,byte dealer,HotPowerId power,int amount)
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Damage.cs
+@@ -1797,5 +1797,6 @@
+         if ((GetCreatureRef(ref s, ownerSlot).Flags & HotCreatureFlags.Alive) == 0 &&
+             !(ownerSlot == 0 && scratch?.TeamEnemyTurn != null && applierSlot >= 3 && !isCardSource &&
+-              pid is HotPowerId.FrailPower or HotPowerId.WeakPower or HotPowerId.VulnerablePower) &&
++              (pid is HotPowerId.FrailPower or HotPowerId.WeakPower or HotPowerId.VulnerablePower) &&
++              !scratch.TeamEnemyTurn.BlocksFallenPower()) &&
+             !(ownerSlot == 0 && pid == HotPowerId.OneForAllPower && isCardSource &&
+               amount > 0 && HotPowerLink.IsRemote(applierSlot)))

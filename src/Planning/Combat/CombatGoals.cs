@@ -57,6 +57,26 @@ internal sealed record GoalResult(CombatGoal Kind,int Lost,bool Escaped=false)
     })).Kind;
     private static readonly ConditionalWeakTable<TerminalRecord,GoalResult> endings=new();
     internal static GoalResult? For(TerminalRecord? end)=>end!=null && endings.TryGetValue(end,out var g)?g:null;
+    internal static bool TryConnect(KernelSession opening,KernelSession prefix,KernelSession live,
+        TerminalRecord ending,out GoalResult? goal)
+    {
+        goal=For(ending);
+        var kind=KindAt(opening);
+        if(kind!=(goal?.Kind??CombatGoal.None))return false;
+        if(kind==CombatGoal.None)return true;
+        if(KindAt(live)!=kind)return false;
+        if(kind==CombatGoal.MaxHp)
+        {
+            if(!finalMaxHp.TryGetValue(goal!,out var final) || opening.Party.Any(p=>!final.ContainsKey(p.NetId)))return false;
+            goal=goal!.FromBattleStart(live,opening.Party.ToDictionary(p=>p.NetId,p=>opening.MaxHp(p.Creature)));
+            return true;
+        }
+        // Loot and escaped enemies can outlive the active enemy roster.
+        var a=(SimulatedCombatState)prefix.Simulator.State.CombatState;
+        var b=(SimulatedCombatState)live.Simulator.State.CombatState;
+        return a.EscapedCreatures.ToHashSet().SetEquals(b.EscapedCreatures) &&
+            (kind==CombatGoal.Training || a.UnrecoveredLoot(prefix.Simulator)==b.UnrecoveredLoot(live.Simulator));
+    }
     internal static TerminalRecord Tag(TerminalRecord end,GoalResult? goal)
     {if(goal!=null)endings.AddOrUpdate(end,goal);return end;}
     internal static GoalResult? Capture(KernelSession root,KernelSession state)

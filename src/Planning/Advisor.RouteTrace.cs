@@ -125,11 +125,17 @@ internal sealed partial class Advisor
             if(seat.ToEnd is not int n)return;
             loss+=n;
         }
+        var departure=openingDeparture;
+        if(departure is {} pendingAnswer && (pendingAnswer.Revision!=row.LossRevision ||
+            pendingAnswer.Before!=loss || frame.Round!=1))openingDeparture=null;
         if(lastDisplayedLoss is int prior && (row.Outcome=="败" || loss>prior))
         {
             increasesRecorded++;
             var source=sharedOpening?this:liveAdvisor;
-            TraceRoute(room,"live_loss_increase",new {
+            bool answered=departure is {} answer && ReferenceEquals(answer.Room,room) &&
+                answer.Before==prior && row.LossRevision!=answer.Revision && row.LossIncreased &&
+                (answer.After==null || answer.After==loss && answer.Outcome==row.Outcome);
+            TraceRoute(room,answered?"opening_choice_departure":"live_loss_increase",new {
                 encounter=room.Encounter?.Id.Entry,prior,loss,row.Outcome,row.End,row.Round,
                 bySeat=row.Party.Select(s=>new {s.ToEnd,past=PastLoss(s.Id),s.Potions}).ToArray(),
                 generation=source?.generation,pending=source?.pendingCheckVisible,

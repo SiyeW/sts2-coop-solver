@@ -1,0 +1,17 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
+@@ -10,12 +10,12 @@
+ // run RNG streams have one owner so changing the acting seat cannot restore old values.
+ internal sealed partial class HotTeamState
+ {
+-    private sealed record Seat(HotRules Rules, ReadOnlyMemory<byte> Bytes, HotColdSidecar? Cold,
++    private sealed record Seat(HotRules Rules, SeatImage Bytes, HotColdSidecar? Cold,
+         (uint CombatId, short Count, ushort PetCount)[] PoweredHits, bool Alive, bool PendingSetup, bool Participates, bool Ready, bool CanUndo, int FilledPotions, ushort RootPotionsUsed = 0, int ExplicitPotionsUsed = 0,
+         int OptionalPotionCost = 0, int OptionalPotionsUsed = 0, int WorkspaceRow = -1, bool HasTank = false, bool HasIntercept = false, ulong CoveredBy = 0, bool HasSurrounded = false, int SoulSource = -1, ulong WatchedSeats = 0, bool WatchesAttacks = false, bool HasUnderworld = false, ulong HookMask = 0)
+     {
+         public HotRules Rules { get; set; } = Rules;
+-        public ReadOnlyMemory<byte> Bytes { get; set; } = Bytes;
++        public SeatImage Bytes { get; set; } = Bytes;
+         public HotColdSidecar? Cold { get; set; } = Cold;
+         public (uint CombatId, short Count, ushort PetCount)[] PoweredHits { get; set; } = PoweredHits;
+         public bool Alive { get; set; } = Alive;

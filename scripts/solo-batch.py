@@ -24,7 +24,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 ROLES = ("IRONCLAD", "SILENT", "DEFECT", "REGENT", "NECROBINDER", "FOOL")
 ERRORS = {
-    "snapshot-target-changed",
+    "snapshot-target-changed", "live_loss_increase", "live_suffix_difference",
     "hud-search-error", "capture_rejected", "choice_departure", "packed_replay_error", "search_error", "auto_play_position_mismatch", "auto_play_choice_departure",
     "opening_promotion_failed", "playback-route-departure", "playback-stopped", "playback-stalled",
     "playback-unavailable", "search-stalled", "ai-stalled", "harness-error",
@@ -118,7 +118,10 @@ class RunProcesses:
         try:
             if not self.api.TerminateJobObject(handle, 1):
                 raise ctypes.WinError(ctypes.get_last_error())
-            deadline = time.monotonic() + 10
+            # With several headless seats Windows can report zero active job
+            # members before all process handles signal. Bound the combined
+            # wait once for the entire job, and still fail on a stuck child.
+            deadline = time.monotonic() + 60
             # JOBOBJECT_BASIC_ACCOUNTING_INFORMATION: four LARGE_INTEGER
             # counters, page faults, total processes, active processes, exited.
             info = (wintypes.DWORD * 12)()
@@ -133,7 +136,7 @@ class RunProcesses:
         finally:
             self.api.CloseHandle(handle)
         for process in self.processes:
-            process.wait(timeout=10)
+            process.wait(timeout=max(0, deadline - time.monotonic()))
 
 
 def free_port():
@@ -232,6 +235,10 @@ def stage_game(args, scratch, port, probe, account_id=1):
         for item in package.infolist():
             within(mods, mods / item.filename)
         package.extractall(mods)
+    if native := getattr(args, "native_mod", None):
+        shutil.copytree(native.parent, mods / "NativeGameplayMod")
+        for i, extra in enumerate(getattr(args,"extra_native_mod",[])):
+            shutil.copytree(extra.parent, mods / f"NativeGameplayMod{i + 2}")
     framework = getattr(args, "ritsu", None)
     solver_manifest = json.loads((mods / "CoopSolver/CoopSolver.json").read_bytes())
     needs_framework = any(dependency.get("id") == "STS2-RitsuLib"
@@ -285,7 +292,7 @@ def stage_game(args, scratch, port, probe, account_id=1):
         save = profile / "saves"
         save.mkdir(parents=True)
         write_json(save / "progress.save", {"schema_version": 24, "enable_ftues": False})
-        write_json(save / "prefs.save", {"upload_data": False, "mute_in_background": False})
+        write_json(save / "prefs.save", {"upload_data": False, "mute_in_background": True})
     # SearchCapacity.Load falls back to 1000 MB for any unlisted value.
     if args.memory not in (100,250,500,750,1000,2500,5000):
         raise ValueError(f"Unsupported tree limit {args.memory} MB")
@@ -297,6 +304,37 @@ def stage_game(args, scratch, port, probe, account_id=1):
 
 def summarize(case, scratch, events):
     errors = [e for e in events if e["kind"] in ERRORS]
+    if os.getenv("COOP_BATCH_SWITCH_PLAYBACK") == "1":
+        pending = None
+        confirmed = 0
+        for e in events:
+            if e["kind"] == "switch-off":
+                pending = e
+                manual = False
+            elif pending and e["kind"] == "manual-follow":
+                manual = True
+            elif pending and e["kind"] == "switch-on":
+                confirmed += int(manual)
+                before, after = pending["detail"]["loss"], e["detail"]["loss"]
+                if before is not None and after is not None and after > before:
+                    errors.append(dict(e, kind="switch-loss-increase", before=before))
+                pending = None
+        if not confirmed:
+            errors.append({"kind":"missing-manual-resume", "battle":0, "detail":{}})
+    # A new recommendation can replace a departed line before the HUD reports it.
+    # Grade the recorded input as well, restricted to real automatic playback.
+    playback = {"followed": 0, "ungraded": 0, "unexpected": 0}
+    for event in events:
+        if event["kind"] != "action" or event.get("phase") != 2:
+            continue
+        action = event["detail"]["detail"]
+        if action.get("rejected") or action.get("followed") is False:
+            playback["unexpected"] += 1
+            errors.append(dict(event, kind="unexpected-action"))
+        elif action.get("followed") is True:
+            playback["followed"] += 1
+        else:
+            playback["ungraded"] += 1
     log = scratch / "game.log"
     if log.exists():
         with log.open(encoding="utf-8", errors="replace") as stream:
@@ -326,7 +364,7 @@ def summarize(case, scratch, events):
             card = event["detail"]["card"] + ("+" if event["detail"]["upgrade"] else "")
             plays[card] = plays.get(card, 0) + 1
     write_json(case / "result.json", {"terminal": terminal, "errors": len(errors),
-                                     "battles": checkpoints, "playedCards": plays})
+                                     "battles": checkpoints, "playedCards": plays, "playback": playback})
     menus=[e for e in events if e["kind"]=="sample-menu"]
     if menus:
         write_json(case/"local-menus.json",menus)
@@ -361,11 +399,11 @@ def isolated_game_directory(parent, prefix="coop-solo-run-"):
     try:
         yield scratch.name
     finally:
-        for delay in (0.05, 0.15, 0.4, 0.8, 1.6, 3.2, None):
+        for delay in (0.05, 0.15, 0.4, 0.8, 1.6, 3.2, 5, 10, None):
             try:
                 scratch.cleanup()
                 break
-            except PermissionError as exc:
+            except OSError as exc:
                 if delay is None or getattr(exc, "winerror", None) not in (5, 32, 33):
                     raise
                 time.sleep(delay)
@@ -399,6 +437,12 @@ def run_one(args, batch, role, index, probe):
         write_json(scratch / "case.json", {"role": role, "seed": seed, "port": port})
         env = dict(os.environ, APPDATA=str(user.parent), LOCALAPPDATA=str(local),
                    TEMP=str(temp), TMP=str(temp),
+                   COOP_TEST_TURN_ENGINE=str(int(bool(getattr(args,"native_mod",None)))),
+                   COOP_NATIVE_CARDS=",".join(args.native_cards or []),
+                   COOP_NATIVE_SLOT=str(args.native_potion_slot) if args.native_potion_slot is not None else "",
+                   COOP_NATIVE_SECOND=str(int(args.native_second_turn)),
+                   COOP_NATIVE_DUPLICATE=str(int(args.native_duplicate)),
+                   COOP_NATIVE_TRACE=str(case) if args.native_trace else "",
                    COOP_BATCH_MEMORY_FILE=str(case / "memory.csv"),
                    COOP_BATCH_EVENTS=str(trace), COOP_BATCH_ROLE=role, COOP_BATCH_SEED=seed,
                    COOP_BATCH_SAVE=str(user / "default/1/modded/profile1/saves/current_run.save"),
@@ -483,11 +527,13 @@ def compile_probe(args, batch, source):
       $ErrorActionPreference='Stop'
       . $env:COOP_COMPILER
       Compile-GameLibrary -Compiler (Get-GameCSharpCompiler) -GameData $env:COOP_GAME_DATA `
-        -Destination $env:COOP_PROBE -Sources @($env:COOP_PROBE_SOURCE,$env:COOP_BINDINGS)
+        -Destination $env:COOP_PROBE -Sources @($env:COOP_PROBE_SOURCE,$env:COOP_BINDINGS,$env:COOP_NATIVE_FIELDS,$env:COOP_RNG_AUDIT)
     """
     subprocess.run([ps, "-NoProfile", "-Command", command], check=True, env=dict(
         os.environ, COOP_COMPILER=str(ROOT / "scripts/game-compiler.ps1"), COOP_GAME_DATA=str(data),
         COOP_PROBE=str(probe), COOP_PROBE_SOURCE=str(source),
+        COOP_RNG_AUDIT=str(ROOT / "tests/NativeDifferential/RngAudit.cs"),
+        COOP_NATIVE_FIELDS=str(ROOT / "tests/NativeDifferential/NativeFields.cs"),
         COOP_BINDINGS=str(ROOT / "tests/SoloBatch/AdvisorBindings.cs"),
     ))
     return probe
@@ -518,11 +564,35 @@ def main():
     parser.add_argument("--resume", type=Path, help="Read an opening save from an evidence archive into the isolated profile")
     parser.add_argument("--combat-only", action="store_true", help="Replay just the saved battle without starting inference")
     parser.add_argument("--instant", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--native-cards",nargs="+")
+    parser.add_argument("--native-potion-slot", type=int)
+    parser.add_argument("--native-second-turn", action="store_true")
+    parser.add_argument("--native-duplicate", action="store_true")
+    parser.add_argument("--native-trace",action="store_true")
     parser.add_argument("--trace-intents", action="store_true", help="Keep native intent, stun, and damage events for a failed battle")
     parser.add_argument("--game-mode", choices=["Standard","Dread","Blitz"], default="Standard")
     parser.add_argument("--temperature", type=float, choices=[1,2,3,5], default=1)
     parser.add_argument("--local-menus", action="store_true", help="Sample visible choices without SpireAdvisor")
+    parser.add_argument("--switch-playback", action="store_true", help="Interrupt autoplay, follow the recommendation manually and resume at least once")
+    parser.add_argument("--native-mod", type=Path, help="Gameplay mod manifest in a dedicated mod folder. Test the native playback button in isolation.")
+    parser.add_argument("--native-simulations", type=int, default=3, help="Completed native simulations before playback")
     args = parser.parse_args()
+    if args.native_mod:
+        args.native_mod=args.native_mod.resolve(strict=True)
+        if not args.native_mod.is_file() or args.native_mod.suffix.lower()!=".json" or not args.native_mod.with_suffix(".dll").is_file():
+            parser.error("--native-mod expects a manifest and its sibling DLL")
+        if args.native_trace or args.native_simulations<1:
+            parser.error("Native playback needs a positive simulation budget and no scripted native trace")
+        with zipfile.ZipFile(args.package) as package:
+            if "CoopSolver/native/Engine.dll" not in package.namelist():
+                parser.error("Native playback requires the local turn engine build")
+        args.min_search=args.max_search=args.native_simulations
+    if args.native_cards and not (args.native_trace and args.resume and args.combat_only):
+        parser.error("card probe requires isolated native combat trace")
+    if args.native_potion_slot is not None and (args.native_potion_slot<0 or not (args.native_trace and args.resume and args.combat_only)):
+        parser.error("potion probe requires a nonnegative slot, --native-trace --resume and --combat-only")
+    if (args.native_second_turn or args.native_duplicate) and args.native_potion_slot is None:
+        parser.error("specify --native-potion-slot")
     if not args.resume and os.getenv("COOP_SOAK_RESERVE") == "1":
         import importlib
         importlib.import_module("multi-batch").replay_saved_battles(args)
@@ -530,6 +600,8 @@ def main():
             return 0
     if args.resume:
         args.game_mode = json.loads(args.resume.read_bytes()).get("game_mode", "standard").title()
+    if args.switch_playback:
+        os.environ["COOP_BATCH_SWITCH_PLAYBACK"]="1"
     if args.local_menus:
         if args.game_mode != "Standard": parser.error("Local menus need a standard run")
         args.combat_only = True
@@ -578,15 +650,24 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     batch = args.output.resolve() / dt.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     batch.mkdir()
-    probe = compile_probe(args, batch, ROOT / "tests/SoloBatch/ResearchProbe.cs")
     with args.package.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
     build = {"package": str(args.package), "sha256": digest, "game": str(args.game),
              "release": json.loads((args.game/"release_info.json").read_bytes())}
+    if args.native_trace:
+        build["native_game_sha256"]=hashlib.sha256((args.game/"data_sts2_windows_x86_64/sts2.dll").read_bytes()).hexdigest()
+    if args.native_mod:
+        build["nativeGameplayMod"]=args.native_mod.name
     if args.baselib:
         build["baselib"] = manifest["version"]
     write_json(batch / "build.json", build)
     print(f"Batch directory: {batch}", flush=True)
+    with isolated_game_directory(batch, prefix="probe-") as scratch:
+        probe = compile_probe(args, Path(scratch), ROOT / "tests/SoloBatch/ResearchProbe.cs")
+        return run_batch(args, batch, probe)
+
+
+def run_batch(args, batch, probe):
     results = []
     for index, role in enumerate(args.characters * args.runs_per_character, start=1):
         try:

@@ -94,10 +94,38 @@ internal sealed partial class Advisor
             return ConsumeOrder(line,proof,used,new[]{input},root) is {} consumed
                 ?new(plan,root,new(root.TurnNumber,consumed),line,proof):null;
         }
+        // Exact order needs no dependency certificate. Never treat this progress as
+        // proof that any other permutation is legal.
+        if(serialView && hudFrame is {Live:true,Plan:{Party.Length:>1} serialPlan} &&
+            serialPlan.Start==origin.TurnNumber && ReferenceEquals(chosen?.Hud,serialPlan) &&
+            (potion?.Line??advisor.shownLine) is {} serialLine)
+        {
+            var used=Used(serialPlan,origin);
+            if(used.Where((value,index)=>value!=index).Any())return null;
+            if(input.Kind=="undo")
+            {
+                if(used.Length==0 || serialLine.Steps.ElementAtOrDefault(used[^1]) is not {EndTurn:true} end ||
+                    end.Player.NetId!=input.Seat)return null;
+                return new(serialPlan,origin,new(origin.TurnNumber,used[..^1]),serialLine);
+            }
+            if(serialLine.Steps.ElementAtOrDefault(used.Length) is {} expected && input.Matches(expected,origin))
+                return new(serialPlan,origin,new(origin.TurnNumber,used.Append(used.Length).ToArray()),serialLine);
+            return null;
+        }
         if(hudFrame is {Live:true,Plan:{} visible} visibleFrame &&
             VerifiedSharedGraph(visibleFrame,origin.TurnNumber) is {} visibleGraph &&
             dependencyGraphs.PublishedRound(visible,origin,visibleGraph) is {} published &&
             Match(visible,origin,published.Line,published.Proof) is {} visibleMatch)return visibleMatch;
+
+        // A replacement line is visible before its dependency graph finishes.
+        // The exact first move already fixes all its picks. Do not bind it to
+        // an older graph for the same card with a different discard.
+        if(!readiness && hudFrame is {Live:true,Hidden:false,LiveHold:LiveRouteHold.None,RouteDiverged:false,
+                Plan:{} headPlan} frame && headPlan.Start==origin.TurnNumber &&
+            frame.Executed?.Steps is not {Length:>0} && Used(headPlan,origin).Length==0 &&
+            dependencyGraphs.LineAtRoot(headPlan,origin) is {Ending.Verified:true,Steps:[var first,..]} exact &&
+            input.Matches(first,origin))
+            return new(headPlan,origin,new(origin.TurnNumber,[0]),exact);
 
         if(chosen?.Hud is {} plan && (potion?.Line??advisor.shownLine) is {} current &&
             dependencyGraphs.TryGet(plan,origin,current,origin.TurnNumber,out var proof) && proof!=null &&
@@ -193,18 +221,13 @@ internal sealed partial class Advisor
     private sealed class PendingHand(GameAction action,KernelSession? root,Move? move,KernelChoice[] choices)
     {
         internal GameAction Action=action;
+        internal HudBattleCue? NativeCue;
+        internal HudFrame? NativeRoute;
+        internal HudPick[] NativePicks=[];
         internal int LossAtStart;
         internal KernelSession? Root=root;
         internal Move? Move=move;
         internal KernelChoice[] Choices=choices;
-        // Remote selection can arrive after a newer search has replaced the prompt.
-        private readonly KernelChoice[] startingChoices=choices;
-        internal KernelChoice? OriginalChoice((ulong Owner,uint Id) key)
-        {
-            var pos=MenuPosition(key);
-            return startingChoices.Where(c=>c.Owner==pos.Owner && IsEndChoice(c)==pos.End &&
-                c.Options is {Count:>0}).ElementAtOrDefault(pos.Ordinal);
-        }
         internal PackedGameplaySearch.Input? Compact;
         internal string? CompactError;
         internal readonly SimulationMeter MenuMeter=new();
@@ -225,7 +248,7 @@ internal sealed partial class Advisor
                 var known=observedMenus.ToArray();
                 if(System.Environment.GetEnvironmentVariable("COOP_BATCH_EVENTS")!=null)
                     RouteTrace.Write("menu_search_root",new {
-                        move=Move.Key,Move.Seat,Move.Slot,Move.Target,compact=Compact!=null,CompactError,
+                        move=Move.Key,Move.Seat,Move.Slot,Move.Target,compact=Compact!=null,CompactError,inherited=Inherited!=null,PresentationStep,
                         menus=known.Select(x=>new {x.Key.Owner,x.Key.Ordinal,x.Key.End,slots=x.Value.Answer?.Slots,x.Value.Offer.Min,x.Value.Offer.Max,x.Value.Offer.Options}).ToArray()
                     });
                 Probe=new(Root,Move,MenuMeter,memory,Compact,CompactError,
@@ -356,6 +379,10 @@ internal sealed partial class Advisor
         if(action is not (PlayCardAction or UsePotionAction or EndPlayerTurnAction or UndoEndPlayerTurnAction))return;
         turnOpeningRound=0;
         bool resuming=openChoices.ContainsKey(action);
+        // Completing the opening choice itself advances NextActionId. Only
+        // a new combat input invalidates the accepted post-choice plan.
+        if(!resuming){guestOpeningAnswer=null;openingDeparture=null;}
+        if(!resuming)nativeSelection=null;
         if(resuming && ReferenceEquals(routeInputInFlight,action))return;
         routeInputInFlight=action;
         var room=CombatManager.Instance.DebugOnlyGetState();
@@ -376,6 +403,8 @@ internal sealed partial class Advisor
             _=>null
         };
         bool usable=played!=null && !rejectedRouteChoices.Contains(action);
+        if(!resuming && room!=null && played!=null && FollowingHost)
+            RefreshBeforeAction(room,action.Id);
         if(!resuming && room!=null && played!=null)
             TraceRoute(room,"action_start",new {actionId=action.Id,actual=TraceInput(room,played),
                 autoPlay=ReferenceEquals(playback?.Pending,action),
@@ -440,7 +469,15 @@ internal sealed partial class Advisor
             var id=move?.Key??nativePotion?.Id.Entry;
             if(id!=null)startedPotions[bottleAction]=(id,move?.Target??NativePotionTarget(bottleAction,nativePotion));
         }
-        var pending=new PendingHand(action,source,move,same && ReferenceEquals(source,view.root)?HandChoiceProbe.Choices(planned):System.Array.Empty<KernelChoice>());
+        // MatchPresentedStep has already checked the player, physical action,
+        // target and dependency edges. Capturing a new board while the menu
+        // opens must not discard that verified continuation. Only a first
+        // step from the same root can seed the new search directly.
+        bool sameRoot=same && ReferenceEquals(source,view.root);
+        bool carry=sameRoot || presented is {Line:not null} &&
+            (presented.Proof!=null || presented.Progress.Steps is [0] && ReferenceEquals(presented.Origin,view.root)) && planned!=null &&
+            planned.Player.NetId==action.OwnerId && played?.Matches(planned,presented.Origin)==true;
+        var pending=new PendingHand(action,source,move,carry?HandChoiceProbe.Choices(planned):System.Array.Empty<KernelChoice>());
         if(!FollowingHost && searchEnabled && SearchCapacity.OpeningPercent<100 && source!=null && move!=null && room!=null)
         {
             pending.Compact=ReferenceEquals(source,view.root)?view.engine?.InputFor(source):null;
@@ -449,12 +486,33 @@ internal sealed partial class Advisor
             if(pending.Compact?.Battle is {} retained)packedBattle=retained;
         }
         pending.Potion=nativePotion;
+        bool MatchesMenu(HudFrame? candidate)=>candidate is {Hidden:false,Live:true,BattleCue:{Offers:{Length:>0} offers} cue,Plan:{Moves:[{Picks:{} picks},..]}} &&
+            played!=null && cue.Player==played.Seat && cue.SourceId==played.Id && cue.TargetId==played.Target &&
+            offers.Length==picks.Length && (cue.Kind switch {
+                HudMoveKind.Card=>played.Kind=="card" && played.Copy!=null &&
+                    cue.CardDigest==HudGraphAction.DigestCardState(played.Copy.Key) && cue.Occurrence==played.Copy.Occurrence,
+                HudMoveKind.Potion=>played.Kind=="potion" && cue.Slot==played.Slot,
+                _=>false
+            });
+        // Record the departure against the current plan above. Recover only
+        // the choice for the action actually submitted, not its old verdict.
+        var guide=MatchesMenu(hudFrame)?hudFrame:
+            !FollowingHost && usable && room!=null && hudFrame is {Hidden:false,Live:true}
+                ?NativeBridge.PriorMenu(room,action,MatchesMenu):null;
+        if(guide is {BattleCue:{} cue,Plan:{Moves:[{Picks:{} picks},..]}})
+        {
+            pending.NativeCue=cue;
+            pending.NativePicks=picks;
+            pending.NativeRoute=guide;
+            nativeSelection=pending;
+            selectionChangedAt=System.Environment.TickCount64;
+        }
         pending.Battle=exchange;
-        if(same && ReferenceEquals(source,view.root) && previous?.Ending is {Verified:true} &&
+        if(carry && previous?.Ending is {Verified:true} &&
             (presented?.Plan??view.displayedPotion?.Result.Hud??view.savedResult?.Hud) is {} current && pending.Choices.Length>0)
         {
             pending.Inherited=(previous,current);
-            pending.Rendered=step==0?previous:null;pending.Display=current;
+            pending.Rendered=sameRoot && step==0?previous:null;pending.Display=current;
         }
         var progress=presented?.Progress??startingSharedProgress;
         var plan=presented?.Plan??sharedPresentation?.Plan;
@@ -577,7 +635,7 @@ internal sealed partial class Advisor
                     var v=o.Value;
                     var text=FormatSteps(choiceRoom,v.Steps,s.Root.TurnNumber,s.Root,menuSide.targetNames);
                     var outcome=v.Ending!.Victory?"模拟胜利":"全队倒下";
-                    var model=menuSide.MakeHud(v,outcome+"\n"+text,$"{outcome} · 当前选牌 · 发现时搜索 {Compact(v.FoundAt)} 次",s.Root);
+                    var model=menuSide.MakeHud(v,outcome+"\n"+text,$"{outcome}，当前选牌，发现时搜索 {Compact(v.FoundAt)} 次",s.Root);
                     return new PotionRoute<DisplayedPotion>(o.Cost,new(new OpeningResult(v.Ending,v.Steps.Length,v.Score,model.Steps,model.Result,v.Risks,model,
                         SeedRoute.FromLine(s.Root,v),ResourceScoreVersion:4),v));
                 }))front.Offer(row.Cost,row.Value,CompareDisplay);
@@ -604,7 +662,7 @@ internal sealed partial class Advisor
             {
                 var text=FormatSteps(room,line.Steps,s.Root.TurnNumber,s.Root,displaySide.targetNames);
                 var label=line.Ending==null?"胜负未定":line.Ending.Victory?"模拟胜利":"全队倒下";
-                s.Display=displaySide.MakeHud(line,label+"\n"+text,$"{label} · 当前选牌 · 发现时搜索 {Compact(line.FoundAt)} 次",s.Root);
+                s.Display=displaySide.MakeHud(line,label+"\n"+text,$"{label}，当前选牌，发现时搜索 {Compact(line.FoundAt)} 次",s.Root);
                 s.Rendered=line;nextHud=0;
             }
         }

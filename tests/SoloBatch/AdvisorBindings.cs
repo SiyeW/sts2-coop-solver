@@ -79,7 +79,9 @@ internal static class BatchMenu
     private static readonly HashSet<ulong> tried=new();
     private static ulong previous;
     private static int repeats;
+    private static readonly Dictionary<ulong,int> rewardAttempts=new();
     private static ulong lastProceed,departedProceed;
+    private static readonly HashSet<ulong> departingRooms=new();
     private static readonly bool enabled=System.Environment.GetEnvironmentVariable("COOP_BATCH_LOCAL_MENUS")=="1";
 
     public static void Tick(string key,System.Action<string,object> log,bool treasureOnly=false)
@@ -91,6 +93,11 @@ internal static class BatchMenu
             int hash=73;
             foreach(char c in key)hash=unchecked(hash*31+c);
             rng=new System.Random(hash);
+            // Resume at the recorded position in the local menu sampler.
+            var seat=System.Environment.GetEnvironmentVariable("COOP_BATCH_INDEX");
+            if(int.TryParse(System.Environment.GetEnvironmentVariable("COOP_BATCH_MENU_DRAWS_"+seat),out var draws)
+                && draws is >0 and <=100000)
+                for(int i=0;i<draws;i++)rng.Next();
         }
         // Mend opens the native target selector, not a clickable menu.
         // The local-menu loop also runs in the lobby, before NRun exists.
@@ -137,22 +144,36 @@ internal static class BatchMenu
             purchase.GetAwaiter().GetResult();
             purchase=null;
         }
+        // Some deck selectors allow a zero-card preview, but its confirm
+        // handler ignores empty selections. Prefer a card before previewing.
+        var selectedCards=overlay!=null && !travel && overlay.GetType().Name.StartsWith("NDeck",System.StringComparison.Ordinal)
+            ?AccessTools.Field(overlay.GetType(),"_selectedCards")?.GetValue(overlay):null;
+        bool emptySelection=selectedCards!=null &&
+            AccessTools.Property(selectedCards.GetType(),"Count")?.GetValue(selectedCards) is 0;
         int best=0;
         void Visit(Godot.Node node)
         {
             if(node is Godot.CanvasItem item && !item.IsVisibleInTree())return;
+            if(!travel && departingRooms.Contains(node.GetInstanceId()))return;
             if(shopping && node is MegaCrit.Sts2.Core.Nodes.Screens.Shops.NMerchantSlot slot &&
                 slot.Entry is { IsStocked:true } entry && (entry.EnoughGold || slot.GetType().Name=="NBlitzMerchantSlot") &&
                 !tried.Contains(slot.GetInstanceId()))slots.Add(slot);
             if(node is MegaCrit.Sts2.Core.Nodes.GodotExtensions.NClickableControl button && button.IsEnabled)
             {
                 var name=node.GetType().Name;
-                if(treasureOnly && name!="NTreasureRoomRelicHolder")return;
+                // Multiplayer rejects lethal event options. Clicking one only
+                // restarts the warning animation, even when the button is enabled.
+                if(name=="NEventOptionButton" && !travel &&
+                    MegaCrit.Sts2.Core.Runs.RunManager.Instance.DebugOnlyGetState()?.Players.Count>1 &&
+                    AccessTools.Method(node.GetType(),"WillKillPlayer")?.Invoke(node,null) is true)return;
+                if(treasureOnly && name is not ("NTreasureRoomRelicHolder" or "NTreasureButton"))return;
                 // After a map vote the departing room remains visible while the next room loads.
                 if(name=="NProceedButton" && button.GetInstanceId()==departedProceed)return;
                 int rank=travel ? (node is MegaCrit.Sts2.Core.Nodes.Screens.Map.NMapPoint &&
                     AccessTools.Property(node.GetType(),"IsTravelable")?.GetValue(node) is true ? 10:0) :
                     name switch {
+                        "NConfirmButton" or "NMiscConfirmButton" when emptySelection=>2,
+                        "NConfirmButton" or "NMiscConfirmButton" when selectedCards!=null && node.GetParent()!=overlay=>10,
                         "NConfirmButton" or "NMiscConfirmButton"=>9,
                         "NRewardButton" or "NEventOptionButton" or "NRestSiteButton" or "NTreasureButton" or "NTreasureRoomRelicHolder"=>7,
                         "NCardHolderHitbox" or "NRelicBasicHolder" when overlay!=null=>6,
@@ -161,6 +182,8 @@ internal static class BatchMenu
                         "NProceedButton"=>2,
                         _=>0
                     };
+                // Two unclaimable rewards can alternate forever with a full belt.
+                if(name=="NRewardButton" && rank>0 && rewardAttempts.GetValueOrDefault(button.GetInstanceId())>=3)rank=1;
                 if(rank>0 && button.GetInstanceId()==previous && repeats>=3)rank=1;
                 if(rank>best){options.Clear();best=rank;}
                 if(rank>0 && rank==best)options.Add(button);
@@ -205,8 +228,20 @@ internal static class BatchMenu
         var pick=options[rng.Next(options.Count)];
         repeats=pick.GetInstanceId()==previous?repeats+1:1;
         previous=pick.GetInstanceId();
+        if(pick.GetType().Name=="NRewardButton")
+            rewardAttempts[previous]=rewardAttempts.GetValueOrDefault(previous)+1;
+        if(travel)rewardAttempts.Clear();
         if(pick.GetType().Name=="NProceedButton")lastProceed=previous;
-        if(travel)departedProceed=lastProceed;
+        if(travel)
+        {
+            departedProceed=lastProceed;
+            // The run model can switch rooms before the old scene is detached.
+            // Clicking the previous event again can reopen the map over a team vote.
+            departingRooms.Clear();
+            var rooms=MegaCrit.Sts2.Core.Nodes.NRun.Instance?.GetNodeOrNull<Godot.Node>("RoomContainer");
+            if(rooms!=null)
+                foreach(var roomNode in rooms.GetChildren())departingRooms.Add(roomNode.GetInstanceId());
+        }
         log("sample-menu",new {screen=root.GetType().Name,button=pick.GetType().Name,choices=options.Count,path=pick.GetPath().ToString()});
         if(pick.GetType().Name=="NCardHolderHitbox")
         {

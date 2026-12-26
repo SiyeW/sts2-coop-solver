@@ -48,6 +48,23 @@ internal sealed class RouteDeaths
     internal HudRoundHp[] Rounds()=>revives.Count==0 && endLoss.Count==0 && unassigned.Count==0 && energyAfter.Count==0 && cardDamage.Count==0 && !damage.Any(n=>n!=0)?rounds.ToArray():
         rounds.Append(new HudRoundHp(current,System.Array.Empty<int>(),System.Array.Empty<int>(),damage.ToArray(),new(cardDamage),EnergyAfter:new(energyAfter),StepDamage:new(stepDamage),DamageNotes:new(damageNotes),UnassignedDamage:new(unassigned),EndLoss:new(endLoss),Revives:new(revives),Recovered:roundRestored.ToArray(),Potions:potions.ToArray(),IncludesBlockDamage:true)).ToArray();
     internal RouteKill[] Freeze()=>kills.ToArray();
+    // Completed rounds and earlier step entries are immutable. Each child
+    // appends at a new step index and owns its current turn's counters.
+    internal RouteDeaths(RouteDeaths src)
+    {
+        living=new(src.living);kills=new(src.kills);formations=new(src.formations);rounds=new(src.rounds);
+        current=src.current;historyIndex=src.historyIndex;lastRevive=src.lastRevive;
+        damage=src.damage.ToArray();potions=src.potions.ToArray();
+        cardDamage=new(src.cardDamage);unassigned=new(src.unassigned);damageNotes=new(src.damageNotes);
+        stepDamage=new(src.stepDamage);energyAfter=new(src.energyAfter);revives=new(src.revives);endLoss=new(src.endLoss);
+        roundLost=src.roundLost.ToArray();roundRestored=src.roundRestored.ToArray();
+        priorLost=src.priorLost.ToArray();priorRestored=src.priorRestored.ToArray();
+        startHp=src.startHp.ToArray();previousHp=src.previousHp.ToArray();
+    }
+    internal HudRoundHp[] PrefixRounds()=>[..rounds,new HudRoundHp(current,roundLost.ToArray(),previousHp.ToArray(),
+        damage.ToArray(),new(cardDamage),EnergyAfter:new(energyAfter),StepDamage:new(stepDamage),
+        DamageNotes:new(damageNotes),UnassignedDamage:new(unassigned),EndLoss:new(endLoss),Revives:new(revives),
+        Recovered:roundRestored.ToArray(),Potions:potions.ToArray(),IncludesBlockDamage:true)];
     internal EnemyFormation[] Formations()=>formations.ToArray();
     private void Note(int step,string row)=>damageNotes[step]=damageNotes.TryGetValue(step,out var prior)?prior+"\n"+row:row;
     internal void Observe(KernelSession session,int step,KernelTeamSearch.Action? action=null,KernelSession? transition=null)

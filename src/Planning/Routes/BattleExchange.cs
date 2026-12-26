@@ -5,7 +5,8 @@ using CoopBots.Kernel;
 
 namespace CoopSolver;
 
-// One instance per attempt. Only immutable action descriptions cross the two searches.
+// One verified ancestry per attempt. The opening and live workers keep
+// independent scratch space, but publish against positions on this path.
 internal sealed partial class BattleExchange
 {
     internal sealed record Continuation(SeedRoute Route,int Used);
@@ -22,9 +23,10 @@ internal sealed partial class BattleExchange
         internal readonly HashSet<SimulationMeter.Counter> Counters=new();
         private SeedRoute? best;
         internal TreeStep[]? IncomingSteps;
-        internal int IncomingSpan=1;
+        internal Position? Parent;
         internal Correction? Repair;
         internal volatile WeakReference<KernelSession>? Observed;
+        internal volatile WeakReference<KernelSession>? SearchRoot;
         internal (int Revision,int Through,int Count)? FailedRecovery;
         internal void Offer(SeedRoute? value){lock(this)best=value;}
         internal SeedRoute? Read(SeedRoute? seen){lock(this)return best==seen?null:best;}
@@ -39,6 +41,13 @@ internal sealed partial class BattleExchange
             // A fresh/reset graph contains only the sentinel root.
             if(positions.Count==1 && confirmedLine==null && promotions.Count==0 && positions[0].Continuations.Count==0)return;
             s.Board(Opening);
+            s.Line(pendingBranch?.Line);
+            if(connectedPath is {} retained)
+            {
+                s.Board(retained.State);
+                if(retained.Root!=null)s.Board(retained.Root);
+                foreach(var step in retained.Trail)s.State(step);
+            }
             s.Owned(SearchTreeMemory.Survey.Buffer(positions.Capacity,8)+SearchTreeMemory.Survey.Buffer(spentPotions.Capacity,8));
             foreach(var pos in positions)
             {
@@ -119,7 +128,7 @@ internal sealed partial class BattleExchange
             if(route?.Terminal==true)Remember(0,route);
         }
     }
-    internal void PublishLive(Position position,SeedRoute route)
+    internal void PublishLive(Position position,SeedRoute route,InteractiveSearch.Line? line=null,KernelSession? root=null)
     {
         lock(positions)
         {
@@ -127,6 +136,22 @@ internal sealed partial class BattleExchange
             int index=positions.IndexOf(position);
             if(index>=0 && route.Terminal && route.Won)
             {
+                if(auditTree)RouteTrace.Write("tree_source",new {index,line=line?.Steps.Length,trail=line?.Trail.Length,
+                    risks=line?.Risks.Length,verified=line?.Ending?.Verified,observed=position.SearchRoot?.TryGetTarget(out var seen)==true && ReferenceEquals(root,seen),
+                    connected=ReferenceEquals(connectedPath?.Node,position)});
+                if(line!=null && root!=null && position.SearchRoot?.TryGetTarget(out var actual)==true &&
+                    ReferenceEquals(root,actual) && line.Ending is {Verified:true,Victory:true} &&
+                    line.Risks.Length==0 && line.Steps.Length==route.Steps.Length)
+                {
+                    pendingBranch=new(route,line,root);
+                    if(!auditTree && connectedPath is {} path && ReferenceEquals(path.Node,position) &&
+                        ReferenceEquals(path.Root,root) && ReturnWin(path,line) is {} winner)
+                    {
+                        PublishLine(winner);
+                        Remember(index,route);
+                        return;
+                    }
+                }
                 // Prioritize the displayed winner, preserving older potion alternatives.
                 if(priorityPromotion is {} older && !ReferenceEquals(older.Route,route))
                     promotions.Enqueue(older);
@@ -270,7 +295,6 @@ internal sealed partial class BattleExchange
     {
         lock(positions)position.Counters.Add(meter.Fresh);
     }
-    internal void Confirm(Position position){lock(positions)position.Connected=true;}
     internal long AdditionalWork(Position? pos,SimulationMeter meter)
     {
         lock(positions)return pos?.Connected==true && pos.Counters.Contains(meter.Fresh)?0:meter.Fresh.Total;
@@ -292,30 +316,60 @@ internal sealed partial class BattleExchange
     private readonly Queue<(Position Position,SeedRoute Route)> promotions=new();
     private (Position Position,SeedRoute Route)? priorityPromotion;
     private IEnumerator<bool>? activePromotion;
+    private IEnumerator<bool>? suspendedAlternative;
+    private bool checkingWinner;
     private bool scheduledPromotion;
     private readonly string? logDirectory;
     private string? lastPromotionFailure;
-    internal void PumpPromotions(SimulationMeter? meter,int extraSlices=3)
+    internal void PumpPromotions(SimulationMeter? meter,int extraSlices=3,bool interleave=false)
     {
         bool urgent;
         lock(positions)
         {
-            if(scheduledPromotion || activePromotion==null && priorityPromotion==null && promotions.Count==0)return;
-            urgent=priorityPromotion!=null || extraSlices<3;
+            if(scheduledPromotion || desiredPath==null && activePromotion==null && suspendedAlternative==null && priorityPromotion==null && promotions.Count==0)return;
+            urgent=desiredPath!=null || priorityPromotion!=null || checkingWinner;
             scheduledPromotion=true;
         }
         // A bounded burst on the simulation thread avoids waiting for a HUD
         // tick and another search batch between every two milliseconds of replay.
-        InteractiveSearch.Dispatcher.Post(()=>{
+        void RunSlice()
+        {
             try
             {
                 // Previously found lines can finish verification while paused.
                 using var count=meter?.Enter();
+                Position? requested;
+                lock(positions){requested=desiredPath;desiredPath=null;}
+                if(requested!=null)
+                {
+                    Prepare(requested);
+                    lock(positions)
+                        if(requested.IncomingSteps==null && !matchingFailed && waitingForIndex==0 &&
+                            ReferenceEquals(positions[^1],requested) && requested.ActionCount>(At(matchedThrough)?.ActionCount??0))
+                            desiredPath=requested;
+                    return;
+                }
+                lock(positions)
+                {
+                    // Suspend a potion alternative at a step boundary. Its replay
+                    // still checks the tape revision when resumed.
+                    if(priorityPromotion!=null && activePromotion!=null && !checkingWinner)
+                    {
+                        suspendedAlternative=activePromotion;
+                        activePromotion=null;
+                    }
+                    if(priorityPromotion==null && activePromotion==null && suspendedAlternative!=null)
+                    {
+                        activePromotion=suspendedAlternative;
+                        suspendedAlternative=null;
+                    }
+                }
                 if(activePromotion==null)
                 {
                     (Position Position,SeedRoute Route) next;
                     lock(positions)
                     {
+                        checkingWinner=priorityPromotion!=null;
                         if(priorityPromotion is {} primary){next=primary;priorityPromotion=null;}
                         else if(!promotions.TryDequeue(out next))return;
                         if(!positions.Contains(next.Position))return;
@@ -338,12 +392,16 @@ internal sealed partial class BattleExchange
                 lock(positions)
                 {
                     scheduledPromotion=false;
-                    if(!urgent || extraSlices<=0 || activePromotion==null && priorityPromotion==null)
-                        extraSlices=0;
+                    if(activePromotion==null)checkingWinner=false;
+                    urgent=desiredPath!=null || checkingWinner || priorityPromotion!=null;
                 }
-                if(extraSlices>0)PumpPromotions(meter,extraSlices-1);
+                // After each 8 ms burst let other interactive work and search
+                // run, without waiting for another game frame to restart replay.
+                if(urgent)PumpPromotions(meter,extraSlices==0?3:extraSlices-1,extraSlices==0);
             }
-        },urgent?null:true);
+        }
+        if(interleave)InteractiveSearch.Dispatcher.ResumeReplay(RunSlice);
+        else InteractiveSearch.Dispatcher.Post(RunSlice,urgent?null:true);
     }
     internal void Failure(string message)
     {
@@ -368,7 +426,7 @@ internal sealed partial class BattleExchange
             int index=positions.IndexOf(position);
             if(index<0)return;
             Remember(index,seed);
-            if(index>0)promotions.Enqueue((position,seed));
+            if(index>0 && seed.Terminal)promotions.Enqueue((position,seed));
         }
     }
     private InteractiveSearch.Line? confirmedLine,lastDelivered;
@@ -401,7 +459,7 @@ internal sealed partial class BattleExchange
             // Independent teammates may interleave differently. Require both
             // the same per-seat inputs and the same erroneous simulated state.
             if(Opening.Party.Count<2 || line.Trail.Length<count ||
-                !line.Trail[count-1].Semantics.StartsWith(prefix.Predicted,StringComparison.Ordinal))continue;
+                !line.Trail[count-1].HasSemanticPrefix(prefix.Predicted))continue;
             bool same=true;
             foreach(var p in Opening.Party)
             {
@@ -456,12 +514,11 @@ internal sealed partial class BattleExchange
             int index=positions.IndexOf(end);
             if(index<0)return null;
             var path=new Stack<TreeStep[]>();
-            while(index>0)
+            for(var point=end;!ReferenceEquals(point,positions[0]);)
             {
-                var point=positions[index];
-                if(point.IncomingSteps==null)return null;
+                if(point.Parent==null || point.IncomingSteps==null)return null;
                 path.Push(point.IncomingSteps);
-                index-=point.IncomingSpan;
+                point=point.Parent;
             }
             return path.SelectMany(steps=>steps).ToArray();
         }
@@ -485,6 +542,8 @@ internal sealed partial class BattleExchange
         lock(positions)
         {
             activePromotion?.Dispose();activePromotion=null;priorityPromotion=null;promotions.Clear();
+            suspendedAlternative?.Dispose();suspendedAlternative=null;checkingWinner=false;
+            connectedPath=null;pendingBranch=null;desiredPath=null;
             openingRoute=null;confirmedLine=lastDelivered=null;openingOptions.Clear();
             undoneReadyWork=0;menuSuffixes.Clear();menuCombinations.Clear();
             foreach(var p in positions)
@@ -554,21 +613,25 @@ internal sealed partial class BattleExchange
                 if(used>=0 && used<candidate.Route.Steps.Length)next.Continuations.Add(new(candidate.Route,used));
             }
             positions.Add(next);
+            pendingBranch=null;connectedPath=null;desiredPath=null;
             foreach(var action in actual)if(action.Kind=="potion"){spentPotions.Add(new(action.Seat,action.Id));potions[action.Seat]=potions.GetValueOrDefault(action.Seat)+1;}
         }
     }
     internal Position? At(int i){lock(positions)return i<positions.Count?positions[i]:null;}
     internal Position? Current(string witness){lock(positions)return positions[^1].Witness==witness?positions[^1]:null;}
-    private IEnumerable<bool> MatchPositions(KernelSession? resume=null,int first=1)
+    private IEnumerable<bool> MatchPositions(KernelSession? resume=null,int first=1,PathBuilder? restored=null)
     {
         var state=resume??Opening;
+        var path=resume==null?new PathBuilder(Opening):restored;
+        void Append(KernelSession after,KernelTeamSearch.Action input)=>path?.Append(after,input);
         for(int index=first;;index++)
         {
             if(At(index) is not {Incoming:{} group} next)yield break;
+            int parent=index-1;
             KernelSession? match=null;
             TreeStep[]? steps=null;
             string? reason=null;
-            foreach(var tick in MatchGroup(state,group,(after,recorded)=>{match=after;steps=recorded.ToArray();},why=>reason=why,next))
+            foreach(var tick in MatchGroup(state,group,(after,recorded)=>{match=after;steps=recorded.ToArray();},why=>reason=why,next,Append,path?.PriorCards))
                 yield return tick;
             if(!ReferenceEquals(At(index),next))yield break;
             if(match==null || steps==null)
@@ -591,7 +654,7 @@ internal sealed partial class BattleExchange
                         yield break;
                     }
                     combined=following with {Actions=combined.Actions.Concat(following.Actions).ToArray()};
-                    foreach(var tick in MatchGroup(state,combined,(after,recorded)=>{match=after;steps=recorded.ToArray();},why=>reason=why,later))
+                    foreach(var tick in MatchGroup(state,combined,(after,recorded)=>{match=after;steps=recorded.ToArray();},why=>reason=why,later,Append,path?.PriorCards))
                     {
                         if(++attempts>4096){Failure($"Tape group {index}: combined replay budget exceeded");yield break;}
                         yield return tick;
@@ -604,14 +667,13 @@ internal sealed partial class BattleExchange
                     }
                     index=endpoint;
                     next=later;
-                    next.IncomingSpan=span;
                     break;
                 }
             }
             state=match;
-            next.IncomingSteps=steps;
-            Observe(next,state);
-            Confirm(next);
+            if(path!=null && !path.Advance(steps,state))path=null;
+            if(auditTree)RouteTrace.Write("tree_cursor",new {index,path=path!=null,observed=next.Observed?.TryGetTarget(out _)==true});
+            if(!Attach(parent,index,next,state,steps,path))yield break;
             matchedThrough=index;
             yield return true;
         }
@@ -619,9 +681,17 @@ internal sealed partial class BattleExchange
 
     // A capture is independent of both search engines. Only use a snapshot
     // from this attempt, after exhausting exact legal replays of the input.
-    internal void ObserveLive(Position? position,KernelSession state)
+    internal void ObserveLive(Position? position,KernelSession state,KernelSession searchRoot)
     {
-        if(position!=null)position.Observed=new(state);
+        if(position!=null)lock(positions)
+        {
+            position.Observed=new(state);
+            // A confirmed round forecast keeps its own cumulative counters.
+            // Corrections must still use the independent live capture.
+            position.SearchRoot=ReferenceEquals(state,searchRoot)?position.Observed:new(searchRoot);
+            if(position.Incoming!=null && position.IncomingSteps==null && ReferenceEquals(positions[^1],position))
+                desiredPath=position;
+        }
         Observe(position,state);
     }
 
@@ -699,35 +769,38 @@ internal sealed partial class BattleExchange
         if(prefix==null)yield break;
         var state=Opening.ForkForReplay();
         var repairs=Corrections(anchor);
+        PathBuilder? restored=repairs.Length==0?new PathBuilder(Opening):null;
         int count=0;
         foreach(var step in prefix)
         {
             var child=state.ForkForReplay();
             TreeStep? recipe=step;
-            if(!ActionFrontier.ReplayRecorded(state,ref child,null,ref recipe,out _,out _) || !ApplyCorrection(repairs,++count,ref child))yield break;
+            if(!ActionFrontier.ReplayRecorded(state,ref child,null,ref recipe,out var input,out _) || !ApplyCorrection(repairs,++count,ref child))yield break;
+            if(input==null)restored=null;
+            else restored?.Append(child,input);
             state=child;
             yield return true;
         }
         TreeStep[]? steps=null;
         KernelSession? endpoint=null;
         int work=0;
-        foreach(var tick in MatchGroup(state,combined,(after,path)=>{endpoint=after;steps=path.ToArray();},observed:goal))
+        if(prefix.Length>0 && restored!=null && !restored.Advance(prefix,state))restored=null;
+        foreach(var tick in MatchGroup(state,combined,(after,path)=>{endpoint=after;steps=path.ToArray();},observed:goal,
+            connected:(after,input)=>restored?.Append(after,input),originals:restored?.PriorCards))
         {
             if(++work>4096)yield break;
             yield return tick;
         }
         if(steps==null || endpoint==null)yield break;
+        if(restored!=null && !restored.Advance(steps,endpoint))restored=null;
+        if(revision!=System.Threading.Volatile.Read(ref tapeRevision) || !Attach(from,target,goal,endpoint,steps,restored))yield break;
         lock(positions)
         {
             if(revision!=tapeRevision || !ReferenceEquals(At(target),goal))yield break;
-            goal.IncomingSpan=target-from;
-            goal.IncomingSteps=steps;
-            Observe(goal,endpoint);
-            Confirm(goal);
             if(target>matchedThrough)
             {
                 matching?.Dispose();
-                matching=MatchPositions(endpoint,target+1).GetEnumerator();
+                matching=MatchPositions(endpoint,target+1,restored).GetEnumerator();
                 matchingFailed=false;
                 matchingRevision=revision;
                 matchedThrough=target;
@@ -772,12 +845,32 @@ internal sealed partial class BattleExchange
             prefix=Prefix(position);
         }
         if(prefix==null)yield break;
-        var state=Opening.ForkForReplay();
+        InteractiveSearch.Line? direct=null;
+        PathSnapshot? anchor=null;
+        lock(positions)
+        {
+            if(connectedPath is {} cursor && ReferenceEquals(cursor.Node,position) && cursor.Actions.Length==prefix.Length)
+                anchor=cursor;
+            if(connectedPath is {} path && ReferenceEquals(path.Node,position) &&
+                pendingBranch is {} branch && ReferenceEquals(branch.Seed,seed) && ReferenceEquals(path.Root,branch.Root))
+                direct=ReturnWin(path,branch.Line);
+            if(direct!=null && !auditTree)PublishLine(direct);
+        }
+        if(direct!=null && !auditTree)yield break;
+        if(auditTree && direct!=null)anchor=null;
+        var state=(anchor?.State??Opening).ForkForReplay();
         var repairs=Corrections(position);
-        var events=new RouteDeaths(state);var risks=new HashSet<string>();
+        var events=anchor==null?new RouteDeaths(state):new RouteDeaths(anchor.Events);
+        var risks=new HashSet<string>(anchor?.Risks??[]);
         var actions=new List<KernelTeamSearch.Action>();var recipes=new List<TreeStep?>();
         var trail=new List<KernelPlanningState>();int[]? firstHp=null;
-        for(int i=0;i<prefix.Length+seed.Steps.Length;i++)
+        if(anchor!=null)
+        {
+            actions.AddRange(anchor.Actions);recipes.AddRange(anchor.Recipes);trail.AddRange(anchor.Trail);
+            if(state.TurnNumber!=Opening.TurnNumber)firstHp=events.Rounds()[0].EndHp;
+            if(RouteTrace.Detailed)RouteTrace.Write("tree_resume",new {prefix=prefix.Length,suffix=seed.Steps.Length});
+        }
+        for(int i=actions.Count;i<prefix.Length+seed.Steps.Length;i++)
         {
             if(state.HasTerminal){Failure($"Turn {state.TurnNumber}, step {i+1}: combat ended before the recorded route.");yield break;}
             if(i==prefix.Length && SlCache.Witness(state)!=position.Witness)
@@ -811,7 +904,7 @@ internal sealed partial class BattleExchange
             seed.Steps.Length==0 && SlCache.Witness(state)!=position.Witness)yield break;
         var bottles=Opening.Party.Sum(state.HeldPotionCount);
         var hp=Opening.Party.Select(p=>state.Hp(p.Creature)).ToArray();
-        if(!state.HasTerminal || !state.HasWon || state.TurnNumber!=seed.Turn || !hp.SequenceEqual(seed.Hp) ||
+        if(!state.HasTerminal || state.HasWon!=seed.Won || state.TurnNumber!=seed.Turn || !hp.SequenceEqual(seed.Hp) ||
             bottles!=seed.Bottles || state.RemainingOpposition()!=(seed.EnemyCount,seed.EnemyHp))
         {
             Failure($"End after {actions.Count} steps: turn {state.TurnNumber}/{seed.Turn}, win {state.HasWon}/{seed.Won}, HP {string.Join(",",hp)}/{string.Join(",",seed.Hp)}, bottles {bottles}/{seed.Bottles}, enemies {state.RemainingOpposition()}/({seed.EnemyCount},{seed.EnemyHp}).");
@@ -830,10 +923,12 @@ internal sealed partial class BattleExchange
             if(promotionRevision!=tapeRevision)yield break;
             RouteTrace.Write("opening_promotion_verified",new {root=RouteTrace.RootId(Opening),
                 steps=actions.Count,round=state.TurnNumber,loss=rounds.Sum(r=>r.Loss.Sum()),correctedThrough=repairs.LastOrDefault()?.Count??0});
-            PublishLine(new(actions.ToArray(),trail.ToArray(),ending,state.TurnNumber,
+            var replayed=new InteractiveSearch.Line(actions.ToArray(),trail.ToArray(),ending,state.TurnNumber,
                 ending.PostCombatHp.ToArray(),ending.RemainingEnemies,ending.RemainingEnemyHp,bottles,ReplayCoverage.RouteDetails(risks.ToArray(),actions),0,
                 ConnectedWork,0,firstHp,recipes.ToArray(),Kills:events.Freeze(),Rounds:rounds,Formations:events.Formations())
-                {CorrectedThrough=repairs.LastOrDefault()?.Count??0});
+                {CorrectedThrough=repairs.LastOrDefault()?.Count??0};
+            if(direct!=null)AuditReturn(direct,replayed);
+            PublishLine(replayed);
         }
     }
 }

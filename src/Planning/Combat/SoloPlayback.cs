@@ -32,6 +32,7 @@ internal sealed partial class Advisor
     private sealed class Playback(CombatState room,int ceiling)
     {
         internal readonly CombatState Room=room;
+        internal NativePlayback? Native;
         internal readonly int Ceiling=ceiling;
         internal AutoLine? Line,Checking;
         internal IEnumerator<bool>? Replay;
@@ -92,7 +93,17 @@ internal sealed partial class Advisor
     {
         if(playback!=null){StopPlayback(manual:true);return;}
         stoppedAction=null;
-        var room=hudRoom;var source=LiveSource;
+        var room=hudRoom;
+        if(room!=null&&NativeBridge.Owns(room)){
+            if(hudNet?.Type==NetGameType.Singleplayer&&searchEnabled&&!resultsHidden&&NativeInputSettled(room)&&
+                NativeBridge.Playable(room,hudFrame!) is {} route&&hudFrame?.Plan?.TeamLoss is int loss){
+                playbackNotice=null;
+                playback=new(room,loss){Native=new NativePlayback(route,loss),SentAt=Environment.TickCount64};
+                nextHud=0;
+            }
+            return;
+        }
+        var source=LiveSource;
         if(hudNet?.Type==NetGameType.Singleplayer && room?.Players.Count==1 &&
             PlaybackMenu() is {} pending && NativeAutoMenu.Current() is {} menu)
         {
@@ -199,7 +210,7 @@ internal sealed partial class Advisor
         if(playback is not {} run)return;
         if(hudNet?.Type!=NetGameType.Singleplayer || !ReferenceEquals(hudRoom,run.Room) || !CombatManager.Instance.IsInProgress)
         {StopPlayback();return;}
-        if(LiveSource.routeDiverged){StopPlaybackForDeparture();return;}
+        if(run.Native==null&&LiveSource.routeDiverged){StopPlaybackForDeparture();return;}
         try{AdvancePlayback(run);}
         catch(NativeAutoMenu.SelectionChangedException){StopPlayback("自动打牌已停止：选牌与路线不符");}
         catch(Exception e){Godot.GD.PrintErr("[CoopSolver] Auto play: "+e);StopPlayback("自动打牌已停止："+e.GetBaseException().Message);}
@@ -214,10 +225,11 @@ internal sealed partial class Advisor
         }
         if(run.PausedAt!=0)
         {
-            if(run.Pending!=null)run.SentAt+=now-run.PausedAt;
+            if(run.Pending!=null||run.Native!=null)run.SentAt+=now-run.PausedAt;
             run.PausedAt=0;
         }
         var room=run.Room;var actor=room.Players.Single();
+        if(run.Native is {} native){AdvanceNativePlayback(run,native,now);return;}
         int paid=PastLoss(actor.NetId);
         if(paid>run.Ceiling){StopPlayback("自动打牌已停止：扣血超过起始路线");return;}
         if(run.Joining is {} boundary)
@@ -343,10 +355,17 @@ internal sealed partial class Advisor
             !current.Steps.Skip(current.Index).Zip(steps,(a,b)=>SamePlaybackStep(a.Input,b)).All(same=>same))
         {
             var cost=SavedCost(recommended);
-            if(!CompatibleOutcome(current.Result,recommended) ||
-                !CanReplacePlayback(paid,run.Ceiling,current.RemainingLoss,current.RemainingItems,
-                    cost.Loss,RouteItems(recommended),true,true) || run.Tried.Contains(recommended.Seed))
-            {StopPlayback("自动打牌已停止：当前推荐无法按原战损和用药继续");return;}
+            var proposed=RouteItems(recommended);
+            if(!CompatibleOutcome(current.Result,recommended) || run.Tried.Contains(recommended.Seed))
+            {StopPlayback("自动打牌已停止：当前盘面没有已核实的路线");return;}
+            if(!CanReplacePlayback(paid,run.Ceiling,current.RemainingLoss,current.RemainingItems,
+                    cost.Loss,proposed,true,true))
+            {
+                StopPlayback(paid+cost.Loss>run.Ceiling || cost.Loss>current.RemainingLoss
+                    ?"自动打牌已停止：当前局面无法沿原损失路线继续"
+                    :"自动打牌已停止：需要使用计划外的药水");
+                return;
+            }
             BeginPlaybackCheck(run,recommended,source.root!);return;
         }
         if(paid+current.RemainingLoss>run.Ceiling)

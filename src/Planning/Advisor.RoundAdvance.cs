@@ -25,7 +25,10 @@ internal sealed partial class Advisor
 
     private sealed record RoundPosition(KernelSession Root,KernelPlanningState State,
         IReadOnlySet<CardModel> PriorCards,Hot.HotRootBundle Packed,Hot.BattleActivity Activity,
-        InteractiveSearch.Line? Suffix);
+        InteractiveSearch.Line? Suffix,bool ExactSuffix);
+    // A verified forecast can be displayed while the worker attaches to the
+    // confirmed board. Never make an input-only tail a playable result.
+    private (KernelSession Root,HudPlan Plan)? confirmedRound;
     private RoundAdvance? roundAdvance;
 
     private void PrepareRoundAdvance(PendingHand boundary,InteractiveSearch.Line? route,InteractiveSearch.Line? playedTail)
@@ -72,7 +75,8 @@ internal sealed partial class Advisor
                 // An input-only match is a fallback, never a substitute for an
                 // exact, verified continuation of the displayed plan.
                 var suffix=checkedTail is {Ending.Verified:true}?checkedTail:playedTail??checkedTail;
-                advance.Position=new(next,position,priorCards,packed,AdvanceActivity(source,next),suffix);
+                advance.Position=new(next,position,priorCards,packed,AdvanceActivity(source,next),suffix,
+                    checkedTail is {Ending.Verified:true} && ReferenceEquals(checkedTail,suffix));
             }
             catch(Exception error) when(error is not OutOfMemoryException)
             {Godot.GD.PrintErr("[CoopSolver] Turn transition: "+error.GetBaseException().Message);}
@@ -90,7 +94,22 @@ internal sealed partial class Advisor
         if(expected==null && route.RoundReplay?.Rounds.TryGetValue(start,out var round)==true)
             expected=round.Start.PlanningState(seats);
         if(expected==null || !expected.Matches(position,priorCards))return null;
-        return TrimRoundSuffix(route,start,requireSameEnding:false);
+        var suffix=TrimRoundSuffix(route,start,requireSameEnding:false);
+        // Step indices in the reports are relative to the previous route.
+        Dictionary<int,T>? Remaining<T>(Dictionary<int,T>? map)=>map?.Where(pair=>pair.Key>=start)
+            .ToDictionary(pair=>pair.Key-start,pair=>pair.Value);
+        var reports=route.Rounds?.Skip(1).Select(r=>r with {
+            CardDamage=Remaining(r.CardDamage),EnergyAfter=Remaining(r.EnergyAfter),
+            StepDamage=Remaining(r.StepDamage),DamageNotes=Remaining(r.DamageNotes),
+            UnassignedDamage=Remaining(r.UnassignedDamage),EndLoss=Remaining(r.EndLoss),
+            Revives=Remaining(r.Revives)}).ToArray();
+        return suffix with {
+            Rounds=reports,FirstHp=reports?.FirstOrDefault()?.EndHp,
+            Kills=route.Kills?.Where(k=>k.Step>=start).Select(k=>k with {Step=k.Step-start}).ToArray(),
+            Formations=route.Formations?.Where((formation,i)=>i+1==route.Formations.Length ||
+                route.Formations[i+1].Start>start).Select(f=>f with {Start=Math.Max(0,f.Start-start)}).ToArray(),
+            Trail=route.Trail.Skip(start).ToArray()
+        };
     }
 
     private InteractiveSearch.Line? SuffixAfterObservedRound(Played closing,InteractiveSearch.Line? displayed)
@@ -201,6 +220,9 @@ internal sealed partial class Advisor
         engine!.Pump(true);
         var state=engine.Latest;
         var line=state?.Generation==generation?state.Result??state.Preview:null;
+        if(next.ExactSuffix && next.Suffix is {Ending.Verified:true,Rounds.Length:>0} tail &&
+            tail.Rounds[0].Round==next.Root.TurnNumber && line?.Ending?.Verified!=true &&
+            state?.SuffixFailed!=true)line=tail;
         if(line is {HasVerifiedRoute:true} && !ReferenceEquals(advance.Displayed,line))
         {
             advance.Displayed=line;
@@ -234,12 +256,14 @@ internal sealed partial class Advisor
             return false;
         if(departed)
         {
+            controller.liveChanges.Depart(controller.lastDisplayedLoss,"胜");
             controller.StopPlaybackForDeparture();
             controller.ClearLiveHistory();
         }
         roundAdvance=null;
         root=next.Root;
         root.RefreshObservedBattleActivity(actual);
+        ConnectLivePosition(actual);
         AdvanceOpeningCursor(actual,previous,position);
         if(openingCursor is {} cursor)openingCursor=cursor with {At=root};
         CancelPausedRoute();CancelRetainedLiveRoute();
@@ -248,6 +272,10 @@ internal sealed partial class Advisor
         orderedMove=null;transitionPlan=null;routeDiverged=departed;pendingCheckVisible=pendingInputMatched=false;
         lastTrim=liveMessage="";
         if(livePosition!=null)controller.exchange?.Track(livePosition,meter);
+        confirmedRound=null;
+        if(advance.Plan!=null && advance.Displayed?.Ending?.Verified==true && !departed &&
+            advance.Plan.Start==actual.TurnNumber && engine?.Latest?.SuffixFailed!=true)
+            confirmedRound=(root,advance.Plan);
         if(advance.Plan!=null)
         {
             preparedNextPlan=advance.Plan;

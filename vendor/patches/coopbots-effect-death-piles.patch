@@ -1,0 +1,73 @@
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.Damage.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.Damage.cs
+@@ -542,6 +542,29 @@
+     }
+ 
+     // Mirrors the player-death flow in CreatureCmd.KillWithoutCheckingWinCondition.
++    // CombatManager defers only the owner's piles until their outermost effect ends.
++    private static bool HasOwnerEffect(PredictionTraceFrame? frame, Player player)
++    {
++        for (; frame != null; frame = frame.Parent)
++            if ((frame.Invocation.Action == PredictionActionKind.CardPlay && frame.Source is CardModel card && card.Owner == player)
++                || (frame.Invocation.Action == PredictionActionKind.PotionUse && frame.Source is PotionModel potion && potion.Owner == player))
++                return true;
++        return false;
++    }
++
++    private readonly struct EffectPileScope(CombatPredictionSimulator sim, Player owner) : IDisposable
++    {
++        public void Dispose()
++        {
++            var state = sim.State;
++            if (state.Players.Count < 2 || sim.HasPendingChoice || !sim.State.GetCreature(owner.Creature).IsDead
++                || HasOwnerEffect(sim.CurrentFrame?.Parent, owner)
++                || state.Players.All(p => state.GetCreature(p.Creature).IsDead))
++                return;
++            sim.RemoveFromCombat([.. sim.State.GetPlayerCombatState(owner).AllCards]);
++        }
++    }
++
+     private bool HandlePlayerDeath(Player player)
+     {
+         if (State.CombatState is SimulatedCombatState combat)
+@@ -561,7 +584,8 @@
+         // Mirrors CombatManager.HandlePlayerDeath, which is only called when not all players are dead.
+         if (!State.Players.All(p => State.GetCreature(p.Creature).IsDead))
+         {
+-            RemoveFromCombat([.. playerState.AllCards]);
++            if (!HasOwnerEffect(CurrentFrame, player))
++                RemoveFromCombat([.. playerState.AllCards]);
+ 
+             // Vanilla calls PlayerCmd.Set{Energy,Stars} here, which in turn calls PlayerCmd.Lose{Energy,Stars}.
+             // Technically, this can trigger some hooks, but since the player is dead, those hooks are not likely
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.CardExecutionContinuation.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.CardExecutionContinuation.cs
+@@ -26,6 +26,7 @@
+         var owner = preview.Owner;
+         var ownerCreature = State.GetCreature(owner.Creature);
+         if (stage == CardExecutionStage.Start && ownerCreature.IsDead) return !HasPendingChoice;
++        using var piles = new EffectPileScope(this, owner);
+         for (int index = nextIndex; index < playCount; index++)
+         {
+             if (stage == CardExecutionStage.Start)
+--- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.Potion.cs
++++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Simulation/CombatPredictionSimulator.Potion.cs
+@@ -56,6 +56,7 @@
+         if (HasPendingChoice)
+             return;
+ 
++        using var piles = new EffectPileScope(this, potion.Owner);
+         PotionOnUseMirrors.Invoke(this, potion, target);
+         if (HasPendingChoice)
+             return;
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Cards.Core.cs
+@@ -856,7 +856,7 @@
+                 DealDamageInternal(ref s, ref cold, rules, scratch, dealerSlot: 0, targetSlot: 0, baseDamage: hpLoss, isPoweredAttack: false, isUnblockable: true, cardIdx: livePlayIdx, cardDefId: playedCard.CardDefId);
+                 if (!scratch.NeedsChoice)
+                     GainEnergy(ref s, rules, eGain);
+-                if (!scratch.NeedsChoice && (s.Player.Flags & HotCreatureFlags.Alive) != 0)
++                if (!scratch.NeedsChoice && ((s.Player.Flags & HotCreatureFlags.Alive) != 0 || (s.CombatFlags & HotCombatFlags.OtherPlayerAlive) != 0))
+                     DrawCards(ref s, ref cold, rules, scratch, draw, fromHandDraw: false);
+                 break;
+             }

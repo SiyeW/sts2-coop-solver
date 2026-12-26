@@ -64,6 +64,8 @@ internal sealed record TapeGroup(TapeAction[] Actions,string Witness)
 {
     [System.Text.Json.Serialization.JsonIgnore]
     internal string? ObservedBoard {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal MegaCrit.Sts2.Core.Models.CardModel[][]? Hands {get;init;}
 }
 internal static class SlCache
 {
@@ -75,7 +77,10 @@ internal static class SlCache
     internal static TapeGroup CaptureGroup(CombatState live,TapeAction[] actions)
     {
         string text=BoardText(live);
-        return new(actions,Digest(text)){ObservedBoard=text};
+        // Capture before the background matcher starts. The live search
+        // session can arrive later, or have advanced by the next frame.
+        return new(actions,Digest(text)){ObservedBoard=text,
+            Hands=live.Players.Select(p=>p.PlayerCombatState?.Hand.Cards.ToArray()??[]).ToArray()};
     }
     internal static string Difference(TapeGroup group,KernelSession state,string hash)
     {
@@ -111,10 +116,19 @@ internal static class SlCache
 
 internal sealed partial class BattleExchange
 {
-    private IEnumerable<bool> MatchGroup(KernelSession state,TapeGroup group,Action<KernelSession,List<TreeStep>> accept,Action<string>? failure=null,Position? observed=null)
+    private IEnumerable<bool> MatchGroup(KernelSession state,TapeGroup group,Action<KernelSession,List<TreeStep>> accept,Action<string>? failure=null,Position? observed=null,
+        Action<KernelSession,KernelTeamSearch.Action>? connected=null,
+        HashSet<MegaCrit.Sts2.Core.Models.CardModel>? originals=null)
     {
+        var branch=new List<(KernelSession State,KernelTeamSearch.Action? Input)>();
         var party=state.Party.ToArray();
         KernelSession? matched=null;var chosen=new List<TreeStep>();
+        // Equal card names can conceal a different physical copy. Keep the
+        // ordinary replay as a fallback, but try the other menu answers first.
+        (KernelSession State,List<TreeStep> Steps,List<(KernelSession State,KernelTeamSearch.Action? Input)> Branch)? fallback=null;
+        KernelPlanningState? expected=null;
+        var seats=party.Select(p=>p.NetId).ToArray();
+        int extra=0;
         (KernelSession State,TreeStep[] Steps,string Hash)? candidate=null;
         int farthest=-1;string reason="no matching legal action";
         IEnumerable<bool> Find(KernelSession start,int index,bool known=true)
@@ -122,7 +136,30 @@ internal sealed partial class BattleExchange
             if(index==group.Actions.Length)
             {
                 var witness=SlCache.Witness(start);
-                if(witness==group.Witness)matched=start;
+                if(witness==group.Witness)
+                {
+                    if(chosen.Any(step=>step.Receipt!=null || step.Digits.Length>0) ||
+                        group.Actions.Any(a=>a.MenuStep!=null))
+                    {
+                        // Independently generated cards need the same identity
+                        // mapping as Attach, even several turns after generation.
+                        originals??=Opening.PlanningState(seats).CardIdentities();
+                        if(observed?.SearchRoot?.TryGetTarget(out var actual)==true)
+                            expected??=actual.PlanningState(seats);
+                        bool same=expected!=null?start.PlanningState(seats).Matches(expected,originals):
+                            group.Hands==null || group.Hands.Length==party.Length &&
+                            party.Select((p,i)=>start.Hand(p).Where(originals.Contains).SequenceEqual(
+                                group.Hands[i].Where(originals.Contains),ReferenceEqualityComparer.Instance)).All(equal=>equal);
+                        if(auditTree)RouteTrace.Write("tree_choice",new {same,full=expected!=null,extra});
+                        if(!same)
+                        {
+                            fallback??=(start,new(chosen),new(branch));
+                            yield return false;
+                            yield break;
+                        }
+                    }
+                    matched=start;
+                }
                 else if(observed!=null && known && index>0 && candidate==null)
                 {
                     candidate=(start,chosen.ToArray(),witness);
@@ -142,12 +179,14 @@ internal sealed partial class BattleExchange
                 var child=start.ForkForReplay();
                 var recipe=saved.Recipe==null?null:ActionFrontier.RebindEquivalent(child,saved.Recipe,saved.Occurrence);
                 var input=recipe==null?saved.Bind(child):null;
-                if(ActionFrontier.ReplayRecorded(start,ref child,input,ref recipe,out _,out _,recoverKey:true) &&
+                if(ActionFrontier.ReplayRecorded(start,ref child,input,ref recipe,out var played,out _,recoverKey:true) &&
                     recipe!=null && MatchesInput(recipe.Move))
                 {
                     chosen.Add(recipe);
+                    branch.Add((child,played));
                     foreach(var tick in Find(child,index+1,known))yield return tick;
                     if(matched!=null)yield break;
+                    branch.RemoveAt(branch.Count-1);
                     chosen.RemoveAt(chosen.Count-1);
                 }
                 yield return false;
@@ -174,11 +213,21 @@ internal sealed partial class BattleExchange
                 while(!family.Finished)
                 {
                     var next=start.ForkForReplay();
-                    if(family.Expand(next,out var step,out _,out _))
+                    // The accepted child supplies the opening prefix, including
+                    // indirect damage, menu identities and replay risk evidence.
+                    KernelTeamSearch.Action? playedMove=null;
+                    TreeStep? step;
+                    bool expanded;
+                    ReplayCoverage.Begin(next);
+                    try{expanded=family.Expand(next,out step,out playedMove,out _);}
+                    finally{ReplayCoverage.End(playedMove);}
+                    if(expanded)
                     {
+                        branch.Add((next,playedMove));
                         chosen.Add(step!);
                         foreach(var tick in Find(next,index+1,known && want.MenuStep==null && step!.Digits.Length==0 && (want.Copy==null || recordedSlot==family.Move.Slot)))yield return tick;
                         if(matched!=null)yield break;
+                        branch.RemoveAt(branch.Count-1);
                         chosen.RemoveAt(chosen.Count-1);
                     }
                     yield return false;
@@ -193,8 +242,25 @@ internal sealed partial class BattleExchange
                 _=>want.Kind=="end"
             });
         }
-        foreach(var tick in Find(state,0))yield return tick;
-        if(matched!=null)accept(matched,chosen);
+        foreach(var tick in Find(state,0))
+        {
+            yield return tick;
+            // Bound extra work on combinatorial menus. Attach still requires
+            // exact identity before accepting a direct return.
+            if(fallback!=null && matched==null && ++extra>=32)break;
+        }
+        if(matched==null && fallback is {} weak)
+        {
+            matched=weak.State;
+            chosen=weak.Steps;
+            branch=weak.Branch;
+        }
+        if(matched!=null)
+        {
+            if(connected!=null && branch.All(item=>item.Input!=null))
+                foreach(var item in branch)connected(item.State,item.Input!);
+            accept(matched,chosen);
+        }
         else if(observed!=null && candidate is {} replay &&
             TryCorrect(observed,group,replay.State,replay.Hash,out var corrected))
             accept(corrected,replay.Steps.ToList());

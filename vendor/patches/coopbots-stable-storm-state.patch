@@ -1,0 +1,35 @@
+--- a/src/CoopBots.Kernel/Vendor/Prediction/PowerPredictionStateSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/PowerPredictionStateSupport.cs
+@@ -51,6 +51,13 @@
+                     && data.amountsForPlayedCards.Count == 0)
+                     _ = store.GetReadOnly(value, static () => new CardPlayPairPredictionState());
+                 break;
++            // Storm records the amount at the start of a power card. Its
++            // before/after mirror owns the pair only at settled boundaries.
++            case (StormPower value, StormPower original):
++                if (original.GetInternalData<StormPower.Data>() is { } storm
++                    && storm.amountsForPlayedCards.Count == 0)
++                    _ = store.GetReadOnly(value, static () => new CardPlayPairPredictionState());
++                break;
+             case (DarkEmbracePower value, DarkEmbracePower original):
+                 _ = store.GetReadOnly(value, () => new DarkEmbracePredictionState(original));
+                 break;
+--- a/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
++++ b/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
+@@ -103,6 +103,7 @@
+         private static readonly Dictionary<Type, Type> RequiredPowerStates = new()
+         {
+             [typeof(AfterimagePower)] = typeof(CardPlayPairPredictionState),
++            [typeof(StormPower)] = typeof(CardPlayPairPredictionState),
+             [typeof(DarkEmbracePower)] = typeof(DarkEmbracePredictionState),
+             [typeof(SkittishPower)] = typeof(SkittishPredictionState),
+             [typeof(PanachePower)] = typeof(PanachePredictionState),
+@@ -362,7 +363,7 @@
+                     if (!curlUp.IsQuiescent) Unavailable("pending-curl-up-card");
+                     continue;
+                 }
+-                if (entry.Model is SubroutinePower or StranglePower or OblivionPower
++                if (entry.Model is StormPower or SubroutinePower or StranglePower or OblivionPower
+                     && entry.Value is CardPlayPairPredictionState pair)
+                 {
+                     if (pair.Amounts.Count != 0) Unavailable("pending-card-play-pair:" + entry.Model.GetType().Name);

@@ -33,7 +33,7 @@ internal sealed partial class Advisor
 
     private void ShowCombatHighlights(CombatState room,ulong local,int turn,bool nativeSettled)
     {
-        if(hudFrame is not {Hidden:false} frame || frame.Round!=turn || CombatManager.Instance.IsPaused ||
+        if(resultsHidden || hudFrame is not {Hidden:false} frame || frame.Round!=turn || CombatManager.Instance.IsPaused ||
             CombatManager.Instance.IsEnding || NCapstoneContainer.Instance?.InUse==true ||
             NModalContainer.Instance?.OpenModal!=null || NMapScreen.Instance?.IsOpen==true ||
             room.Players.FirstOrDefault(player=>player.NetId==local && player.Creature.IsAlive) is not {} actor)
@@ -68,7 +68,20 @@ internal sealed partial class Advisor
 
     private HudBattleCue? CueForNativePosition(CombatState room,HudFrame frame,ulong local,bool nativeSettled)
     {
+        if(NativeBridge.Owns(room))return nativeSettled && routeInputInFlight==null && frame.BattleCue?.Player==local?frame.BattleCue:null;
         if(frame.LiveHold==LiveRouteHold.Unverified)return null;
+        if(frame.SerialPartyMoves && frame.Plan is {Party.Length:>1} serialPlan)
+        {
+            if(!nativeSettled || routeInputInFlight!=null || frame.LiveSettling || frame.LiveHold!=LiveRouteHold.None ||
+                frame.OpeningChoiceRoute || frame.TurnOpeningRoute ||
+                RouteGraphBook.OrderedView(serialPlan,frame.Round) is not {} ordered)return null;
+            var projection=HudRouteProjection.Create(ordered,serialPlan,frame.Executed,frame.ReadyRound,
+                frame.ReadyEnds??Array.Empty<ulong>(),frame.PotionMenu);
+            var first=projection.Actions.FirstOrDefault();
+            if(first==null || ordered.Party[first.Seat].Id!=local || projection.Waits.Contains(first.Step) ||
+                frame.Executed?.PendingChoiceSteps?.Contains(first.Step)==true)return null;
+            return HudBattleCue.FromGraph(room,ordered,first,local);
+        }
         if(frame.OpeningChoiceRoute)
         {
             if(routeInputInFlight!=null || frame.Plan is not {} plan ||

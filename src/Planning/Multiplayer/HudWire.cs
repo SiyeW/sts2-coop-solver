@@ -59,7 +59,8 @@ internal static class HudWire
         EnergyAlternatives=action.EnergyValues!=null?null:action.EnergyAlternatives,
         DamageAlternatives=action.DamageValues!=null?null:action.DamageAlternatives
     };
-    private static HudSharedPhase Identify(string state)=>state.Split(" · ",2,StringSplitOptions.None)[0] switch
+    private static readonly string[] phaseSeparators={"，"," · "};
+    private static HudSharedPhase Identify(string state)=>state.Split(phaseSeparators,2,StringSplitOptions.None)[0] switch
     {
         "等待实战结算"=>HudSharedPhase.Resolving,
         "搜索中"=>HudSharedPhase.Searching,

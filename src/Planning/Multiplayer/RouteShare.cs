@@ -52,6 +52,7 @@ internal sealed class RouteShare
     private HudPlan? lastPlan;
     private bool broadcasting=true;
     private bool? lastLive;
+    private bool lastSerial;
     private readonly Dictionary<ulong,(HudPlan? Plan,long Version,string? Board)> peerPlans=new();
     private int[] graphRounds=Array.Empty<int>();
     private bool wantsHistory;
@@ -66,19 +67,40 @@ internal sealed class RouteShare
         graphRounds=rounds;nextHello=0;
     }
     internal HudFrame? Remote {get;private set;}
-    // Only the last two successfully shared views can race a remote input.
-    private readonly Dictionary<ulong,(HudFrame Latest,HudFrame? Previous,long Changed)> sentViews=new();
-    internal HudFrame? RecentView(ulong id,string? board,HudPlan current)
+    private long displayedSequence;
+    private static void TracePacket(string stage,HudPacket packet,ulong peer)
     {
-        if(board==null || !sentViews.TryGetValue(id,out var sent) || sent.Latest.LiveBoard!=board)return null;
-        if(!ReferenceEquals(sent.Latest.Plan,current))return sent.Latest;
-        return Environment.TickCount64-sent.Changed<=600 ? sent.Previous : null;
+        if(RouteTrace.Detailed)RouteTrace.Write("share_"+stage,new {
+            peer,packet.Sequence,packet.PlanVersion,packet.Frame.Round,full=packet.Frame.Plan!=null
+        });
+    }
+    internal void TraceDisplay(HudFrame? source,HudFrame shown)
+    {
+        if(!RouteTrace.Detailed || source==null || !ReferenceEquals(source,Remote) ||
+            displayedSequence==lastSeen || have<0)return;
+        displayedSequence=lastSeen;
+        RouteTrace.Write("share_display",new {Sequence=lastSeen,PlanVersion=have,shown.Round,
+            current=shown.Plan!=null && ReferenceEquals(source.Plan,shown.Plan),hold=shown.LiveHold.ToString()});
+    }
+    private ulong routeOpcode;
+    private bool SendRoute(NetHostGameService net,ulong peer,HudPacket packet)
+    {
+        // Same typed payload and registered opcode. The automatic high-level
+        // sender would compress our Deflate bytes again for Brotli-capable peers.
+        var payload=Pack(packet);
+        var delivery=data.Delivery;
+        var envelope=RitsuLibSidecar.CreateEnvelopeWithDeliveryCompressed(routeOpcode,payload,delivery,
+            RitsuLibSidecarPayloadCompression.None,default,default);
+        RitsuLibSidecarNetworkMapping.GetNetworkParameters(
+            delivery==RitsuLibSidecarDeliverySemantics.Unspecified?RitsuLibSidecarDeliverySemantics.StableSync:delivery,
+            out var mode,out int channel);
+        return RitsuLibSidecarSend.TrySendToPeer(net,peer,envelope,mode,channel);
     }
 
     internal void Install()
     {
         RitsuLibSidecarTypedMessageRegistry.Register(hello);
-        RitsuLibSidecarTypedMessageRegistry.Register(data);
+        routeOpcode=RitsuLibSidecarTypedMessageRegistry.Register(data);
         RitsuLibSidecarTypedMessageRegistry.Subscribe(hello,ctx=>
         {
             if(!ctx.IsHostIngest || ctx.Message.Token?.Length!=32 || ctx.Message.GraphRounds is {Length:>2})return;
@@ -105,6 +127,7 @@ internal sealed class RouteShare
             lock(gate)
             {
                 if(packet.Token!=token || packet.Battle!=battle || ctx.SenderNetId!=hostId)return;
+                TracePacket("receive",packet,ctx.SenderNetId);
                 if(packet.Sequence<=lastSeen)
                 {
                     // A late certificate can fill a missing round. Keep the
@@ -159,7 +182,7 @@ internal sealed class RouteShare
     private static HudFrame CompleteFrame(HudFrame current,HudFrame prior)
     {
         var frame=current with {Plan=current.Plan??prior.Plan};
-        if(current.RouteDiverged || current.LiveHold==LiveRouteHold.Unverified ||
+        if(current.SerialPartyMoves || current.SerialPartyMoves!=prior.SerialPartyMoves || current.RouteDiverged || current.LiveHold==LiveRouteHold.Unverified ||
             current.LiveBoard!=prior.LiveBoard || prior.Graphs==null)return frame;
         var graphs=current.Graphs?.Select(report=>
             report.Graph==null && report.Error==null &&
@@ -170,8 +193,8 @@ internal sealed class RouteShare
 
     internal void Reset(INetGameService? net,string key)
     {
-        lock(gate){hostId=net is NetClientGameService {IsConnected:true} client?client.HostNetId:null;battle=key;token=Guid.NewGuid().ToString("N");lastSeen=0;missingSequence=0;received=null;inbox.Clear();}
-        peerPlans.Clear();sentViews.Clear();lastLive=null;viewers.Clear();Remote=null;lastPlan=null;version=serial=0;have=-1;wantsHistory=false;nextHello=nextSend=0;
+        lock(gate){hostId=net is NetClientGameService {IsConnected:true} client?client.HostNetId:null;battle=key;token=Guid.NewGuid().ToString("N");lastSeen=displayedSequence=0;missingSequence=0;received=null;inbox.Clear();}
+        peerPlans.Clear();lastLive=null;viewers.Clear();Remote=null;lastPlan=null;version=serial=0;have=-1;wantsHistory=false;nextHello=nextSend=0;
     }
     internal void ConsumePending(ulong expectedHost,long now)
     {
@@ -192,6 +215,7 @@ internal sealed class RouteShare
                             Remote=Remote with {Plan=null,Choice="",Pv=null};
                         if(have!=p.PlanVersion)nextHello=0;
                         have=p.PlanVersion;lastRemoteUpdate=now;
+                        TracePacket("apply",p,expectedHost);
                     }
                     else
                     {
@@ -280,18 +304,20 @@ internal sealed class RouteShare
     {
         if(broadcast!=broadcasting)
         {
-            broadcasting=broadcast;nextSend=0;peerPlans.Clear();sentViews.Clear();
+            broadcasting=broadcast;nextSend=0;peerPlans.Clear();
             if(!broadcast)foreach(ulong id in viewers.Keys)cancelView?.Invoke(id);
         }
-        if(broadcast && (lastLive!=frame.Live || !ReferenceEquals(frame.Plan,lastPlan)))
+        if(broadcast && (lastLive!=frame.Live || lastSerial!=frame.SerialPartyMoves || !ReferenceEquals(frame.Plan,lastPlan)))
         {
+            if(lastSerial!=frame.SerialPartyMoves){peerPlans.Clear();}
+            lastSerial=frame.SerialPartyMoves;
             lastLive=frame.Live;
             lastPlan=frame.Plan;version=lastPlan==null?0:++serial;nextSend=0;
         }
         var connected=ConnectedPeerView.Read(net).Select(peer=>peer.peerId).ToHashSet();
         foreach(ulong id in viewers.Keys.Where(id=>!connected.Contains(id)).ToArray())
         {
-            viewers.Remove(id);peerPlans.Remove(id);sentViews.Remove(id);cancelView?.Invoke(id);
+            viewers.Remove(id);peerPlans.Remove(id);cancelView?.Invoke(id);
         }
         lock(gate)
         {
@@ -314,11 +340,15 @@ internal sealed class RouteShare
             }
             long peerVersion=peer.Version;
             var payload=HudWire.Send(h.Have==peerVersion?shown with {Plan=null}:shown,h.Structured);
+            bool unavailable=false;
             bool Send(HudFrame variant)
             {
                 try
                 {
-                    RitsuLibSidecarTypedMessageRegistry.SendToPeer(net,id,data,new(battle,h.Token,++serial,peerVersion,variant));
+                    var packet=new HudPacket(battle,h.Token,++serial,peerVersion,variant);
+                    TracePacket("send",packet,id);
+                    // A disconnected peer cannot receive smaller variants either.
+                    unavailable=!SendRoute(net,id,packet);
                     return true;
                 }
                 catch(InvalidDataException){return false;}
@@ -326,23 +356,19 @@ internal sealed class RouteShare
             var sent=ShareVariants(payload).FirstOrDefault(Send);
             if(sent!=null)
             {
-                if(shown.Live && shown.Plan!=null && board!=null && (sent.Plan!=null || h.Have==peerVersion))
-                {
-                    if(!sentViews.TryGetValue(id,out var prior) || prior.Latest.LiveBoard!=board)
-                        sentViews[id]=(shown,null,now);
-                    else if(!ReferenceEquals(prior.Latest.Plan,shown.Plan))
-                        sentViews[id]=(shown,prior.Latest,now);
-                    else sentViews[id]=(shown,prior.Previous,prior.Changed);
-                }
-                else sentViews.Remove(id);
-                foreach(var graph in RemainingGraphs(payload,sent))Send(graph);
+                if(!unavailable)
+                    foreach(var graph in RemainingGraphs(payload,sent))
+                    {
+                        Send(graph);
+                        if(unavailable)break;
+                    }
+                if(unavailable && broadcast)nextSend=now+100;
                 continue;
             }
-            sentViews.Remove(id);
             var summary=shown with {Plan=null,Choice="",Pv=null,State="共享路线过大",Warnings=null,SearchError=null,Graphs=null,History=null,BattleDeviations=null,
                 Executed=null,PotionMenu=null,BattleCue=null,Opening=shown.Opening is {} o?o with {Options=null}:null,
                 Realtime=shown.Realtime is {} r?r with {Options=null}:null};
-            RitsuLibSidecarTypedMessageRegistry.SendToPeer(net,id,data,new(battle,h.Token,++serial,0,HudWire.Send(summary,h.Structured)));
+            SendRoute(net,id,new(battle,h.Token,++serial,0,HudWire.Send(summary,h.Structured)));
         }
     }
 }

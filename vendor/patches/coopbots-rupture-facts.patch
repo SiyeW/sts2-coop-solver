@@ -1,0 +1,25 @@
+--- a/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
++++ b/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
+@@ -296,6 +296,11 @@
+                 else if (power is TenderPower)
+                 {
+                     var played = session.Combat.GetTenderCardsPlayed(power.Owner);
+                     EvidenceText?.Append(";tender=").Append(played);
+                 }
++                else if (power is RupturePower)
++                {
++                    // The only extra state is deferred strength per active card.
++                    // Settled strength is already included in the power amounts.
++                }
+                 else
+@@ -324,3 +329,9 @@
++                if (entry.Model is RupturePower &&
++                    entry.Value is CoopBots.Kernel.Vendor.Engine.InCombat.Mirrors.Hooks.RupturePredictionState rupture)
++                {
++                    if (rupture.StrengthByCard.Count != 0) Unavailable("pending-rupture-card");
++                    continue;
++                }
+                 if (entry.Value is ImitationLearningPredictionState imitation)
+                 {
+                     if (imitation.CardAndClones.Count != 0) Unavailable("pending-imitation-card");
+

@@ -120,7 +120,13 @@ internal sealed record HudBest(long Visits,long? Pv,long Rate,int Round,int? End
     public bool LossIncreased {get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool WorkPending {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public double NativeRate {get;init;}
     internal bool GoalPending=>End==null && PotionKey==null && Options is [{ManualOnly:true},..];
+    internal HudBest ForExecutingPlan(HudPlan plan)=>WithoutRoute() with {
+        Party=plan.BattleParty??plan.Party,End=plan.End,Outcome=plan.Outcome,Goal=plan.BattleGoal??plan.Goal,
+        PotionKey=null,Exhausted=false,ProofDone=0,ProofTotal=0
+    };
     internal HudBest WithoutRoute()=>this with {
         Party=System.Array.Empty<HudSeat>(),End=null,Outcome="",Discovered=null,Options=null,Pv=null,Goal=null,
         MinimumLossProven=false,ZeroLossProven=false,HpLossProven=false,AnyPotionLossFloor=0,NoPotionLossFloor=0,
@@ -141,8 +147,14 @@ internal sealed record HudFrame(long Visits,long? Pv,int Round,string State,stri
     HudBattleCue? BattleCue=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     bool EarlyEndDeparture=false,
-    HudRecordedDeviation[]? BattleDeviations=null)
+    HudRecordedDeviation[]? BattleDeviations=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    bool SerialPartyMoves=false)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool NativeSearch {get;init;}
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? OpeningReceipt {get;init;}
     internal bool CanCarryRoute=>Live && !Hidden && !RouteDiverged && !OpeningChoiceRoute && LiveHold!=LiveRouteHold.Unverified &&
         State is not ("主机已关闭广播" or "等待房主共享" or "共享路线过大");
 
@@ -169,13 +181,30 @@ internal sealed record HudFrame(long Visits,long? Pv,int Round,string State,stri
         int[] requested,IEnumerable<HudGraph> certificates,ulong[]? readyEnds)
     {
         if(requested.Length==0 || !requested.Any(NeedsRouteGraph))return this;
+        // An old graph can advise a different discard for the exact same
+        // first input. Keep the selected route across viewers while its
+        // independent order is being computed. Never graft the old edges.
+        if(progress==null && LiveHold==LiveRouteHold.None && !LiveSettling &&
+            Plan is {VerifiedPrefix:false,Outcome:"胜",Moves:[{Picks:{Length:>0}} head,..]} current &&
+            current.Start==Round && plan.Start==Round && !ReferenceEquals(current,plan) &&
+            plan.Moves is [var old,..] && head.Seat==old.Seat && head.Kind==old.Kind &&
+            head.Target==old.Target && (head.CardStateDigest!=null && head.CardStateDigest==old.CardStateDigest &&
+                head.CardOccurrence==old.CardOccurrence || head.IsPotion && head.PotionSlot!=null &&
+                head.PotionSlot==old.PotionSlot && head.Potion?.Key==old.Potion?.Key))
+            return this;
         var carried=CarryRoute(plan,graph,progress,board,requested,certificates) with
             {ReadyRound=graph.Round,ReadyEnds=readyEnds};
         if(carried.Graphs?.Any(report=>report.Graph!=null && NeedsRouteGraph(report.Round))!=true)return this;
         return requested.All(NeedsRouteGraph)?carried:this with {CarriedRoutes=carried};
     }
 
+    internal HudExecuted? ProgressFor(HudPlan? source,HudExecuted? progress)=>
+        source!=null && ReferenceEquals(Plan,source) && progress?.Round==Round?progress:Executed;
+
     internal HudFrame CarryRoute(HudPlan plan,HudExecuted? progress)=>this with {
+        Realtime=Live && Realtime!=null && !ReferenceEquals(Plan,plan) && !plan.VerifiedPrefix &&
+            plan.Outcome is "胜" or "败" && Realtime.End!=null
+            ?Realtime.ForExecutingPlan(plan):Realtime,
         Plan=plan,Executed=progress,LiveHold=LiveRouteHold.Settling,LiveSettling=true,BattleCue=null
     };
 
@@ -218,6 +247,7 @@ internal sealed record HudFrame(long Visits,long? Pv,int Round,string State,stri
     }
 }
 // Standalone prompts have no originating potion or card row to replace.
+internal sealed record NativeOffer(string Menu,int[] Slots);
 internal sealed record HudPotionPrompt(ulong Actor,ulong Chooser,HudName? Potion,int Slot,HudCardLabel[]? Cards,bool Discard,
     bool UseCompleted=false,KernelChoice? Contract=null,string? CardId=null,ChoiceLayout? Layout=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
@@ -225,7 +255,9 @@ internal sealed record HudPotionPrompt(ulong Actor,ulong Chooser,HudName? Potion
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     HudPick[]? FollowingPicks=null,
     [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    HudPick[]? QueuedPicks=null)
+    HudPick[]? QueuedPicks=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    NativeOffer? NativeOffer=null)
 {
     internal string? Text()
     {

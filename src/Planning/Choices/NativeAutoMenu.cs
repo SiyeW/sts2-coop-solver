@@ -116,11 +116,17 @@ internal sealed class NativeAutoMenu(Node screen,object identity)
         return new(Math.Min(min,cards.Length),Math.Min(max,cards.Length),KernelChoice.MenuTokens(cards).ToArray(),cards);
     }
 
+    internal static int[] IndexSlots(IEnumerable<int> indices)
+    {
+        var slots=indices.ToArray();
+        return slots is [-1]?Array.Empty<int>():slots;
+    }
+
     internal static ConfirmedAnswer? ReadAnswer(Offer offered,NetPlayerChoiceResult answer)
     {
         int[]? slots = answer.type switch
         {
-            PlayerChoiceType.Index when answer.indexes is { } indices => indices.ToArray(),
+            PlayerChoiceType.Index when answer.indexes is { } indices => IndexSlots(indices),
             PlayerChoiceType.CombatCard when answer.combatCards is { } cards => cards.Select(card=>
             {
                 var model=card.ToCardModelOrNull();
@@ -128,6 +134,7 @@ internal sealed class NativeAutoMenu(Node screen,object identity)
             }).ToArray(),
             _ => null
         };
+        // Only an indexed skip is empty. A missing combat card also resolves to -1.
         return slots!=null && slots.Length>=offered.Min && slots.Length<=offered.Max &&
             slots.All(slot=>(uint)slot<(uint)offered.Options.Length) && slots.Distinct().Count()==slots.Length
             ? new(offered,slots) : null;
@@ -172,6 +179,57 @@ internal sealed class NativeAutoMenu(Node screen,object identity)
             options=(IReadOnlyList<CardModel>?)GridOptions.GetValue(screen)??throw Changed();
         }
         return (options,prefs.MinSelect,prefs.MaxSelect);
+    }
+
+    internal static int[]? VisibleSlots(Offer visible,NativeOffer offer)
+    {
+        if(offer.Menu==null || offer.Slots==null)return null;
+        string prefix=Math.Max(0,visible.Min)+"-"+visible.Max+":";
+        var keys=visible.Cards.Select(c=>c.GetType().Name+"@"+c.CurrentUpgradeLevel).ToArray();
+        var slots=offer.Slots;
+        if(slots.Length<visible.Min || slots.Length>visible.Max ||
+            slots.Distinct().Count()!=slots.Length || slots.Any(i=>(uint)i>=(uint)keys.Length))return null;
+        if(prefix+string.Join(",",keys)==offer.Menu)return slots;
+        // The pile UI may sort the cards. Only combat cards are returned by
+        // identity. Never reinterpret a generated/indexed choice by title.
+        if(visible.Cards.Any(c=>c.Pile?.IsCombatPile!=true))return null;
+        return MapCombatSlots(prefix,offer.Menu,slots,keys,visible.Options.Select(o=>o.StateKey).ToArray());
+    }
+
+    internal static int[]? MapCombatSlots(string prefix,string menu,int[] slots,string[] keys,string[] states)
+    {
+        if(!menu.StartsWith(prefix,StringComparison.Ordinal))return null;
+        var original=menu[prefix.Length..].Split(',');
+        if(!original.Order(StringComparer.Ordinal).SequenceEqual(keys.Order(StringComparer.Ordinal)))return null;
+        var mapped=new int[slots.Length];
+        for(int i=0;i<slots.Length;i++)
+        {
+            var key=original[slots[i]];
+            int first=Array.IndexOf(keys,key);
+            int occurrence=0;
+            for(int j=0;j<slots[i];j++)if(original[j]==key)occurrence++;
+            for(int j=first;j<keys.Length;j++)if(keys[j]==key)
+            {
+                if(states[j]!=states[first])return null;
+                if(occurrence--==0)mapped[i]=j;
+            }
+        }
+        return mapped;
+    }
+
+    internal static KernelChoice? NativeContract(Player actor,string source,NativeOffer offer)
+    {
+        if(ObserveOffer(actor) is not {} visible || VisibleSlots(visible,offer) is not {} slots)return null;
+        var pile=visible.Cards.FirstOrDefault()?.Pile?.Type??default;
+        return new KernelChoice(actor.NetId,source,"Choose",pile,"",visible.Min,visible.Max,
+            slots.Select(i=>visible.Options[i]).ToArray()){Options=visible.Options};
+    }
+
+    internal void BindNative(string menu,int[] slots,Player actor)
+    {
+        var (options,min,max)=ReadOffer(actor);
+        var mapped=VisibleSlots(CaptureOffer(options,min,max),new(menu,slots))??throw Changed();
+        picks=mapped.Select(i=>options[i]).ToArray();
     }
 
     internal void Bind(KernelChoice choice,Player actor,bool reportMismatch=true)

@@ -7,7 +7,9 @@ namespace CoopSolver;
 
 // A single local instruction on the current certified board. No scene objects travel on the wire.
 internal sealed record HudBattleCue(ulong Player,HudMoveKind Kind,string? SourceId=null,int Slot=-1,
-    string? CardDigest=null,int Occurrence=0,uint? TargetId=null)
+    string? CardDigest=null,int Occurrence=0,uint? TargetId=null,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    NativeOffer[]? Offers=null)
 {
     internal static HudBattleCue? From(KernelTeamSearch.Action action,KernelSession origin)
     {

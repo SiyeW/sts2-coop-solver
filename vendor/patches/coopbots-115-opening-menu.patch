@@ -157,35 +157,6 @@
                  break;
  
              case HotRelicId.Lantern:
---- a/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs
-+++ b/src/CoopBots.Kernel/Vendor/Prediction/MonsterMoveEffects.cs
-@@ -26,7 +26,8 @@
- 
-     public static bool Supports(MonsterModel monster, string moveId)
-     {
--        if (IsKnownNoOp(monster, moveId)) return true;
-+        // IllusionPower adds this move to ordinary monsters as well.
-+        if (moveId == "REVIVE_MOVE" || IsKnownNoOp(monster, moveId)) return true;
-         return (monster.GetType().Name, moveId) is
-             ("TwoTailedRat", "SCRATCH_MOVE" or "DISEASE_BITE_MOVE") or
-             ("SludgeSpinner", "OIL_SPRAY_MOVE") or
-@@ -160,7 +161,6 @@
-             ("Ovicopter", "LAY_EGGS_MOVE") or
-             ("TheObscura", "ILLUSION_MOVE") or
-             ("ThievingHopper", "THIEVERY_MOVE" or "ESCAPE_MOVE") or
--            ("Parafright", "REVIVE_MOVE") or
-             ("ToughEgg", "HATCH_MOVE") or
-             ("FrogKnight", "BEETLE_CHARGE") or
-             ("MagiKnight", "DAMPEN_MOVE") or
-@@ -249,7 +249,7 @@
-         string id = move.Move.Id;
- 
-         combat.ResolveReviveMove(simulator, move.Owner, id);
--        if (IsKnownNoOp(monster, id)) return true;
-+        if (id == "REVIVE_MOVE" || IsKnownNoOp(monster, id)) return true;
-         if (id == "STUNNED")
-         {
-             switch (monster)
 --- a/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardSelectionCardMirrors.cs
 +++ b/src/CoopBots.Kernel/Vendor/Engine/InCombat/Mirrors/Cards/OnPlay/CardSelectionCardMirrors.cs
 @@ -94,7 +94,8 @@

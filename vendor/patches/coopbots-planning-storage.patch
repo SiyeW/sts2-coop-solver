@@ -1,0 +1,70 @@
+--- /dev/null
++++ b/src/CoopBots.Kernel/KernelPlanningState.Storage.cs
+@@ -0,0 +1,67 @@
++using System.Text;
++
++namespace CoopBots.Kernel;
++
++public sealed partial class KernelPlanningState
++{
++    // Preserve raw UTF-16, including unmatched surrogates. Never use the
++    // hash as positive evidence of equality. Stored bytes are immutable.
++    internal string? PlainText { get; }
++    internal byte[]? PackedText { get; }
++    private readonly int textLength, textHash;
++    public string Semantics => PlainText ?? string.Create(textLength, PackedText!,
++        static (chars, packed) => Inflate(packed, chars));
++
++    private static void Inflate(byte[] packed, Span<char> chars)
++    {
++        var bytes = System.Runtime.InteropServices.MemoryMarshal.AsBytes(chars);
++        if (!System.IO.Compression.BrotliDecoder.TryDecompress(packed, bytes, out int size) || size != bytes.Length)
++            throw new InvalidOperationException("Invalid planning snapshot");
++    }
++
++    private static (string?, byte[]?, int, int) FreezeText(StringBuilder source)
++    {
++        int length = source.Length;
++        if (length < 8192 || length > 524288) return (source.ToString(), null, length, 0);
++        var buffer = System.Buffers.ArrayPool<char>.Shared.Rent(length);
++        try
++        {
++            var chars = buffer.AsSpan(0, length);
++            source.CopyTo(0, chars, length);
++            var raw = System.Runtime.InteropServices.MemoryMarshal.AsBytes(chars);
++            var output = System.Buffers.ArrayPool<byte>.Shared.Rent(Math.Min(length, 65536));
++            try
++            {
++                if (System.IO.Compression.BrotliEncoder.TryCompress(raw, output, out int n, 0, 17))
++                    return (null, output.AsSpan(0,n).ToArray(), length, string.GetHashCode(chars, StringComparison.Ordinal));
++                return (new string(chars), null, length, 0);
++            }
++            finally { System.Buffers.ArrayPool<byte>.Shared.Return(output); }
++        }
++        finally { System.Buffers.ArrayPool<char>.Shared.Return(buffer); }
++    }
++
++    private bool SameText(KernelPlanningState other)
++    {
++        if (textLength != other.textLength) return false;
++        if (PackedText == null) return other.HasSemanticPrefix(PlainText!);
++        if (other.PackedText == null) return HasSemanticPrefix(other.PlainText!);
++        if (textHash != other.textHash) return false;
++        if (PackedText.AsSpan().SequenceEqual(other.PackedText)) return true;
++        // Equal input may be encoded differently by another encoder.
++        return HasSemanticPrefix(other.Semantics);
++    }
++
++    internal bool HasSemanticPrefix(string prefix)
++    {
++        if (prefix.Length > textLength) return false;
++        if (PlainText != null) return PlainText.StartsWith(prefix, StringComparison.Ordinal);
++        var buffer = System.Buffers.ArrayPool<char>.Shared.Rent(textLength);
++        try
++        {
++            Inflate(PackedText!, buffer.AsSpan(0, textLength));
++            return buffer.AsSpan(0, prefix.Length).SequenceEqual(prefix.AsSpan());
++        }
++        finally { System.Buffers.ArrayPool<char>.Shared.Return(buffer); }
++    }
++}

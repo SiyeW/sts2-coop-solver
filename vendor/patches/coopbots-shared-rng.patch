@@ -1,0 +1,57 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
+@@ -100,7 +100,29 @@
+     private HotEnemy[] enemies = [];
+     private HotByte16 roster;
+     private byte rosterCount;
+-    private HotRng10 runRng;
++    // A published block is immutable. Eviction only drops the cache reference.
++    private sealed class RandomBlock
++    {
++        internal readonly HotRng10 Value;
++        internal RandomBlock(in HotRng10 value) => Value=value;
++    }
++
++    [ThreadStatic] private static RandomBlock?[]? recentRandom;
++    private RandomBlock randomBlock = null!;
++    private ref readonly HotRng10 runRng => ref randomBlock.Value;
++
++    private static RandomBlock ShareRandom(in HotRng10 value)
++    {
++        var entries = recentRandom ??= new RandomBlock?[256];
++        var bytes = HotStatePacker.AsReadOnlyBytes(in value);
++        var h = new HashCode();
++        h.AddBytes(bytes);
++        int slot = h.ToHashCode() & (entries.Length - 1);
++        var old = entries[slot];
++        if (old != null && bytes.SequenceEqual(HotStatePacker.AsReadOnlyBytes(in old.Value)))
++            return old;
++        return entries[slot] = new RandomBlock(in value);
++    }
+     private PartyHistory history;
+     private StolenLoot stolenLoot;
+     private uint nextCreatureId;
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
+@@ -261,7 +261,8 @@
+         roster = shared.ActiveEnemyRoster;
+         rosterCount = shared.RosterCount;
+-        runRng = shared.Rng;
+-        runRng[PlayerRng] = default;
++        var random = shared.Rng;
++        random[PlayerRng] = default;
++        randomBlock = ShareRandom(in random);
+         history=PartyHistory.Capture(in shared);
+         stolenLoot=new(shared.OutstandingStolenGold,shared.OutstandingStolenCards);
+         nextCreatureId = shared.NextCreatureId;
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamRoundWorkspace.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamRoundWorkspace.cs
+@@ -113,7 +113,7 @@
+         copy.searchTurn = searchTurn;
+         copy.roster = roster;
+         copy.rosterCount = rosterCount;
+-        copy.runRng = runRng;
++        copy.randomBlock = randomBlock;
+         copy.history = history;
+         copy.stolenLoot = stolenLoot;
+         copy.nextCreatureId = nextCreatureId;

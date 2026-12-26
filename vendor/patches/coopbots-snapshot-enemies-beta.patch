@@ -1,0 +1,28 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
+@@ -229,16 +252,19 @@
+     private void UpdateShared(in CombatHotState shared, HotColdSidecar? cold)
+     {
+-        if (enemies.Length != shared.EnemyCount)
+-            enemies = new HotEnemy[shared.EnemyCount];
+-        shared.Enemies[..shared.EnemyCount].CopyTo(enemies);
+-        foreach (ref var enemy in enemies.AsSpan())
++        // Published arrays are immutable, including the ones referenced by
++        // pilot and setup workspaces. Per-seat hit counters stay in Seat.
++        Span<HotEnemy> current = stackalloc HotEnemy[shared.EnemyCount];
++        shared.Enemies[..shared.EnemyCount].CopyTo(current);
++        foreach (ref var enemy in current)
+         {
+             enemy.PoweredHitsFromPlayer = 0;
+             enemy.PoweredHitsFromPets = 0;
+         }
++        if (!System.Runtime.InteropServices.MemoryMarshal.AsBytes(current)
++                .SequenceEqual(System.Runtime.InteropServices.MemoryMarshal.AsBytes(enemies.AsSpan())))
++            enemies = current.ToArray();
+         roster = shared.ActiveEnemyRoster;
+         rosterCount = shared.RosterCount;
+-        runRng = shared.Rng;
+-        runRng[PlayerRng] = default;
++        streams = FreezeStreams(in shared.Rng);
+         history=PartyHistory.Capture(in shared);
+         stolenLoot=new(shared.OutstandingStolenGold,shared.OutstandingStolenCards);

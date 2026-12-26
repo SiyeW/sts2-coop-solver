@@ -1,5 +1,29 @@
 # 更新记录
 
+## 0.10.81
+
+<div lang="zh-CN">
+
+### 简体中文
+
+1. 开局最优与实战最优共用搜索树，减少了重复计算和内存分配。
+2. 联机时可选择“不区分各玩家的独立出牌顺序”，队友也可单独隐藏结果。
+3. 修复了多人选牌、路线同步和搜索总量显示的部分问题。
+4. 修复了部分战斗模拟错误。
+
+</div>
+
+<div lang="en">
+
+### English
+
+1. The best routes from the start of combat and from the current position now share a search tree, reducing repeated calculations and memory allocations.
+2. Added a multiplayer option to show team actions in a single sequence. Guests can also hide results independently.
+3. Fixed issues with multiplayer card selection, route synchronization, and displayed search totals.
+4. Fixed several combat simulation errors.
+
+</div>
+
 ## 0.10.62
 
 <div lang="zh-CN">

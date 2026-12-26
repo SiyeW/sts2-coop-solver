@@ -1,0 +1,31 @@
+--- a/src/CoopBots.Kernel/Vendor/Prediction/CorePowerSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/CorePowerSupport.cs
+@@ -529,7 +529,6 @@
+             if (combat.GetAmount<RingingPower>(player) > 0)
+                 combat.SetAmount<RingingPower>(player, 0);
+             Tick<DoubleDamagePower>(combat, player);
+-            PersistentPowerSupport.TriggerRitual(combat, player);
+         }
+         if (!EndTurnPowerSupport.TriggerRegular(
+                 simulator,
+@@ -583,7 +582,6 @@
+                     simulator.GainBlock(enemy, plating, ValueProp.Unpowered);
+             }
+             Tick<DoubleDamagePower>(combat, enemy);
+-            PersistentPowerSupport.TriggerRitual(combat, enemy);
+             if (simulator.HasPendingChoice)
+                 return false;
+         }
+--- a/src/CoopBots.Kernel/Vendor/Prediction/EndTurnPowerSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/EndTurnPowerSupport.cs
+@@ -42,6 +42,10 @@
+                 case ConcoctPower when owner.Side != side:
+                     combat.SetAmount<ConcoctPower>(owner, 0);
+                     break;
++                // Ritual and temporary stats run in AfterSideTurnEnd acquisition order.
++                case RitualPower when ownerParticipates:
++                    PersistentPowerSupport.TriggerRitual(combat, owner);
++                    break;
+                 case CorrosiveWavePower when ownerParticipates:
+                     combat.SetAmount<CorrosiveWavePower>(owner, 0);
+                     break;

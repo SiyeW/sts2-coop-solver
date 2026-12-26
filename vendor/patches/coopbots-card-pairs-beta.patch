@@ -1,0 +1,42 @@
+--- a/src/CoopBots.Kernel/Vendor/Prediction/PowerPredictionStateSupport.cs
++++ b/src/CoopBots.Kernel/Vendor/Prediction/PowerPredictionStateSupport.cs
+@@ -82,4 +82,14 @@
+                     _ = store.GetReadOnly(value, static () => new CardPlayPairPredictionState());
+                 break;
++            case (SerpentFormPower value, SerpentFormPower original):
++                if (original.GetInternalData<SerpentFormPower.Data>() is { } serpentform
++                    && serpentform.amountsForPlayedCards.Count == 0)
++                    _ = store.GetReadOnly(value, static () => new CardPlayPairPredictionState());
++                break;
++            case (GravityPower value, GravityPower original):
++                if (original.GetInternalData<GravityPower.Data>() is { } gravity
++                    && gravity.amountsForPlayedCards.Count == 0)
++                    _ = store.GetReadOnly(value, static () => new CardPlayPairPredictionState());
++                break;
+             case (DarkEmbracePower value, DarkEmbracePower original):
+                 _ = store.GetReadOnly(value, () => new DarkEmbracePredictionState(original));
+--- a/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
++++ b/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
+@@ -79,4 +79,6 @@
+             [typeof(AfterimagePower)] = typeof(CardPlayPairPredictionState),
+             [typeof(StormPower)] = typeof(CardPlayPairPredictionState),
++            [typeof(SerpentFormPower)] = typeof(CardPlayPairPredictionState),
++            [typeof(GravityPower)] = typeof(CardPlayPairPredictionState),
+             [typeof(DarkEmbracePower)] = typeof(DarkEmbracePredictionState),
+             [typeof(SkittishPower)] = typeof(SkittishPredictionState),
+@@ -405,5 +407,5 @@
+                     continue;
+                 }
+-                if (entry.Model is StormPower or CalamityPower or SubroutinePower or StranglePower or OblivionPower or MonologuePower
++                if (entry.Model is StormPower or SerpentFormPower or GravityPower or CalamityPower or SubroutinePower or StranglePower or OblivionPower or MonologuePower
+                     && entry.Value is CardPlayPairPredictionState pair)
+                 {
+--- a/src/CoopBots.Kernel/DirectCandidatePayload.cs
++++ b/src/CoopBots.Kernel/DirectCandidatePayload.cs
+@@ -436,5 +436,5 @@
+         if (model is GigantificationPower && GigantificationPowerMirrors.IsSettledState(value))
+             return StoreEntryRole.Redundant;
+-        if (model is StormPower or CalamityPower or SubroutinePower or StranglePower or OblivionPower && value is CardPlayPairPredictionState pair)
++        if (model is StormPower or SerpentFormPower or GravityPower or CalamityPower or SubroutinePower or StranglePower or OblivionPower && value is CardPlayPairPredictionState pair)
+             return pair.Amounts.Count == 0 ? StoreEntryRole.Redundant : StoreEntryRole.Unavailable;
+         if (model is WitheringPresencePower withering && value is CounterPredictionState witheringCount

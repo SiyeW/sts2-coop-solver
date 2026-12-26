@@ -559,13 +559,43 @@ internal sealed class HudDependencyView
         }
     }
 
+    // A target can take space from the title even when the row estimate fits.
+    private static float MissingWidth(Control parent)
+    {
+        float missing=0;
+        for(int i=0;i<parent.GetChildCount();i++)
+        {
+            if(parent.GetChild(i) is not Control child || !child.Visible)continue;
+            if(child is Label label)
+            {
+                if(label.ClipText)
+                {
+                    float full=label.GetThemeFont("font").GetStringSize(label.Text,
+                        fontSize:label.GetThemeFontSize("font_size")).X;
+                    missing=Math.Max(missing,Mathf.Ceil(full)-label.Size.X);
+                }
+            }
+            else missing=Math.Max(missing,MissingWidth(child));
+        }
+        return missing;
+    }
+
+    internal static void PlaceExpansion(Control overlay,Control panel,Rect2 rect,float preferred)
+    {
+        float width=Math.Min(overlay.Size.X,Math.Max(rect.Size.X,preferred));
+        panel.Size=new(width,rect.Size.Y);
+        panel.Position=new(Math.Clamp(rect.Position.X,0,Math.Max(0,overlay.Size.X-width)),rect.Position.Y);
+    }
+
     internal void UpdateHover(Control overlay,Vector2 mouse,bool active)
     {
         if(!active || !Panel.IsVisibleInTree()){HideExpansion();return;}
         var local=overlay.GetGlobalTransform().AffineInverse();
         if(!(local*scroll.GetGlobalRect()).HasPoint(mouse)){HideExpansion();return;}
-        var tile=tiles.Values.Concat(headerTiles).FirstOrDefault(t=>t.Width>t.Box.Size.X+1 && (local*t.Box.GetGlobalRect()).HasPoint(mouse));
+        var tile=tiles.Values.Concat(headerTiles).FirstOrDefault(t=>(local*t.Box.GetGlobalRect()).HasPoint(mouse));
         if(tile==null){HideExpansion();return;}
+        float preferred=Math.Max(tile.Width,tile.Box.Size.X+MissingWidth(tile.Box));
+        if(preferred<=tile.Box.Size.X){HideExpansion();return;}
         if(!ReferenceEquals(tile,expanded))
         {
             HideExpansion();expanded=tile;
@@ -578,14 +608,12 @@ internal sealed class HudDependencyView
                 CombatHud.SeatUnderline(expansion,headerTiles.IndexOf(tile) is int index &&
                     index>=0 && shown?.Party[visibleSeats[index]].Id==me,HudTypography.Ink);
             }
-            else AddFields(expansion,tile.Text,tile.Layout,tile.Even);
+            else AddFields(expansion,tile.Text,tile.Layout with {Description=0,TargetMinimum=0},tile.Even);
             tile.Box.Modulate=Colors.Transparent;
             overlay.AddChild(expansion);
         }
         var rect=local*tile.Box.GetGlobalRect();
-        float width=Math.Min(overlay.Size.X,Math.Max(rect.Size.X,tile.Width));
-        expansion!.Size=new(width,rect.Size.Y);
-        expansion.Position=new(Math.Clamp(rect.Position.X,0,Math.Max(0,overlay.Size.X-width)),rect.Position.Y);
+        PlaceExpansion(overlay,expansion!,rect,preferred+2);
     }
 
     private void DrawConnectors()

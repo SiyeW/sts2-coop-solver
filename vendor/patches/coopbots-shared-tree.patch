@@ -1,0 +1,661 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotBeamRetention.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotBeamRetention.cs
+@@ -2042,6 +2042,11 @@
+             cmp = b.RolloutScore.CompareTo(a.RolloutScore);
+             if (cmp != 0) return cmp;
+         }
++        if(HotExecutionGraph.StableOrder)
++        {
++            cmp=a.Order.CompareTo(b.Order);
++            return cmp!=0?cmp:aId.CompareTo(bId);
++        }
+         cmp = a.Hash.Lo.CompareTo(b.Hash.Lo);
+         if (cmp != 0) return cmp;
+         cmp = a.Hash.Hi.CompareTo(b.Hash.Hi);
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotDeferredFrontier.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotDeferredFrontier.cs
+@@ -4,9 +4,12 @@
+ 
+ namespace CoopBots.Kernel.ReferenceHot;
+ 
+-internal sealed class HotDeferredFrontier(bool trackLossBounds=false)
++internal sealed class HotDeferredFrontier(bool trackLossBounds=false, HotExecutionGraph.Reader? reader=null):IDisposable
+ {
+     private readonly Queue<int> pending = new();
++    private readonly HotExecutionGraph.PendingSet.View? view=reader?.Pending is {} pool?new(pool):null;
++    public void Dispose()=>view?.Close();
++    private bool Take(out int id)=>view!=null?view.Take(out id):pending.TryDequeue(out id);
+     private readonly HashSet<int> selected = [];
+     private readonly LossCut? cut=trackLossBounds?new():null;
+ 
+@@ -59,16 +62,20 @@
+ 
+     internal void ObserveUnresolved(HotNodeArena arena, ReadOnlySpan<int> nodes)=>cut?.Observed.Record(arena,nodes);
+     internal HpLossProofBounds ReadProof()=>cut?.Read()??default;
+-    internal int Count => pending.Count;
++    internal int Count => view?.Count??pending.Count;
+     internal int Root = -1;
+     internal long Bytes => pending.EnsureCapacity(0)*sizeof(int)+(long)selected.EnsureCapacity(0)*16;
+ 
+     internal void CompactPaths(HotNodeArena arena)
+     {
+-        int[] active=pending.ToArray();
++        int[] active=view?.Snapshot()??pending.ToArray();
+         arena.KeepPaths(active);
+-        pending.Clear();
+-        foreach(int id in active)pending.Enqueue(id);
++        if(view!=null)view.Remap(active);
++        else
++        {
++            pending.Clear();
++            foreach(int id in active)pending.Enqueue(id);
++        }
+         pending.TrimExcess();
+         selected.Clear();selected.TrimExcess();
+     }
+@@ -76,7 +83,7 @@
+     internal void Pop(HotNodeArena arena,List<int> parents,int width)
+     {
+         parents.Clear();
+-        while(parents.Count<width && pending.TryDequeue(out int node))
++        while(parents.Count<width && Take(out int node))
+         {
+             cut?.Change(in arena.GetRef(node),-1);
+             parents.Add(node);
+@@ -89,7 +96,8 @@
+         if(node.IsTerminal || (node.Flags & HotNodeFlags.Parked)!=0 ||
+             !incomplete && (node.Flags & HotNodeFlags.Expanded)!=0)return;
+         node.Flags|=HotNodeFlags.Parked;
+-        pending.Enqueue(id);
++        if(view!=null)view.Add(node.Hash,id);
++        else pending.Enqueue(id);
+         cut?.Change(in node,1);
+     }
+ 
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotExecutionGraph.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotExecutionGraph.cs
+@@ -98,6 +98,195 @@
+                 trace.Actions.Length-hint.Offset),in rank,in metrics);
+     }
+ 
++    // Share only facts of the position, never root costs,
++    // heuristic scores, beam cuts, or proofs of exhaustion.
++    internal static readonly bool StableOrder = true;
++    // The battle owns the work queue. Every distinct hash has one chain of
++    // consumers. Owner is only a scheduling / accounting view: offsets are
++    // valid exclusively in that owner's arena. A hash hit changes priority,
++    // never legality, dominance or proof. Execute rechecks full state.
++    internal sealed class PendingSet
++    {
++        internal sealed class View(PendingSet pool)
++        {
++            internal int First, Last, Count;
++            internal bool Moving;
++            internal void Add(HotHash128 key,int id)=>pool.Add(this,key,id);
++            internal bool Take(out int id)=>pool.Take(this,out id);
++            internal int[] Snapshot()=>pool.Snapshot(this);
++            internal void Remap(int[] ids)=>pool.Remap(this,ids);
++            internal void Close()=>pool.Close(this);
++        }
++
++        private struct Request
++        {
++            internal HotHash128 Key;
++            internal View? Owner;
++            internal int Id,Prev,Next,Before,After;
++        }
++        private const int Shift=10, SizeMask=(1<<Shift)-1;
++        private readonly List<Request[]> slabs=[];
++        private readonly Dictionary<HotHash128,int> first=[];
++        private int free,high,active;
++        internal long Joins,Promotions;
++        internal long Size
++        {
++            get {lock(first)return (long)slabs.Count* (1<<Shift)*48+48L*first.EnsureCapacity(0);}
++        }
++        private ref Request At(int slot)=>ref slabs[(slot-1)>>Shift][(slot-1)&SizeMask];
++
++        private void Add(View view,HotHash128 key,int id)
++        {
++            lock(first)
++            {
++                int slot=free;
++                if(slot==0)
++                {
++                    if((high&SizeMask)==0)slabs.Add(new Request[1<<Shift]);
++                    slot=++high;
++                }
++                else free=At(slot).Next;
++                active++;
++                first.TryGetValue(key,out int other);
++                if(other!=0)
++                {
++                    At(other).Before=slot;
++                    if(At(other).Owner!=view)Joins++;
++                }
++                first[key]=slot;
++                At(slot)=new Request{Owner=view,Key=key,Id=id,Prev=view.Last,After=other};
++                if(view.Last==0)view.First=slot;else At(view.Last).Next=slot;
++                view.Last=slot; view.Count++;
++            }
++        }
++
++        private void Unlink(View view,ref Request r)
++        {
++            if(r.Prev==0)view.First=r.Next;else At(r.Prev).Next=r.Next;
++            if(r.Next==0)view.Last=r.Prev;else At(r.Next).Prev=r.Prev;
++        }
++
++        // A sibling just began consuming this board. Put its counterpart near
++        // the front so it can use the same edges before reclamation.
++        private bool Take(View view,out int id,bool promote=true)
++        {
++            lock(first)
++            {
++                int slot=view.First;
++                if(slot==0){id=-1;return false;}
++                ref var r=ref At(slot);
++                id=r.Id;
++                Unlink(view,ref r);
++                if(r.Before!=0)At(r.Before).After=r.After;
++                else if(r.After==0)first.Remove(r.Key);
++                else first[r.Key]=r.After;
++                if(r.After!=0)At(r.After).Before=r.Before;
++                if(promote && (r.Before!=0 || r.After!=0))
++                {
++                    for(int k=first[r.Key],n=0;k!=0 && n<8;k=At(k).After,n++)
++                    {
++                        ref var peer=ref At(k);
++                        var target=peer.Owner!;
++                        if(target.Moving || target==view || target.First==k)continue;
++                        Unlink(target,ref peer);
++                        peer.Prev=0;peer.Next=target.First;
++                        At(target.First).Prev=k;target.First=k;
++                        Promotions++;
++                        break;
++                    }
++                }
++                r=new Request{Next=free};free=slot;
++                active--;view.Count--;
++                return true;
++            }
++        }
++        // Stable order during arena relocation even if a peer pops concurrently.
++        private int[] Snapshot(View view)
++        {
++            lock(first)
++            {
++                int[] ids=new int[view.Count];
++                int i=0;
++                for(int k=view.First;k!=0;k=At(k).Next)ids[i++]=At(k).Id;
++                view.Moving=true;
++                return ids;
++            }
++        }
++        private void Remap(View view,int[] ids)
++        {
++            lock(first)
++            {
++                int i=0;
++                for(int k=view.First;k!=0;k=At(k).Next)At(k).Id=ids[i++];
++                view.Moving=false;
++            }
++        }
++        private void Close(View view)
++        {
++            while(Take(view,out _,false)){}
++            lock(first)
++            {
++                if(active!=0)return;
++                slabs.Clear();first.Clear();first.TrimExcess();high=free=0;
++            }
++        }
++    }
++    private readonly PendingSet pendingSet=new();
++    private readonly object[] lanes=Enumerable.Range(0,256).Select(_=>new object()).ToArray();
++    // A leaf lives on its incoming edge. Only expanded positions need a lookup
++    // table or a continuation index. Both roots reference the same immutable
++    // image, while costs, predecessor and proof remain properties of a path.
++    private Parent? Link(HotHash128 hash,ReadOnlySpan<byte> packed,HotColdSidecar? cold)
++    {
++        var found=parents.TryGetValue(hash,out var head)?Find(head,packed,cold):null;
++        if(found!=null)return found;
++        long charge=packed.Length+320L+EstimateColdBytes(cold);
++        if(charge>ActionLimit-bytes-hintBytes)return null;
++        var child=new Parent(hash,SharePacked(packed),cold){Serial=++nextEdge,Bytes=charge,NextCollision=head};
++        child.Retention=retentionOrder.AddLast(child);
++        parents[hash]=child;
++        if(child.Continuation is {} key)
++        {
++            if(!continuationParents.TryGetValue(key,out var list))continuationParents.Add(key,list=[]);
++            list.Add(child);
++        }
++        bytes+=charge;
++        return child;
++    }
++
++    private Parent? Acquire(HotRules activeRules,HotHash128 hash,ReadOnlySpan<byte> packed,HotColdSidecar? cold,long owner,bool root)
++    {
++        if(!ReferenceEquals(activeRules,rules))return null;
++        hash=ExecutionHash(hash,packed,cold);
++        lock(gate)
++        {
++            if(bytes+hintBytes>=ActionLimit-65536 && bytes!=0)
++            {
++                queueCharge=pendingSet.Size;
++                long need=bytes+hintBytes-ActionLimit+2097152;
++                if(need>0)Reclaim(Math.Min(bytes,Math.Min(need,2097152)));
++            }
++            var item=Link(hash,packed,cold);
++            if(item==null)return null;
++            if(root)RememberLiveRoot(owner,item);
++            return item;
++        }
++    }
++    // Share a single budget with live path storage. During continued search
++    // reserve a working set for each frontier and one for replay. The cache
++    // rotates in small batches, without discarding pending paths or proofs.
++    private long ActionLimit
++    {
++        get
++        {
++            long total=retentionLimit?.Invoke()??ByteLimit;
++            if(total==long.MaxValue)return total;
++            long available=total-Interlocked.Read(ref activeFrontierBytes)-queueCharge;
++            return Math.Max(0,Math.Min(available,total/3));
++        }
++    }
++    private long queueCharge;
++    internal sealed record Expansion(int Key,HotAction[] Moves,Expansion? Next);
+     private readonly object gate = new();
+     private readonly Dictionary<HotHash128, Parent> parents = [];
+     private readonly LinkedList<Parent> retentionOrder = [];
+@@ -107,7 +296,7 @@
+     private long nextSearch,nextEdge,evictionRevision;
+     private Parent? liveRoot;
+ 
+-    internal long PackedBytes => Interlocked.Read(ref hintBytes)+Interlocked.Read(ref bytes)+Interlocked.Read(ref activeFrontierBytes);
++    internal long PackedBytes => Interlocked.Read(ref hintBytes)+Interlocked.Read(ref bytes)+Interlocked.Read(ref activeFrontierBytes)+pendingSet.Size;
+ 
+     internal long RetainedBytes => Interlocked.Read(ref hintBytes)+Interlocked.Read(ref bytes);
+     private long ByteLimit => byteLimit();
+@@ -284,6 +473,7 @@
+         internal HotHash128 Hash { get; } = hash;
+         internal HotTeamState.ContinuationKey? Continuation { get; } = cold?.Team?.GetContinuationKey();
+         internal long Bytes;
++        internal Expansion? Expansions;
+         internal long Serial;
+         internal LinkedListNode<Parent>? Retention;
+         internal Parent? NextCollision;
+@@ -419,6 +609,7 @@
+             lock(frontierGate)
+             {
+                 ReportFrontierBytes(bytes);
++                Interlocked.Exchange(ref graph.queueCharge,graph.pendingSet.Size);
+                 betweenWaves=wait!=null;
+             }
+             if(wait==null)return;
+@@ -488,7 +679,7 @@
+                         for(int id=edges;id!=0;id=graph.pool.At(id).Next)
+                         {
+                             ref var edge=ref graph.pool.At(id);
+-                            if(edge.Search>=search)continue;
++                            if(edge.Search==search)continue;
+                             inherited.Add(edge.Id);
+                             if(edge.MatchedSerial<0)
+                             {
+@@ -503,7 +694,7 @@
+                                 graph.FindEncoded(candidates,edge.Image,edge.Cold);
+                             if(child==null)continue;
+                             edge.MatchedSerial=child.Serial;
+-                            if(visited.Add(child.Serial))pending.Push(child);
++                            if(child.Actions.Count!=0 && visited.Add(child.Serial))pending.Push(child);
+                         }
+                     }
+                 }
+@@ -528,19 +719,43 @@
+ 
+         internal Parent? FindParent(HotRules rules, HotHash128 hash, ReadOnlySpan<byte> packed, HotColdSidecar? cold,
+             bool isRoot)
+-            // Every saved edge has a positive search number. This reader
+-            // can reuse only edges written by an earlier search.
+-            => search > 1 ? graph.FindParent(rules, hash, packed, cold, isRoot ? search : 0) : null;
+-
++            => graph.FindParent(rules, hash, packed, cold, isRoot ? search : 0);
++
++        internal PendingSet? Pending=>record?graph.pendingSet:null;
++        internal object Lane(HotHash128 hash)=>graph.lanes[(int)(hash.Lo&255)];
++        internal Parent? Acquire(HotRules rules,HotHash128 hash,ReadOnlySpan<byte> packed,HotColdSidecar? cold,bool root)
++            =>graph.Acquire(rules,hash,packed,cold,search,root);
++        internal static int ReadActions(Parent parent,int key,HotAction[] buffer)
++        {
++            for(var e=Volatile.Read(ref parent.Expansions);e!=null;e=e.Next)
++                if(e.Key==key)
++                {
++                    e.Moves.CopyTo(buffer,0);
++                    return e.Moves.Length;
++                }
++            return -1;
++        }
++        internal void SaveActions(Parent parent,int key,ReadOnlySpan<HotAction> moves)
++        {
++            long charge=80L+4L*moves.Length;
++            lock(graph.gate)
++            {
++                if(parent.Retention==null || charge>graph.ActionLimit-graph.bytes-graph.hintBytes)return;
++                for(var e=parent.Expansions;e!=null;e=e.Next)if(e.Key==key)return;
++                Volatile.Write(ref parent.Expansions,new Expansion(key,moves.ToArray(),parent.Expansions));
++                parent.Bytes+=charge;
++                graph.bytes+=charge;
++            }
++        }
+         internal Parent? FindReplayParent(HotRules rules,HotHash128 hash,ReadOnlySpan<byte> packed,HotColdSidecar? cold)
+             =>graph.FindParent(rules,hash,packed,cold);
+ 
+         internal void RecordCommitted(HotRules rules, HotHash128 parentHash, ReadOnlySpan<byte> parentPacked,
+             HotColdSidecar? parentCold, HotAction action, ReadOnlySpan<HotChoiceSelection> choices,
+-            HotHash128 childHash, ReadOnlySpan<byte> childPacked, HotColdSidecar? childCold, HotTeamState? teamBeforeCosts, bool isRoot)
++            HotHash128 childHash, ReadOnlySpan<byte> childPacked, HotColdSidecar? childCold, HotTeamState? teamBeforeCosts, bool isRoot, Parent? verified=null)
+         {
+             if (record)
+-                graph.Save(rules,parentHash,parentPacked,parentCold,action,choices,search,childHash,childPacked,childCold,teamBeforeCosts,isRoot);
++                graph.Save(rules,parentHash,parentPacked,parentCold,action,choices,search,childHash,childPacked,childCold,teamBeforeCosts,isRoot,verified);
+         }
+ 
+         internal HotStepResult Step(Parent parent, ref CombatHotState state, ref HotColdSidecar? cold,
+@@ -559,9 +774,9 @@
+                     for(int id=candidates;id!=0;id=graph.pool.At(id).Next)
+                     {
+                         ref var candidate=ref graph.pool.At(id);
+-                        if ((!reuseCurrent && candidate.Search >= search) || !choices.SequenceEqual(candidate.Choices))
++                        if (!choices.SequenceEqual(candidate.Choices))
+                             continue;
+-                        if(candidate.Search<search)inherited.Add(candidate.Id);
++                        if(candidate.Search!=search)inherited.Add(candidate.Id);
+                         if (parent.Retention is {} retained)
+                             graph.RetainLater(retained);
+                         // Decode under the gate. Eviction can immediately recycle
+@@ -760,19 +975,20 @@
+ 
+     private void Save(HotRules activeRules, HotHash128 parentHash, ReadOnlySpan<byte> parentPacked,
+         HotColdSidecar? parentCold, HotAction action, ReadOnlySpan<HotChoiceSelection> choices, long search,
+-        HotHash128 childHash, ReadOnlySpan<byte> childPacked, HotColdSidecar? childCold, HotTeamState? teamBeforeCosts, bool isRoot)
++        HotHash128 childHash, ReadOnlySpan<byte> childPacked, HotColdSidecar? childCold, HotTeamState? teamBeforeCosts, bool isRoot, Parent? verified)
+     {
+         if (!ReferenceEquals(rules, activeRules))
+             return;
+-        parentHash=ExecutionHash(parentHash,parentPacked,parentCold);
++        parentHash=verified?.Hash??ExecutionHash(parentHash,parentPacked,parentCold);
+         lock (gate)
+         {
+             parents.TryGetValue(parentHash, out var group);
+-            var parent = group == null ? null : Find(group,parentPacked,parentCold);
++            if(verified!=null && verified.Retention==null)return;
++            var parent = verified ?? (group == null ? null : Find(group,parentPacked,parentCold));
+             long charge=childPacked.Length+144+choices.Length*16L+EstimateColdBytes(childCold,teamBeforeCosts);
+             if (parent==null)
+                 charge+=parentPacked.Length+272+EstimateColdBytes(parentCold);
+-            long cacheLimit = retentionLimit?.Invoke() ?? ByteLimit;
++            long cacheLimit = ActionLimit;
+             if (charge>cacheLimit-bytes-hintBytes)
+                 return;
+ 
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotNodeArena.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotNodeArena.cs
+@@ -33,7 +33,20 @@
+ [StructLayout(LayoutKind.Sequential)]
+ internal struct HotSearchNode
+ {
+-    public HotHash128 Hash;             // 16 B
++    public HotHash128 Hash;             // exact identity, never a ranking key
++    public uint Order;
++    internal static uint Tie(uint seed,ReadOnlySpan<HotChoiceSelection> choices)
++    {
++        unchecked
++        {
++            foreach(var pick in choices)
++                seed=(seed ^ ((uint)pick.Kind<<16 | pick.CardDefId))*16777619u;
++            seed ^= seed >> 16;
++            seed *= 0x7feb352du;
++            seed ^= seed >> 15;
++            return seed * 0x846ca68bu;
++        }
++    }
+     public long Score;                  // 8 B
+     public long RolloutScore;           // 8 B (valid iff HasRolloutScore is set; reserved for P1 rollouts)
+     public HotColdSidecar? Cold;        // 8 B (null >99% of vanilla states)
+@@ -260,7 +273,16 @@
+         int chunkIdx=index >> ChunkShift;
+         if (chunkIdx >= _nodeChunks.Count)
+             _nodeChunks.Add(ArrayPool<HotSearchNode>.Shared.Rent(ChunkSize));
+-        _nodeChunks[chunkIdx][index & ChunkMask] = node;
++        ref var stored=ref _nodeChunks[chunkIdx][index & ChunkMask];
++        stored = node;
++        if(HotExecutionGraph.StableOrder)
++        {
++            var action=node.Action;
++            uint parent=node.ParentId>=_pathCount && node.ParentId<id ? GetRef(node.ParentId).Order : 2166136261u;
++            uint step=(uint)action.Kind | ((uint)action.SlotOrHandIdx<<8) |
++                ((uint)unchecked((byte)action.TargetSlot)<<16) | ((uint)action.PlayerSeat<<24);
++            stored.Order=HotSearchNode.Tie(parent ^ step,GetChoices(node.ChoiceOffset,node.ChoiceCount));
++        }
+         _nodeCount = id + 1;
+         return id;
+     }
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotParallelExpander.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotParallelExpander.cs
+@@ -52,6 +52,7 @@
+ internal struct HotResolvedChoice
+ {
+     public HotChoicePrefix Prefix;
++    public uint Order;
+     public HotStateHandle StagedHandle;
+     public HotColdSidecar? Cold;
+     public HotTeamState? TeamBeforeCosts;
+@@ -650,17 +651,6 @@
+                 };
+ 
+                 int childNodeId = nodeArena.AddNode(in childNode);
+-                // Include solo round boundaries in reachability. These links
+-                // are counted but never replayed as a single engine step.
+-                if (isOngoing && ws.RetainedExecution is { Records:true } recorder)
+-                {
+-                    var selections = staged.ChoiceCount == 0 ? default
+-                        : ws.StagedChoices.AsSpan(staged.ChoiceOffset,staged.ChoiceCount);
+-                    recorder.RecordCommitted(rules,parentNode.Hash,mainStateArena.GetSpan(parentNode.StateHandle),
+-                        parentNode.Cold,staged.Action,selections,staged.Hash,stagedBytes,staged.Cold,staged.TeamBeforeCosts,
+-                        parentNode.ParentId<0);
+-                }
+-
+                 if (childNode.IsVictory)
+                 {
+                     if (childNode.Cold?.Team is not {} team || config.TeamPotions == null ||
+@@ -1166,7 +1156,35 @@
+         var packed = mainStateArena.GetSpan(parent.StateHandle);
+         HotStatePacker.Unpack(packed, ref ws.ParentState);
+         HotColdSidecar? parentCold = parent.Cold;
+-        ws.RetainedParent = ws.RetainedExecution?.FindParent(rules,parent.Hash,packed,parentCold,parent.ParentId<0);
++        var reader=ws.RetainedExecution;
++        if(reader is {Records:true})
++        {
++            // Never hold the graph lookup lock across simulation or a scheduler yield.
++            // Serialize identical projections until all successful moves are published.
++            lock(reader.Lane(parent.Hash))
++            {
++                int start=ws.StagedChildCount;
++                ws.RetainedParent=reader.Acquire(rules,parent.Hash,packed,parentCold,parent.ParentId<0);
++                ExpandViews(ws,parent,parentCold,rules,policy,evalLookup,rootPotionCosts,config,frozenIncumbent);
++                for(int i=start;i<ws.StagedChildCount;i++)
++                {
++                    ref readonly var child=ref ws.StagedChildren[i];
++                    if(child.Summary.Outcome!=HotCombatOutcome.Ongoing || child.Summary.IsDefeat || child.Summary.IsEventDefeat)continue;
++                    reader.RecordCommitted(rules,parent.Hash,packed,parentCold,child.Action,
++                        child.ChoiceCount==0?default:ws.StagedChoices.AsSpan(child.ChoiceOffset,child.ChoiceCount),
++                        child.Hash,ws.StagingArena.GetSpan(child.StagedHandle),child.Cold,child.TeamBeforeCosts,parent.ParentId<0,ws.RetainedParent);
++                }
++            }
++            return;
++        }
++        ws.RetainedParent = reader?.FindParent(rules,parent.Hash,packed,parentCold,parent.ParentId<0);
++        ExpandViews(ws,parent,parentCold,rules,policy,evalLookup,rootPotionCosts,config,frozenIncumbent);
++    }
++
++    private static void ExpandViews(HotExpansionWorkspace ws,in HotSearchNode parent, HotColdSidecar? parentCold,
++        HotRules rules,in HotSearchPolicy policy,in HotEvalLookup evalLookup,short[] rootPotionCosts,
++        in HotWaveExpansionConfig config,in HotIncumbentBound frozenIncumbent)
++    {
+         if (parentCold?.Team is {} team)
+         {
+             if (config.TeamPotions == null)
+@@ -1256,9 +1274,19 @@
+                 actionCount=1;
+             }
+             else
+-                actionCount = team == null
+-                    ? HotCombatEngine.EnumerateLegalActions(in ws.ParentState, parentCold, rules, ws.ActionBuf, allowPotions)
+-                    : team.EnumerateProjectedActions(in ws.ParentState, parentCold, rules, ws.ActionBuf, allowPotions);
++            {
++                // Cache the uncapped list, before path-dependent policy filters.
++                int key=ws.ParentState.PlayerSeat*2+(allowPotions?1:0);
++                var shared=ws.RetainedParent;
++                actionCount=shared==null?-1:HotExecutionGraph.Reader.ReadActions(shared,key,ws.ActionBuf);
++                if(actionCount<0)
++                {
++                    actionCount = team == null
++                        ? HotCombatEngine.EnumerateLegalActions(in ws.ParentState, parentCold, rules, ws.ActionBuf, allowPotions)
++                        : team.EnumerateProjectedActions(in ws.ParentState, parentCold, rules, ws.ActionBuf, allowPotions);
++                    if(shared!=null)ws.RetainedExecution!.SaveActions(shared,key,ws.ActionBuf.AsSpan(0,actionCount));
++                }
++            }
+         }
+         catch (Exception error) when(error is HotCapacityExceededException || HotSearchPolicy.IsBranchFailure(error))
+         {
+@@ -2211,7 +2239,7 @@
+ 
+         // Canonical UID sort at depth 0 for unordered groups ensures clean deterministic expansion.
+         if (isUnordered && optCount > 1)
+-            SortChoiceOptionsByUid(ws.ChoiceOptBuf.AsSpan(0, optCount));
++            SortChoiceOptionsByUid(ws.ChoiceOptBuf.AsSpan(0, optCount),in replayBaseState);
+ 
+         HotChoicePrefix[] currLayer = ws.ChoiceLayerA;
+         HotChoicePrefix[] nextLayer = ws.ChoiceLayerB;
+@@ -2359,7 +2387,7 @@
+                             continue;
+                         }
+ 
+-                        if (enforceCanonicalUid && opt.CardUidOrIndex <= pfx.LastChoiceUid)
++                        if (enforceCanonicalUid && ChoiceRank(in replayBaseState,opt.CardUidOrIndex) <= ChoiceRank(in replayBaseState,pfx.LastChoiceUid))
+                             continue;
+ 
+                         if (applyScreenedFilter
+@@ -2501,7 +2529,7 @@
+                     greedyPfx.Selections[j] = ws.ChoiceOptBuf[ws.MarginalOrderBuf[j]];
+                 greedyPfx.Count = (byte)subsetSize;
+                 if (isUnordered)
+-                    SortPrefixSelectionsByUid(ref greedyPfx);
++                    SortPrefixSelectionsByUid(ref greedyPfx,in replayBaseState);
+ 
+                 ws.WorkingState = replayBaseState;
+                 HotColdSidecar? branchCold = replayBaseCold;
+@@ -3061,6 +3089,7 @@
+         ws.ChoiceResolved[resolvedCount++] = new HotResolvedChoice
+         {
+             Prefix = pfx,
++            Order = HotExecutionGraph.StableOrder?HotSearchNode.Tie(2166136261u,pfx.AsSpan()):0,
+             StagedHandle = stagedHandle,
+             Cold = branchCold,
+             TeamBeforeCosts = teamBeforeCosts,
+@@ -3493,6 +3522,7 @@
+ 
+         cmp = b.Eval.Score.CompareTo(a.Eval.Score);
+         if (cmp != 0) return cmp;
++        if(HotExecutionGraph.StableOrder)return a.Order.CompareTo(b.Order);
+         cmp = a.Hash.Lo.CompareTo(b.Hash.Lo);
+         if (cmp != 0) return cmp;
+         return a.Hash.Hi.CompareTo(b.Hash.Hi);
+@@ -3607,6 +3637,7 @@
+         }
+         cmp = b.Eval.Score.CompareTo(a.Eval.Score);
+         if (cmp != 0) return cmp;
++        if(HotExecutionGraph.StableOrder)return a.Order.CompareTo(b.Order);
+         cmp = a.Hash.Lo.CompareTo(b.Hash.Lo);
+         if (cmp != 0) return cmp;
+         return a.Hash.Hi.CompareTo(b.Hash.Hi);
+@@ -3691,13 +3722,22 @@
+         return true;
+     }
+ 
+-    private static void SortChoiceOptionsByUid(Span<HotChoiceSelection> opts)
++    // All prefixes of one unordered pick must use the SAME reference order,
++    // including after earlier picks remove cards. New cards use creation order.
++    private static int ChoiceRank(in CombatHotState initial,ushort uid)
++    {
++        if(!HotExecutionGraph.StableOrder)return uid;
++        for(int i=0;i<initial.TotalCardCount;i++)
++            if(initial.Cards[i].CardUid==uid)return i;
++        return initial.TotalCardCount+unchecked((ushort)(uid-initial.NextCardUid));
++    }
++    private static void SortChoiceOptionsByUid(Span<HotChoiceSelection> opts,in CombatHotState initial)
+     {
+         for (int i = 1; i < opts.Length; i++)
+         {
+             HotChoiceSelection key = opts[i];
+             int j = i - 1;
+-            while (j >= 0 && opts[j].CardUidOrIndex > key.CardUidOrIndex)
++            while (j >= 0 && ChoiceRank(in initial,opts[j].CardUidOrIndex) > ChoiceRank(in initial,key.CardUidOrIndex))
+             {
+                 opts[j + 1] = opts[j];
+                 j--;
+@@ -3706,14 +3746,14 @@
+         }
+     }
+ 
+-    private static void SortPrefixSelectionsByUid(ref HotChoicePrefix pfx)
++    private static void SortPrefixSelectionsByUid(ref HotChoicePrefix pfx,in CombatHotState initial)
+     {
+         int count = pfx.Count;
+         for (int i = 1; i < count; i++)
+         {
+             HotChoiceSelection key = pfx.Selections[i];
+             int j = i - 1;
+-            while (j >= 0 && pfx.Selections[j].CardUidOrIndex > key.CardUidOrIndex)
++            while (j >= 0 && ChoiceRank(in initial,pfx.Selections[j].CardUidOrIndex) > ChoiceRank(in initial,key.CardUidOrIndex))
+             {
+                 pfx.Selections[j + 1] = pfx.Selections[j];
+                 j--;
+@@ -3731,7 +3771,7 @@
+             ushort keyUid = opts[key].CardUidOrIndex;
+             int j = i - 1;
+             while (j >= 0 && (scores[order[j]] < keyScore
+-                || (scores[order[j]] == keyScore && opts[order[j]].CardUidOrIndex > keyUid)))
++                || (scores[order[j]] == keyScore && !HotExecutionGraph.StableOrder && opts[order[j]].CardUidOrIndex > keyUid)))
+             {
+                 order[j + 1] = order[j];
+                 j--;
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotRolloutEvaluator.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotRolloutEvaluator.cs
+@@ -1754,11 +1754,11 @@
+             }
+             else if (preferLowestQuality)
+             {
+-                better = q < bestQuality || (q == bestQuality && opt.CardUidOrIndex < bestUid);
++                better = q < bestQuality || (!HotExecutionGraph.StableOrder && q == bestQuality && opt.CardUidOrIndex < bestUid);
+             }
+             else
+             {
+-                better = q > bestQuality || (q == bestQuality && opt.CardUidOrIndex < bestUid);
++                better = q > bestQuality || (!HotExecutionGraph.StableOrder && q == bestQuality && opt.CardUidOrIndex < bestUid);
+             }
+ 
+             if (better)
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotSearchCoordinator.cs
+@@ -421,7 +421,7 @@
+             bool stage1PhaseACompletedCleanly = false;
+             bool stage1PhaseALosslesslyExhausted = false;
+ 
+-            var deferred=policy.ContinueFrontier?new HotDeferredFrontier(policy.ObserveHpLossBounds!=null):null;
++            using var deferred=policy.ContinueFrontier?new HotDeferredFrontier(policy.ObserveHpLossBounds!=null,policy.RetainedExecution):null;
+             int firstInPass=0;
+             var phaseTraces=policy.ObservePhaseRoute==null
+                 ? null : new List<(HotAction[] Actions,HotChoiceSelection[][] Choices)>();

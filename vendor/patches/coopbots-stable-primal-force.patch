@@ -22,6 +22,11 @@
  
      public static bool TransformCards(
          CombatPredictionSimulator simulator,
+@@ -187,3 +202,3 @@
+         bool upgrade = source.IsUpgraded && source is Begone or Charge or Guards;
+-        return TransformCards(simulator, selected, replacement, upgrade);
++        return TransformIndividually(simulator, selected, replacement, upgrade);
+     }
 --- a/src/CoopBots.Kernel/Vendor/Prediction/CardOnPlaySupport.Batch042.cs
 +++ b/src/CoopBots.Kernel/Vendor/Prediction/CardOnPlaySupport.Batch042.cs
 @@ -94,7 +94,7 @@

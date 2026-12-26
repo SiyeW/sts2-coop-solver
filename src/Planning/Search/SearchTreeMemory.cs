@@ -346,7 +346,11 @@ internal sealed class SearchTreeMemory
         internal void Board(KernelSession? state){if(state!=null && sessions.TryAdd(state,stamp)){BoardCount++;Owned(boardBytes);}}
         internal void State(KernelPlanningState? state)
         {
-            if(state!=null && Include(state,64)){Text(state.Semantics);Text(state.CachedSearchMetadata);Owned(state.SearchMetadataBytes);}
+            if(state==null || !Include(state,80))return;
+            Text(state.PlainText);
+            if(state.PackedText is {} bytes)Include(bytes,Buffer(bytes.Length,1));
+            Text(state.CachedSearchMetadata);
+            Owned(state.SearchMetadataBytes);
         }
         internal Survey(long boardBytes)=>this.boardBytes=boardBytes;
         internal bool Advance(int milliseconds=1)

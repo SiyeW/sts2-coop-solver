@@ -15,7 +15,15 @@ internal sealed class InteractiveSearch
 {
     internal static class Dispatcher
     {
-        private static readonly Queue<Action> utility=new(),graphs=new();
+        private static readonly Queue<Action> utility=new(),graphs=new(),replays=new();
+        private static bool yieldedReplay;
+        // A winning line yields to one normal work item per burst, not
+        // the entire queue of per-player graph requests.
+        internal static void ResumeReplay(Action work)
+        {
+            lock(utility)replays.Enqueue(work);
+            wake.Set();
+        }
         private static readonly Queue<(Action Work,long QueuedAt)> opening=new(),live=new();
         private static readonly AutoResetEvent wake=new(false);
         private static long balance,openingTicks,liveTicks;
@@ -57,7 +65,14 @@ internal sealed class InteractiveSearch
                 Action? work;bool? follow=null;
                 lock(utility)
                 {
-                    if(!utility.TryDequeue(out work))
+                    bool resume=replays.Count>0 && (yieldedReplay ||
+                        utility.Count==0 && graphs.Count==0 && live.Count==0 && opening.Count==0);
+                    yieldedReplay=!resume && replays.Count>0;
+                    if(resume)
+                    {
+                        work=replays.Dequeue();
+                    }
+                    else if(!utility.TryDequeue(out work))
                     {
                         if(graphs.Count>0 && (preferGraph || live.Count==0 && opening.Count==0))
                         {
@@ -184,7 +199,7 @@ internal sealed class InteractiveSearch
     internal void Bind(int generation,KernelSession root,bool follow,SimulationMeter meter,Line? suffix,
         SearchMemoryBudget memory,PackedGameplaySearch.Input? packedInput,string? captureError=null,KernelSession? samePosition=null,Func<Line?>? menuFallback=null)
     {
-        meter.BeginRoot(root,samePosition,awaitingPackedWork:packedInput?.Battle?.PackedBytes>0);
+        meter.BeginRoot(root,samePosition,awaitingPackedWork:packedInput!=null && (packedInput.Battle?.PackedBytes>0 || suffix!=null || packedInput.Continuation!=null));
         Volatile.Write(ref wanted,new(generation,root,follow,meter,suffix,memory,packedInput,captureError,menuFallback));
     }
 
@@ -572,6 +587,8 @@ internal sealed class InteractiveSearch
         (Line Line,KernelSession End)? verifiedPrefix=null)
     {
         bool cardsRebound=false,orderMatches=false;
+        int? prefixRecovery=null;
+        int prefixUses=0;
         if(suffix?.OrderProof is {} proof)
         {
             var simulated=proof.Origin;
@@ -587,6 +604,12 @@ internal sealed class InteractiveSearch
             }
             if(comparable)
             {
+                // A new live capture resets its counters. Measure both intervals
+                // against their own root, including overkill and death saves.
+                prefixRecovery=simulated.Party.Sum(p=>simulated.Hp(p.Creature))-
+                    proof.Origin.Party.Sum(p=>proof.Origin.Hp(p.Creature))+
+                    DeathSaves.DamageSince(proof.Origin,simulated);
+                prefixUses=DeathSaves.UsedBottles(simulated)-DeathSaves.UsedBottles(proof.Origin);
                 var controlled=root.Party.Select(p=>p.NetId).ToArray();
                 var expectedPrefix=simulated.PlanningState(controlled);var observed=root.PlanningState(controlled);
                 if(expectedPrefix.Reusable && observed.Reusable)
@@ -660,11 +683,23 @@ internal sealed class InteractiveSearch
             if(suffix.RequireSameEnding)
             {
                 var compared=suffix.OrderProof is {} order ? DeathSaves.WithInventory(record,order.Origin,state) : record;
+                if(prefixRecovery is int recovery)
+                    compared=GoalResult.Tag(compared with {
+                        ResourcesConsumed=prefixUses+record.ResourcesConsumed,
+                        ConsumablePreservationPremium=recovery+record.ConsumablePreservationPremium
+                    },GoalResult.For(compared));
                 if(state.TurnNumber!=suffix.EndTurn || !compared.MatchesEndingFacts(expected) ||
                     compared.ResourcesConsumed+suffix.TrimmedPotionUses!=expected.ResourcesConsumed ||
                     compared.ConsumablePreservationPremium+suffix.TrimmedRecovery!=expected.ConsumablePreservationPremium ||
                     compared.OutstandingStolenResource!=expected.OutstandingStolenResource ||
-                    GoalResult.For(compared)!=GoalResult.For(expected))yield break;
+                    GoalResult.For(compared)!=GoalResult.For(expected))
+                {
+                    if(RouteTrace.Detailed && RouteTrace.SampleReplayError(root,"suffix-facts"))
+                        RouteTrace.Write("suffix_facts",new {expected,compared,prefixRecovery,prefixUses,
+                            suffix.TrimmedPotionUses,suffix.TrimmedRecovery,turn=state.TurnNumber,suffix.EndTurn,
+                            expectedGoal=GoalResult.For(expected),actualGoal=GoalResult.For(compared)});
+                    yield break;
+                }
             }
         }
         var steps=actual.ToArray();

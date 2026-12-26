@@ -1,0 +1,242 @@
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
+@@ -101,5 +101,27 @@
+     private HotByte16 roster;
+     private byte rosterCount;
+-    private HotRng10 runRng;
++    // These ten streams occupy 400 bytes. Most sibling actions leave all
++    // shared streams unchanged. The cache never owns a board or a battle.
++    private sealed class Streams(in HotRng10 value)
++    {
++        internal readonly HotRng10 Value = value;
++    }
++    [ThreadStatic] private static Streams?[]? recentStreams;
++    private Streams streams = null!;
++    private ref readonly HotRng10 runRng => ref streams.Value;
++
++    private static Streams FreezeStreams(in HotRng10 value)
++    {
++        var normalized = value;
++        normalized[PlayerRng] = default;
++        var bytes = HotStatePacker.AsReadOnlyBytes(in normalized);
++        var table = recentStreams ??= new Streams?[256];
++        var hash = new HashCode();
++        hash.AddBytes(bytes);
++        ref var slot = ref table[hash.ToHashCode() & (table.Length - 1)];
++        if (slot is {} hit && bytes.SequenceEqual(HotStatePacker.AsReadOnlyBytes(in hit.Value)))
++            return hit;
++        return slot = new Streams(in normalized);
++    }
+     private PartyHistory history;
+     private StolenLoot stolenLoot;
+@@ -220,7 +242,8 @@
+             && seats[seat] is { Participates: true, Ready: true, CanUndo: true };
+ 
+-    private HotTeamState(Seat[] seats, in CombatHotState shared, HotColdSidecar? cold)
++    private HotTeamState(Seat[] seats, in CombatHotState shared, HotColdSidecar? cold, HotEnemy[]? previous = null)
+     {
+         this.seats = seats;
++        if (previous != null) enemies = previous;
+         UpdateShared(in shared, cold);
+         searchTurn = shared.PlayerTurnNumber;
+@@ -822,5 +848,5 @@
+         else if (roundWorkspace is null)
+         {
+-            branch = new HotTeamState(updated, in state, cold)
++            branch = new HotTeamState(updated, in state, cold, enemies)
+             {
+                 playerEndSettled = playerEndSettled,
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamRoundWorkspace.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamRoundWorkspace.cs
+@@ -107,5 +107,5 @@
+             return roundWorkspace.SetupBuffer = CopyRoundState();
+         seats.CopyTo(copy.seats, 0);
+-        enemies.CopyTo(copy.enemies, 0);
++        copy.enemies = enemies;
+         copy.roundWorkspace = roundWorkspace;
+         copy.playerEndSettled = playerEndSettled;
+@@ -114,5 +114,5 @@
+         copy.roster = roster;
+         copy.rosterCount = rosterCount;
+-        copy.runRng = runRng;
++        copy.streams = streams;
+         copy.history = history;
+         copy.stolenLoot = stolenLoot;
+@@ -131,5 +131,4 @@
+         var copy = (HotTeamState)MemberwiseClone();
+         copy.seats = (Seat[])seats.Clone();
+-        copy.enemies = (HotEnemy[])enemies.Clone();
+         return copy;
+     }
+@@ -148,12 +147,9 @@
+     // sidecar, rules, counters and IDs. A collision or collection is a miss.
+     [ThreadStatic] private static byte[]? seatScratch;
+-    // Each thread appends immutable seat slices. Unlike graph edges, seats may
+-    // outlive a search (replay, cold state, continuation). Never overwrite or
+-    // pool a published page. The last slice owns its lifetime, not this cache.
+-    private readonly record struct SeatSlot(WeakReference<byte[]>? Page,int Offset,int Length);
+-    [ThreadStatic] private static SeatSlot[]? recentSeats;
+-    [ThreadStatic] private static byte[]? writingPage,seatDecoded;
+-    [ThreadStatic] private static WeakReference<byte[]>? writingReference;
+-    [ThreadStatic] private static int writingOffset;
++    // A surviving seat should only retain its own encoded bytes. Use
++    // bounded exact hits; a replacement never overwrites a published array.
++    // No weak handles, live objects or references to previous battles.
++    [ThreadStatic] private static byte[]?[]? recentSeats;
++    [ThreadStatic] private static byte[]? seatDecoded;
+     private static ReadOnlySpan<byte> ReadSeat(ReadOnlyMemory<byte> image)
+         =>HotExecutionGraph.ExpandImage(image.Span,ref seatDecoded);
+@@ -170,22 +166,11 @@
+         var hash = new HashCode();
+         hash.AddBytes(bytes);
+-        var table=recentSeats??=new SeatSlot[4096];
+-        int index=hash.ToHashCode() & (table.Length-1);
+-        var entry=table[index];
+-        var encoded=HotExecutionGraph.EncodeImage(bytes);
+-        if(entry.Page!=null && entry.Length==encoded.Length && entry.Page.TryGetTarget(out var page)
+-            && encoded.SequenceEqual(page.AsSpan(entry.Offset,entry.Length)))
+-            return new ReadOnlyMemory<byte>(page,entry.Offset,entry.Length);
+-        if(writingPage==null || writingPage.Length-writingOffset<encoded.Length)
+-        {
+-            writingPage=new byte[Math.Max(8192,encoded.Length)];
+-            writingReference=new WeakReference<byte[]>(writingPage);
+-            writingOffset=0;
+-        }
+-        int offset=writingOffset;
+-        encoded.CopyTo(writingPage.AsSpan(offset));
+-        writingOffset+=encoded.Length;
+-        table[index]=new SeatSlot(writingReference,offset,encoded.Length);
+-        return new ReadOnlyMemory<byte>(writingPage,offset,encoded.Length);
++        var table = recentSeats ??= new byte[1024][];
++        ref var slot = ref table[hash.ToHashCode() & (table.Length - 1)];
++        var encoded = HotExecutionGraph.EncodeImage(bytes);
++        if (slot is {} hit && encoded.SequenceEqual(hit)) return hit;
++        var image = encoded.ToArray();
++        if (image.Length <= 2048) slot = image;
++        return image;
+     }
+ 
+--- a/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
++++ b/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
+@@ -912,4 +912,56 @@
+             type == typeof(SavedProperties);
+ 
++        // Sort by the exact ordinal UTF-16 rows, including empty and repeated
++        // entries. Nested maps borrow different buffers. No game object survives.
++        private sealed class OrderedRows : IComparer<(int Offset, int Length)>
++        {
++            [ThreadStatic] private static OrderedRows? spare;
++            private char[] data = new char[256];
++            private (int Offset, int Length)[] rows = new (int, int)[8];
++            private int used, count;
++            public static OrderedRows Rent()
++            {
++                var result = spare ?? new OrderedRows();
++                spare = null;
++                return result;
++            }
++            public void Add(StringBuilder builder, int mark)
++            {
++                int length = builder.Length - mark;
++                if (count == rows.Length) Array.Resize(ref rows, count * 2);
++                if (used + length > data.Length) Array.Resize(ref data, Math.Max(data.Length * 2, used + length));
++                builder.CopyTo(mark, data, used, length);
++                rows[count++] = (used, length);
++                used += length;
++                builder.Length = mark;
++            }
++            public int Compare((int Offset, int Length) a, (int Offset, int Length) b)
++                => data.AsSpan(a.Offset, a.Length).SequenceCompareTo(data.AsSpan(b.Offset, b.Length));
++            public void Write(StringBuilder builder)
++            {
++                if (count > 1) Array.Sort(rows, 0, count, this);
++                builder.Append('[');
++                for (int i = 0; i < count; i++)
++                {
++                    if (i != 0) builder.Append(',');
++                    builder.Append(data, rows[i].Offset, rows[i].Length);
++                }
++                builder.Append(']');
++            }
++            public void Return()
++            {
++                count = used = 0;
++                if (data.Length <= 32768 && rows.Length <= 2048) spare = this;
++            }
++        }
++
++        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Type, OrderInfo> collectionOrder = new();
++        private sealed class OrderInfo(Type type)
++        {
++            internal readonly bool Unordered = type.GetInterfaces().Any(i => i.IsGenericType
++                && (i.GetGenericTypeDefinition() == typeof(IReadOnlyDictionary<,>)
++                    || i.GetGenericTypeDefinition() == typeof(IReadOnlySet<>)));
++        }
++
+         private void AppendValue(object? value, int depth)
+         {
+@@ -921,5 +973,11 @@
+             if (value is double d) { text.Append(BitConverter.DoubleToInt64Bits(d)); return; }
+             if (value is float f) { text.Append(BitConverter.SingleToInt32Bits(f)); return; }
+-            if (value is decimal dec) { foreach (var bit in decimal.GetBits(dec)) text.Append(bit).Append(':'); return; }
++            if (value is decimal dec)
++            {
++                Span<int> bits = stackalloc int[4];
++                decimal.GetBits(dec, bits);
++                foreach (var bit in bits) text.Append(bit).Append(':');
++                return;
++            }
+             var type = value.GetType();
+             // A native ModelId is a value identity, even though the game uses a reference record.
+@@ -966,11 +1024,16 @@
+                 // Dictionaries are semantic maps. Canonicalize only their entry
+                 // text; ordered lists (especially cost modifiers) remain ordered.
+-                var rows = new List<string>();
+-                foreach (DictionaryEntry row in dictionary)
+-                {
+-                    var mark = text.Length; AppendValue(row.Key, depth + 1); text.Append('='); AppendValue(row.Value, depth + 1);
+-                    rows.Add(text.ToString(mark, text.Length - mark)); text.Length = mark;
+-                }
+-                EvidenceText?.Append('[').AppendJoin(',', rows.Order(StringComparer.Ordinal)).Append(']'); return;
++                var rows = OrderedRows.Rent();
++                try
++                {
++                    foreach (DictionaryEntry row in dictionary)
++                    {
++                        var mark = text.Length; AppendValue(row.Key, depth + 1); text.Append('='); AppendValue(row.Value, depth + 1);
++                        rows.Add(text, mark);
++                    }
++                    rows.Write(text);
++                }
++                finally { rows.Return(); }
++                return;
+             }
+             if (value is IEnumerable sequence && (type.IsArray || type.Namespace == "System.Collections.Generic"
+@@ -982,16 +1045,17 @@
+                     return;
+                 }
+-                var unordered = type.GetInterfaces().Any(i => i.IsGenericType
+-                    && (i.GetGenericTypeDefinition() == typeof(IReadOnlyDictionary<,>)
+-                        || i.GetGenericTypeDefinition() == typeof(IReadOnlySet<>)));
+-                if (unordered)
+-                {
+-                    var rows = new List<string>();
+-                    foreach (var item in sequence)
++                if (collectionOrder.GetValue(type, static t => new OrderInfo(t)).Unordered)
++                {
++                    var rows = OrderedRows.Rent();
++                    try
+                     {
+-                        var mark = text.Length; AppendValue(item, depth + 1);
+-                        rows.Add(text.ToString(mark, text.Length - mark)); text.Length = mark;
++                        foreach (var item in sequence)
++                        {
++                            var mark = text.Length; AppendValue(item, depth + 1);
++                            rows.Add(text, mark);
++                        }
++                        rows.Write(text);
+                     }
+-                    EvidenceText?.Append('[').AppendJoin(',', rows.Order(StringComparer.Ordinal)).Append(']');
++                    finally { rows.Return(); }
+                 }
+                 else { EvidenceText?.Append('['); foreach (var item in sequence) { AppendValue(item, depth + 1); text.Append(','); } EvidenceText?.Append(']'); }

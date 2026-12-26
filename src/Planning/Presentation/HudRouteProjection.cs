@@ -10,7 +10,14 @@ internal sealed record HudRouteProjection(HudGraphAction[] Actions,HudRouteProje
     ILookup<int,HudRouteProjection.Source> Waits)
 {
     internal readonly record struct Prompt(int? Step,int Seat,string Text);
-    internal readonly record struct Source(int Step,int Seat,string Caption);
+    internal readonly record struct Source(int Step,int Seat,string Caption)
+    {
+        internal static Source Choice(int step,int seat)=>new(step,seat,Ui.Text("route.wait_choice"));
+        internal static Source FromAction(HudGraphAction action,HudPlan? plan)=>
+            action.Move?.Kind==HudMoveKind.Choice || (action.Move==null && action.Name=="选择")
+                ?Choice(action.Step,action.Seat)
+                :new(action.Step,action.Seat,action.Caption(plan));
+    }
 
     internal static HudRouteProjection Create(HudGraph graph,HudPlan? plan,HudExecuted? progress,
         int readyRound,IReadOnlyCollection<ulong> ready,HudPotionMenu? menu)
@@ -36,17 +43,29 @@ internal sealed record HudRouteProjection(HudGraphAction[] Actions,HudRouteProje
                 int? step=byPrompt.TryGetValue(i,out int bound)?bound:null;
                 if(hint.Text() is not {Length:>0} text)continue;
                 prompts.Add(new(step,seat,text));
-                if(step.HasValue)sources.Add(step.Value,new(step.Value,seat,text));
+                if(step.HasValue)sources.Add(step.Value,Source.Choice(step.Value,seat));
             }
         }
         var waits=new List<(int Destination,Source Source)>();
-        foreach(var edge in graph.Dependencies.Distinct())
+        // A column normally supplies its own implicit order. When the chooser
+        // changes columns, the original actor must still wait for that step.
+        var edges=graph.Dependencies.AsEnumerable();
+        if(transferred is {Count:>0})
+        {
+            var implicitEdges=new List<RouteDependencies.Edge>();
+            foreach(var action in recorded)
+                if(transferred.ContainsKey(action.Step) && sources.TryGetValue(action.Step,out var choice) &&
+                    choice.Seat!=action.Seat && actions.FirstOrDefault(next=>next.Seat==action.Seat && next.Step>action.Step) is {} next)
+                    implicitEdges.Add(new(action.Step,next.Step));
+            edges=edges.Concat(implicitEdges);
+        }
+        foreach(var edge in edges.Distinct())
         {
             if(edge.Before>=edge.After || !destinations.TryGetValue(edge.After,out var target))continue;
             if(!sources.TryGetValue(edge.Before,out var source))
             {
                 if(!destinations.TryGetValue(edge.Before,out var before) || before.Seat==target.Seat)continue;
-                sources.Add(edge.Before,source=new(before.Step,before.Seat,before.Caption(plan)));
+                sources.Add(edge.Before,source=Source.FromAction(before,plan));
             }
             if(source.Seat!=target.Seat)waits.Add((edge.After,source));
         }

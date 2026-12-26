@@ -1,0 +1,102 @@
+--- a/src/CoopBots.Kernel/KernelChoices.cs
++++ b/src/CoopBots.Kernel/KernelChoices.cs
+@@ -49,7 +49,7 @@
+             if (token.Occurrence < 0) return null;
+             CardModel? model;
+-            if (Timing is null && RequestedMinimum.HasValue && liveMenu is not null)
+-            {
+-                // Older receipts could use a token from the complete menu as the selection.
++            if (RequestedMinimum.HasValue && liveMenu is not null)
++            {
++                // Captured selections use full menu identity, including state and copy.
+                 int index = Enumerable.Range(0, liveMenu.Count).FirstOrDefault(i => liveMenu[i] == token, -1);
+                 model = index < 0 ? null : options[index];
+@@ -64,4 +64,28 @@
+         }
+         return selected;
++    }
++
++    // Plan ordinals count equal IDs and upgrade levels. The HUD counts
++    // equal full states. Resolve the original slot before crossing domains.
++    internal static KernelChoiceCard[] SelectedTokens(IReadOnlyList<KernelChoiceCard> menu,
++        IReadOnlyList<PlanCardToken> selected)
++    {
++        if (selected.Count == 0) return [];
++        var result = new KernelChoiceCard[selected.Count];
++        for (int i = 0; i < selected.Count; ++i)
++        {
++            var token = selected[i];
++            int remaining = token.OptionOccurrence;
++            foreach (var option in menu)
++            {
++                if (option.Id != token.CardId || option.Upgrade != token.UpgradeLevel) continue;
++                if (remaining-- != 0) continue;
++                result[i] = option;
++                break;
++            }
++            if (result[i] == null)
++                throw new InvalidPlannedChoiceBranchException("Selected card is absent from the offered menu.");
++        }
++        return result;
+     }
+ 
+@@ -477,8 +501,8 @@
+             var chosen = options[index] with { SourceId = request.SourceId, ContextId = request.ContextId, Timing = request.Timing };
+             var actualOwner = spec.Options.FirstOrDefault()?.Preview.Owner ?? owner;
++            var offeredTokens = MenuTokensForSpec(spec);
+             resolvedChoices.Add(new(actualOwner.NetId, request.SourceId, request.Effect.ToString(), request.SourcePile,
+-                request.ContextId, Math.Min(spec.MinCount, spec.Options.Count), Math.Min(spec.MaxCount, spec.Options.Count), chosen.Cards.Select(c =>
+-                    new KernelChoiceCard(c.CardId, c.UpgradeLevel, c.StateKey, c.OptionOccurrence)).ToArray()) {
+-                Options = MenuTokensForSpec(spec), RequestedMinimum = spec.MinCount, RequestedMaximum = spec.MaxCount,
++                request.ContextId, Math.Min(spec.MinCount, spec.Options.Count), Math.Min(spec.MaxCount, spec.Options.Count), KernelChoice.SelectedTokens(offeredTokens, chosen.Cards)) {
++                Options = offeredTokens, RequestedMinimum = spec.MinCount, RequestedMaximum = spec.MaxCount,
+                 MenuSource = request.MenuSource, Timing = request.Timing.ToString(),
+                 NativeRound = Combat.RoundNumber, PlayerTurnNumber = Combat.GetPlayerTurnNumber(actualOwner),
+--- a/src/CoopBots.Kernel/KernelPotionChoices.cs
++++ b/src/CoopBots.Kernel/KernelPotionChoices.cs
+@@ -73,6 +73,5 @@
+                 PlanChoiceEffect.SetFreeThisCombat.ToString(), PileType.Hand, "",
+                 Math.Min(1, options.Count), Math.Min(1, options.Count),
+-                selected.Select(card => new KernelChoiceCard(
+-                    card.CardId, card.UpgradeLevel, card.StateKey, card.OptionOccurrence)).ToArray())
++                KernelChoice.SelectedTokens(menu, selected))
+             {
+                 Options = menu, RequestedMinimum = 1, RequestedMaximum = 1,
+--- a/src/CoopBots.Kernel/KernelTurnStartChoices.cs
++++ b/src/CoopBots.Kernel/KernelTurnStartChoices.cs
+@@ -164,6 +164,8 @@
+                     spec.MinCount, spec.MaxCount, request.MenuSource) is null)
+                 return TurnStartContractMismatch("menu-identity:" + request.SourceId);
+-            selected = new(request.Effect, request.SourcePile, choice.Cards.Select(c =>
+-                new PlanCardToken(c.Id, c.Upgrade, c.StateKey, c.Occurrence, c.Occurrence, c.Id)).ToArray(),
++            var menu = KernelChoice.MenuTokens(spec.Options);
++            var picked = choice.Cards.Select(c => spec.Options[Enumerable.Range(0, menu.Count).First(i => menu[i] == c)]).ToArray();
++            selected = new(request.Effect, request.SourcePile,
++                CardChoiceSupport.ToTokens(picked, spec.Options, spec.SourceCards, static card => card.Id.Entry),
+                 request.SourceId, request.ContextId, request.Timing);
+             turnStartReplayIndex++;
+@@ -173,9 +175,11 @@
+         // These lists belong to this transition only. Fork constructors do not
+         // copy the journal; sampled PreparePartyStartChoices probes cannot enter it.
+-        turnStartJournal?.Add(new(owner.NetId, request.SourceId, request.Effect.ToString(), request.SourcePile,
++        if (turnStartJournal == null) return selected;
++        var offeredTokens = MenuTokensForSpec(spec);
++        turnStartJournal.Add(new(owner.NetId, request.SourceId, request.Effect.ToString(), request.SourcePile,
+             request.ContextId, Math.Min(spec.MinCount, spec.Options.Count), Math.Min(spec.MaxCount, spec.Options.Count),
+-            selected.Cards.Select(c => new KernelChoiceCard(c.CardId, c.UpgradeLevel, c.StateKey, c.OptionOccurrence)).ToArray())
+-        {
+-            Options = MenuTokensForSpec(spec), RequestedMinimum = spec.MinCount, RequestedMaximum = spec.MaxCount,
++            KernelChoice.SelectedTokens(offeredTokens, selected.Cards))
++        {
++            Options = offeredTokens, RequestedMinimum = spec.MinCount, RequestedMaximum = spec.MaxCount,
+             MenuSource = request.MenuSource, Timing = request.Timing.ToString(), NativeRound = Combat.RoundNumber,
+             PlayerTurnNumber = Combat.GetPlayerTurnNumber(owner),
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotPlanMaterializer.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Search/HotPlanMaterializer.cs
+@@ -828,5 +828,5 @@
+             HotChoiceKind pendingKind = probeScratch.NeedsChoice ? probeScratch.PendingChoiceKind : sel.Kind;
+             ushort sourceCardDefId = probeScratch.PendingChoiceSourceCardDefId;
+-            PlanChoiceTiming timing = ResolveChoiceTiming(in stateBefore, in probeState, action,
++            PlanChoiceTiming timing = ResolveChoiceTiming(in tokenOrigin, in probeState, action,
+                 timingOverride ?? (choiceSeat >= 0 ? probeScratch.TeamChoice?.Timing : null));
+ 

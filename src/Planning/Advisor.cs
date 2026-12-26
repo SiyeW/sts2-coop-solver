@@ -48,6 +48,7 @@ internal sealed partial class Advisor(SceneTree tree)
         advisor.share=new RouteShare();advisor.share.Install();
         advisor.InstallNativeMenus();
         tree.ProcessFrame+=advisor.Tick;
+        OpeningWarmup.Start();
         GD.Print("[CoopSolver] Ready");
     }
     private RouteWindow? window;
@@ -73,7 +74,7 @@ internal sealed partial class Advisor(SceneTree tree)
                 hudNet.Type==MegaCrit.Sts2.Core.Multiplayer.Game.NetGameType.Host?broadcastRoutes:null,targetLabels,
                 (RunManager.Instance.ActionQueueSet.NextActionId,KernelSession.LiveRevision),
                 BattleRecord(hudRoom,RouteTurnClock.Current(hudRoom),NativeInputSettled(hudRoom),
-                    FollowingHost?hudFrame.BattleDeviations:null));
+                    FollowingHost?hudFrame.BattleDeviations:null),resultsHidden);
         if(keepFocus)tree.Root.GrabFocus();
     }
 
@@ -85,14 +86,32 @@ internal sealed partial class Advisor(SceneTree tree)
     private string stamp = "";
     private long nextCheck;
 
-    public void Tick()
+    // Keep the frame hook free of exception regions for Harmony instrumentation.
+    public void Tick()=>TickCore();
+
+    private void TickCore()
     {
         try
         {
+            OpeningWarmup.PrepareIdleSlice();
             SearchPerformanceMonitor.ObserveFrame(searchEnabled);
             Update();AdvanceArchivedChoices();
             FlushRouteArchive();liveAdvisor?.FlushRouteArchive();AdvancePlayback();
             if(tickError!=null && Environment.TickCount64-tickErrorAt>2000){tickError=null;nextHud=0;}
+        }
+        catch (CoopBots.Kernel.ReferenceHot.IncompatibleGameplayModException e) when(hudRoom!=null)
+        {
+            // Some extensions are only seen when the packed tree is constructed.
+            var room=hudRoom!;
+            StopPlayback();ClearTree();liveAdvisor?.ClearTree();
+            if(FollowingHost)remoteOnlyRoom=room;
+            else if(!NativeBridge.Enter(room,searchEnabled))
+            {
+                rejectedPosition=(room,RunManager.Instance.ActionQueueSet.NextActionId,room.RoundNumber,KernelSession.LiveRevision);
+                captureWarnings=new[]{"模组规则无法模拟："+e.PlayerFacingModName};
+                GD.PrintErr("[CoopSolver] "+e.Message);
+            }
+            nextHud=0;
         }
         catch (Exception e)
         {
@@ -134,7 +153,7 @@ internal sealed partial class Advisor(SceneTree tree)
         requested=false;
         if(Environment.GetEnvironmentVariable("STS2_CASE_AUDIT_ONLY")=="1")return;
         WatchNativeInput(live);
-        ObserveOpening(live,playing);
+        if(live==null || (!NativeBridge.Owns(live) && !(FollowingHost && ReferenceEquals(remoteOnlyRoom,live))))ObserveOpening(live,playing);
         if(sharedOpening && playing && live!=null && (tapeInputs.Count>0 || !CurrentInputRevision ||
             Environment.TickCount64>=nextStampCheck))
         {
@@ -171,6 +190,7 @@ internal sealed partial class Advisor(SceneTree tree)
             }
             nextHud=0;
         }
+        if(live!=null && NativeBridge.Owns(live))return;
         var liveSide=liveAdvisor!;
         var phase=live==null?null:RunManager.Instance.ActionQueueSynchronizer?.CombatState;
         bool advancing=live!=null && !manager.IsEnding && !manager.IsPaused && !SelectingHand &&
@@ -190,7 +210,7 @@ internal sealed partial class Advisor(SceneTree tree)
              (wantLive && (playing || advancing) && liveHasWork || SelectingHand && SearchCapacity.OpeningPercent<100));
         openingWanted=wantOpening;
         exchange?.PumpPromotions(searchEnabled?meter:null);
-        if(root!=null && exchange?.TakeLine() is {} promoted)RenderLine(promoted with {FoundAt=meter.Actions+exchange.ConnectedWork});
+        ConsumeVerifiedOpening();
         if(root!=null && ReferenceEquals(board,live))UpdateTree(playing,wantOpening!=running);
         wantLive &= searchEnabled;
         if(!wantLive)liveSide.ForecastMenu?.Probe?.SetPaused(true);
@@ -204,7 +224,19 @@ internal sealed partial class Advisor(SceneTree tree)
         else liveSide.DropInactiveBattle(live);
     }
 
+    private void ConsumeVerifiedOpening()
+    {
+        if(root!=null && exchange?.TakeLine() is {} promoted)
+            RenderLine(promoted with {FoundAt=meter.Actions+exchange.ConnectedWork});
+    }
+
     private bool captureDeferred;
+    private static bool HasPendingPlayerSetup(CombatState room)
+    {
+        var extra=CombatManager.Instance.PlayersTakingExtraTurn;
+        return room.Players.Any(p=>p.Creature.IsAlive && (extra.Count==0 || extra.Contains(p)) &&
+            p.PlayerCombatState?.Phase is PlayerTurnPhase.Start or PlayerTurnPhase.AutoPrePlay);
+    }
     private string[] captureWarnings=Array.Empty<string>();
     private (CombatState Room,uint Action,int Round,long Revision)? rejectedPosition;
     private string? tickError;
@@ -214,11 +246,14 @@ internal sealed partial class Advisor(SceneTree tree)
     {
         rejectedPosition=null;captureWarnings=Array.Empty<string>();
     }
+    private CombatState? remoteOnlyRoom;
     private KernelSession? CaptureStable(CombatState live)
     {
         var host=owner??this;
         var position=(live,RunManager.Instance.ActionQueueSet.NextActionId,live.RoundNumber,KernelSession.LiveRevision);
-        if(host.rejectedPosition==position)return null;
+        if(host.FollowingHost && ReferenceEquals(host.remoteOnlyRoom,live))return null;
+        host.remoteOnlyRoom=null;
+        if(NativeBridge.Owns(live)||host.rejectedPosition==position)return null;
         if(host.rejectedPosition.HasValue)host.ClearCaptureWarnings();
         try
         {
@@ -230,12 +265,14 @@ internal sealed partial class Advisor(SceneTree tree)
         }
         catch(CoopBots.Kernel.Vendor.IncompatibleGameplayModException e)
         {
-            // The full patch signature is for the log. Show the affected game method to the player.
-            const string mirrored=" on mirrored ";
-            int at=e.Subject.IndexOf(mirrored,StringComparison.Ordinal);
-            string effect=at<0?e.Subject:e.Subject[(at+mirrored.Length)..];
-            if(at>=0)effect=string.Join(".",effect.Split('.').TakeLast(2));
-            host.captureWarnings=new[]{"模组规则无法模拟："+e.PlayerFacingModName+" · "+effect};
+            // A guest can still use the host plan when local simulation is unsupported.
+            if(host.FollowingHost){
+                host.remoteOnlyRoom=live;host.ClearCaptureWarnings();return null;
+            }
+            if(NativeBridge.Enter(live,host.searchEnabled)){
+                host.ClearCaptureWarnings();host.nextHud=0;return null;
+            }
+            host.captureWarnings=new[]{"模组规则无法模拟："+e.PlayerFacingModName};
             GD.PrintErr("[CoopSolver] "+e.Message);
         }
         catch(Exception e) when(e is IndexOutOfRangeException or ArgumentOutOfRangeException ||
@@ -246,9 +283,9 @@ internal sealed partial class Advisor(SceneTree tree)
         return null;
     }
 
-    private bool Capture(CombatState live)
+    private bool Capture(CombatState live,string? observedStamp=null)
     {
-
+        var before=(KernelSession.LiveRevision,RunManager.Instance.ActionQueueSet.NextActionId,live.RoundNumber,live.CurrentSide);
         var captured=CaptureStable(live);
         captureDeferred=captured==null && (owner??this).rejectedPosition==null;
         if(captured==null)return false;
@@ -256,7 +293,10 @@ internal sealed partial class Advisor(SceneTree tree)
         var active=players.Where(p=>p.Creature.IsAlive && p.PlayerCombatState?.Phase==PlayerTurnPhase.Play &&
             !CombatManager.Instance.IsPlayerReadyToEndTurn(p)).ToArray();
         if(active.Length==0)return false;
-        SetCapturedRoot(live,captured,BoardStamp(live));
+        // Only reuse a full stamp taken by this synchronous observation.
+        if(observedStamp==null || before!=(KernelSession.LiveRevision,RunManager.Instance.ActionQueueSet.NextActionId,live.RoundNumber,live.CurrentSide))
+            observedStamp=BoardStamp(live);
+        SetCapturedRoot(live,captured,observedStamp);
         return true;
     }
 

@@ -8,7 +8,8 @@ param(
     [ValidateSet('stable', 'beta')][string]$Profile = 'beta',
     [string]$CompatibilityPatch,
     [string]$Dotnet = 'dotnet',
-    [string]$OutputDir
+    [string]$OutputDir,
+    [switch]$ExperimentalSnapshotSharing
 )
 
 $ErrorActionPreference = 'Stop'
@@ -93,11 +94,14 @@ $patches += Join-Path $patchDirectory 'coopbots-inactive-player-powers.patch'
 $patches += Join-Path $patchDirectory 'coopbots-party-vital-spark.patch'
 $patches += Join-Path $patchDirectory 'coopbots-reattach-batch-death.patch'
 if ($Profile -eq 'beta') { $patches += Join-Path $patchDirectory 'coopbots-calamity-card-state.patch' }
+$patches += Join-Path $patchDirectory 'coopbots-paused-menu-keys.patch'
 if ($Profile -eq 'beta') { $patches += Join-Path $patchDirectory 'coopbots-115-mechanics.patch' }
+$patches += Join-Path $patchDirectory 'coopbots-toolbox-menu.patch'
 if ($Profile -eq 'beta') { $patches += Join-Path $patchDirectory 'coopbots-115-storm-state.patch' }
 $patches += Join-Path $patchDirectory 'coopbots-search-time-slices.patch'
 if ($Profile -eq 'beta') { $patches += Join-Path $patchDirectory 'coopbots-115-turn-selections.patch' }
 $patches += Join-Path $patchDirectory 'coopbots-frost-party.patch'
+$patches += Join-Path $patchDirectory 'coopbots-illusion-revive.patch'
 if ($Profile -eq 'beta') { $patches += Join-Path $patchDirectory 'coopbots-115-opening-menu.patch' }
 $patches += Join-Path $patchDirectory 'coopbots-tag-team.patch'
 if ($Profile -eq 'beta') { $patches += Join-Path $patchDirectory 'coopbots-glitterstream-play.patch' }
@@ -154,8 +158,41 @@ $patches += Join-Path $patchDirectory 'coopbots-projection-rules.patch'
 $patches += Join-Path $patchDirectory 'coopbots-revival-cleanup.patch'
 $patches += Join-Path $patchDirectory 'coopbots-feral-owner.patch'
 $patches += Join-Path $patchDirectory 'coopbots-downed-duration.patch'
+$patches += Join-Path $patchDirectory 'coopbots-spawn-relics.patch'
 if ($Profile -eq 'stable') { $patches += Join-Path $patchDirectory 'coopbots-stable-reflected-death.patch' }
+if ($Profile -eq 'stable') { $patches += Join-Path $patchDirectory 'coopbots-stable-storm-state.patch' }
+$patches += Join-Path $patchDirectory 'coopbots-extra-turn-participants.patch'
+$patches += Join-Path $patchDirectory 'coopbots-party-turn-hit-history.patch'
+$patches += Join-Path $patchDirectory 'coopbots-ritual-order.patch'
+$patches += Join-Path $patchDirectory 'coopbots-party-effect-owner.patch'
+$patches += Join-Path $patchDirectory "coopbots-card-pairs-$Profile.patch"
+if ($Profile -eq 'stable') { $patches += Join-Path $patchDirectory 'coopbots-stable-tempstat-order.patch' }
+$patches += Join-Path $patchDirectory 'coopbots-intangible-order.patch'
+$patches += Join-Path $patchDirectory 'coopbots-generated-exhaust-cost.patch'
+$patches += Join-Path $patchDirectory 'coopbots-party-power-targets.patch'
+$patches += Join-Path $patchDirectory 'coopbots-deferred-power-cleanup.patch'
+$patches += Join-Path $patchDirectory 'coopbots-party-simulated-life.patch'
+$patches += Join-Path $patchDirectory 'coopbots-party-hit-order.patch'
+$patches += Join-Path $patchDirectory 'coopbots-menu-selection-identity.patch'
+$patches += Join-Path $patchDirectory 'coopbots-fallen-party-powers.patch'
+$patches += Join-Path $patchDirectory 'coopbots-rupture-facts.patch'
+$patches += Join-Path $patchDirectory 'coopbots-card-damage-deaths.patch'
+$patches += Join-Path $patchDirectory 'coopbots-cacophony-counter.patch'
+$patches += Join-Path $patchDirectory 'coopbots-cacophony-import.patch'
+$patches += Join-Path $patchDirectory 'coopbots-lethal-energy.patch'
+$patches += Join-Path $patchDirectory 'coopbots-effect-death-piles.patch'
+$patches += Join-Path $patchDirectory 'coopbots-shared-tree.patch'
+$patches += Join-Path $patchDirectory 'coopbots-planning-storage.patch'
+$patches += Join-Path $patchDirectory $(if ($Profile -eq 'stable') { 'coopbots-planning-blocks-stable.patch' } else { 'coopbots-planning-blocks.patch' })
 
+if ($ExperimentalSnapshotSharing) {
+    $patches += Join-Path $patchDirectory 'coopbots-snapshot-allocation.patch'
+    $patches += Join-Path $patchDirectory "coopbots-snapshot-enemies-$Profile.patch"
+}
+$patches += Join-Path $patchDirectory 'coopbots-card-preparation.patch'
+$patches += Join-Path $patchDirectory 'coopbots-reuse-seat-page.patch'
+$patches += Join-Path $patchDirectory "coopbots-seat-image-$Profile.patch"
+$patches += Join-Path $patchDirectory 'coopbots-shared-rng.patch'
 if ($extraPatch) { $patches += $extraPatch }
 
 $kernelProject = 'src/CoopBots.Kernel/CoopBots.Kernel.csproj'
