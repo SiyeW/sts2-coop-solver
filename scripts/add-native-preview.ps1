@@ -6,7 +6,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath $BuildDir).Path
 $info = Get-Content -Raw -LiteralPath "$root/build-info.json" | ConvertFrom-Json
-if (!$info.localNativePreview) { throw "Rebuild with -LocalNativePreview in a separate test folder." }
+if (!$info.localNativePreview) { throw "Rebuild with -LocalNativePreview in a separate build folder." }
 if (!$info.stableVersion -or !$info.gameVersion) { throw 'Both game branches are required.' }
 $entry = Join-Path $root 'CoopSolver/CoopSolver.dll'
 if ((Get-FileHash -LiteralPath $entry).Hash -ne $info.entryHash) { throw 'Unexpected game entry assembly.' }
