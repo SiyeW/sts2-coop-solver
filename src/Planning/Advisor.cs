@@ -19,8 +19,9 @@ namespace CoopSolver;
 
 internal sealed partial class Advisor(SceneTree tree)
 {
-    public static void Attach()
+    public static void Attach(SolverFactory? factory = null)
     {
+        NativeBridge.Factory = factory;
         RouteTrace.Install(ProjectSettings.GlobalizePath("user://logs/coop-solver-route.jsonl"));
         CoopBots.Kernel.ReferenceHot.HotPackedStateRelocation.ThresholdBytes=128L*1024;
         if(RouteTrace.Detailed)

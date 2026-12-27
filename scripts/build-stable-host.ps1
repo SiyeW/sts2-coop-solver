@@ -4,8 +4,7 @@ param(
     [Parameter(Mandatory)][string]$BuildDir,
     [Parameter(Mandatory)][string]$RitsuLibRoot,
     [Parameter(Mandatory)][string]$UpstreamSource,
-    [string]$Dotnet = 'dotnet',
-    [switch]$LocalNativePreview
+    [string]$Dotnet = 'dotnet'
 )
 $ErrorActionPreference = 'Stop'
 $data = (Resolve-Path -LiteralPath $StableGameData).Path
@@ -22,7 +21,6 @@ try {
     $null = & "$PSScriptRoot/build-kernel.ps1" -StageOnly -Profile stable -UpstreamSource $UpstreamSource -OutputDir $source
     $project = Join-Path $source 'src/CoopBots.Kernel/CoopBots.Kernel.csproj'
     $symbols = 'COOPSOLVER_GAME_STABLE'
-    if ($LocalNativePreview) { $symbols += '%3BCOOPSOLVER_LOCAL_PREVIEW' }
     $options = @("-p:STS2DataDir=$data", "-p:RitsuLibDir=$runtime", "-p:RitsuLibSharedDir=$RitsuLibRoot/shared",
         '-p:NuGetAudit=false', "-p:DefineConstants=$symbols", '-p:AssemblyName=CoopSolver',
         "-p:CustomAfterMicrosoftCommonTargets=$PSScriptRoot/StableHost.targets")

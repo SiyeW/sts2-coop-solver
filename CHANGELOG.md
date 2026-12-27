@@ -1,5 +1,23 @@
 # 更新记录
 
+## 0.10.82
+
+<div lang="zh-CN">
+
+### 简体中文
+
+现在可以为部分第三方玩法模组计算战斗路线。已订阅 CoopSolver 的玩家只需从 GitHub 另行下载玩法模组支持扩展，保留订阅即可继续自动获取更新。
+
+</div>
+
+<div lang="en">
+
+### English
+
+CoopSolver can now plan battles with some third-party gameplay mods. Workshop subscribers only need the optional Mod Support add-on from GitHub. Keep your subscription to receive automatic updates.
+
+</div>
+
 ## 0.10.81
 
 <div lang="zh-CN">

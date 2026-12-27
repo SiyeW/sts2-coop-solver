@@ -7,7 +7,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
 $info = Get-Content -Raw -LiteralPath (Join-Path $BuildDir 'build-info.json') | ConvertFrom-Json
-if ($info.localNativePreview -ne [bool]$ModSupport) { throw "Build and requested package variants do not match." }
+if ($info.localNativePreview) { throw "Legacy combined builds cannot be packaged." }
 if ($info.gameVersion -notmatch '^v?0\.115\.') { throw "Expected a v0.115 build at $BuildDir." }
 if ($info.stableVersion -notmatch '^v?0\.111\.1$') { throw 'Rebuild with -StableGameData before packaging.' }
 if (!$OutputDir) { $OutputDir = Join-Path $project 'work/dist' }
@@ -30,26 +30,29 @@ foreach ($file in Get-ChildItem -LiteralPath "$root/licenses" -File -Recurse | W
     $entries[$name] = $file.FullName
 }
 
-$suffix = ''
-$engine = Join-Path $root 'native/Engine.dll'
+if (Test-Path -LiteralPath "$root/native") { throw 'Unexpected engine in standard build.' }
 if ($ModSupport) {
-    $compiled = Join-Path $BuildDir 'turn-engine/Engine.dll'
-    if (!(Test-Path -LiteralPath $engine -PathType Leaf) -or
-        (Get-FileHash -LiteralPath $engine).Hash -ne (Get-FileHash -LiteralPath $compiled).Hash) {
-        throw 'Missing or stale gameplay engine. Build both packages again.'
+    $addon = Join-Path (Split-Path (Resolve-Path $BuildDir) -Parent) 'extension'
+    $stamp = Get-Content "$addon/build-info.json" -Raw | ConvertFrom-Json
+    $root = Join-Path $addon 'CoopSolverModSupport'
+    $ext = Get-Content "$root/CoopSolverModSupport.json" -Raw | ConvertFrom-Json
+    if ($ext.id -cne 'CoopSolverModSupport' -or $ext.dependencies[0].id -cne 'CoopSolver' -or
+        [version]$manifest.version -lt [version]$ext.dependencies[0].min_version -or
+        $info.solverProtocol -ne 1 -or $stamp.protocol -ne 1) { throw 'Incompatible extension.' }
+    $manifest = $ext
+    $entries = [ordered]@{}
+    foreach ($file in 'CoopSolverModSupport.json','CoopSolverModSupport.dll','native/Engine.dll','LICENSE') {
+        $entries[$file] = Join-Path $root $file
+        if ((Get-FileHash -LiteralPath $entries[$file]).Hash -ne $stamp.hashes.$file) { throw "Stale extension file: $file" }
     }
-    $entries['native/Engine.dll'] = $engine
-    $suffix = '-ModSupport'
-} elseif (Test-Path -LiteralPath "$root/native") {
-    throw 'Unexpected gameplay engine folder in standard build.'
 }
-$target = Join-Path $output "CoopSolver-$($manifest.version)$suffix.zip"
+$target = Join-Path $output "$($manifest.id)-$($manifest.version).zip"
 $temporary = "$target.$([guid]::NewGuid().ToString('N')).tmp"
 try {
     $zip = [IO.Compression.ZipFile]::Open($temporary, [IO.Compression.ZipArchiveMode]::Create)
     try {
         foreach ($entry in $entries.GetEnumerator()) {
-            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $entry.Value, "CoopSolver/$($entry.Key)")
+            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $entry.Value, "$($manifest.id)/$($entry.Key)")
         }
     } finally {
         $zip.Dispose()

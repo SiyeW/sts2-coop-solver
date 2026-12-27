@@ -2,12 +2,11 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Reflection;
 using System.IO;
 using System.Linq;
-using System.Reflection;
 using System.Text.Json;
 using Godot;
-using HarmonyLib;
 using MegaCrit.Sts2.Core.Combat;
 using MegaCrit.Sts2.Core.Combat.History;
 using MegaCrit.Sts2.Core.Entities.Cards;
@@ -15,7 +14,6 @@ using MegaCrit.Sts2.Core.Models.Powers;
 using MegaCrit.Sts2.Core.Entities.Creatures;
 using MegaCrit.Sts2.Core.Entities.Players;
 using MegaCrit.Sts2.Core.Helpers;
-using MegaCrit.Sts2.Core.Modding;
 using MegaCrit.Sts2.Core.Models;
 using MegaCrit.Sts2.Core.Nodes;
 using MegaCrit.Sts2.Core.Nodes.Ftue;
@@ -32,7 +30,6 @@ using MegaCrit.Sts2.Core.Saves;
 using MegaCrit.Sts2.Core.Settings;
 using MegaCrit.Sts2.Core.Unlocks;
 using Environment=System.Environment;
-using System.Runtime.Loader;
 using System.Collections.Concurrent;
 using File=System.IO.File;
 using Path=System.IO.Path;
@@ -132,59 +129,14 @@ internal static class NativeBridge {
  }
 
  static void Initialize(){
-#if COOPSOLVER_LOCAL_PREVIEW
-      var mods=ModManager.GetLoadedMods().Where(m=>m.manifest?.affectsGameplay==true).SelectMany(m=>m.assemblies).ToHashSet();
-      var patches=new List<int[]>();
-      var sources=new List<Assembly>();
-      var ordering=new List<object>();
-      int Source(Assembly a){
-          if(!sources.Contains(a))sources.Add(a);
-          return sources.IndexOf(a);
-      }
-      var models=ModelDb.All.Where(m=>mods.Contains(m.GetType().Assembly))
-          .Select(m=>new {index=Source(m.GetType().Assembly),type=m.GetType().FullName,id=m.Id.ToString()}).ToArray();
-      var game=typeof(ModManager).Assembly;
-      foreach(var method in Harmony.GetAllPatchedMethods().ToArray()){
-        if(method.Module!=game.ManifestModule)continue;
-        var p=Harmony.GetPatchInfo(method);if(p==null)continue;
-        int group=0;
-        foreach(var set in new[]{p.Prefixes,p.Postfixes,p.Transpilers,p.Finalizers}){
-          group++;
-          foreach(var a in set){
-            var own=a.PatchMethod.Module.Assembly;
-            if(!mods.Contains(own))continue;
-            patches.Add([method.MetadataToken,a.PatchMethod.MetadataToken,group,Source(own),a.priority]);
-            ordering.Add(new {owner=a.owner,before=a.before,after=a.after});
-          }
-        }
-      }
-      if(sources.Count==0 || sources.Any(a=>a.IsDynamic || !File.Exists(a.Location)))return;
-      var paths=sources.Select(a=>a.Location).ToArray();
-      var origins=sources.Select(a=>{
-          var m=ModManager.GetLoadedMods().First(x=>x.assemblies.Contains(a)).manifest;
-          return new {m.id,m.name,m.version};
-      }).ToArray();
-      var manifest=JsonSerializer.Serialize(new {models,ordering,origins});
-      var data=Path.GetDirectoryName(game.Location);
-
-      var lib=Path.Combine(Path.GetDirectoryName(typeof(NativeBridge).Assembly.Location),"native");
-      if(!File.Exists(Path.Combine(lib,"Engine.dll")))return;
+      var run=Factory?.Invoke();
+      if(run==null)return;
       available=true;
       Task.Factory.StartNew(()=>{
        try{
-        var alc=new AssemblyLoadContext("native-preview");
-
-        var driver=alc.LoadFromAssemblyPath(Path.Combine(lib,"Engine.dll"));
         int ticket=0;BlockingCollection<string> q=null;
-        var api=driver.GetType("Preview",true);
-        api.GetField("Flexible").SetValue(null,(Func<bool>)(()=>!SearchCapacity.SerialPartyMoves));
-        api.GetField("Memory").SetValue(null,(Func<long>)(()=>SearchMemoryBudget.ConfiguredLimit));
-        api.GetField("Cores").SetValue(null,(Func<int>)(()=>SearchCapacity.Limit));
-        api.GetField("Alternative").SetValue(null,(Action<int,string,string>)((i,fields,line)=>{
-            if(ticket==Volatile.Read(ref id))alternatives.Enqueue(new(ticket,i,fields,line,0));
-        }));
         long nativeBytes=0,liveTrials=0;
-        api.GetField("Metrics").SetValue(null,(Action<long,long>)((bytes,trials)=>{nativeBytes=bytes;liveTrials=trials;}));
+
         Func<string[]> next=()=>{var job=jobs.Take();q=job.actions;ticket=job.id;return job.input;};
         Func<string> take=()=>q.TryTake(out var item,Timeout.Infinite)?item:"{\"kind\":\"stop\"}";
         var startMeter=new Meter();
@@ -209,14 +161,16 @@ internal static class NativeBridge {
             Volatile.Write(ref failedJob,ticket);
             GD.PrintErr("[NativePreview] battle "+ticket+" stopped: "+s[..Math.Min(1200,s.Length)]);
         };
-        driver.GetType("Preview").GetMethod("StartParty").Invoke(null,[data,paths,manifest,game,patches.ToArray(),next,take,show,info,(Func<bool>)(()=>enabled||ticket!=Volatile.Read(ref id)),(Func<bool>)(()=>q.IsAddingCompleted||q.Count>0||ticket!=Volatile.Read(ref id)),(Func<int>)(()=>SearchCapacity.OpeningPercent),reject,report]);
+        run((next,take,show,info,()=>enabled||ticket!=Volatile.Read(ref id),
+            ()=>q.IsAddingCompleted||q.Count>0||ticket!=Volatile.Read(ref id),
+            ()=>SearchCapacity.OpeningPercent,reject,report,()=>!SearchCapacity.SerialPartyMoves,
+            ()=>SearchMemoryBudget.ConfiguredLimit,()=>SearchCapacity.Limit,
+            (i,fields,line)=>{if(ticket==Volatile.Read(ref id))alternatives.Enqueue(new(ticket,i,fields,line,0));},
+            (bytes,trials)=>{nativeBytes=bytes;liveTrials=trials;}));
        }catch(Exception ex){Fail(ex);}
       },CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default);
-#else
-      available=false;
-      progress=null;
-#endif
  }
+ internal static SolverFactory Factory;
  internal static bool Failed=>failure!=null||JobFailed;
  internal static bool Restart(CombatState state){
     if(!Owns(state)||failure!=null||!canRestart || initial==null)return false;

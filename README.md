@@ -38,21 +38,24 @@
 
 ### 下载与安装
 
-可从 [Steam 创意工坊](https://steamcommunity.com/sharedfiles/filedetails/?id=3846346247)订阅，或通过 GitHub 手动安装。工坊更新需经过 Steam 审核。
+支持 Windows 版 0.111.1 和 public-beta 0.115.x。
 
-- **标准版** `CoopSolver-<版本号>.zip`，与创意工坊版相同。
-- **玩法模组支持版** `CoopSolver-<版本号>-ModSupport.zip`，仅在 GitHub 提供。包含标准版功能，另为部分第三方玩法模组提供实验性支持。启用该功能时搜索较慢，不提供最优证明。
+**已订阅 [Steam 创意工坊版](https://steamcommunity.com/sharedfiles/filedetails/?id=3846346247)** 的玩家可保留订阅，CoopSolver 会随创意工坊自动更新。只有需要为第三方玩法模组计算战斗路线时，才需要另装下方的扩展。
 
-**两个版本只装一个。** 手动安装前请退出游戏，取消订阅创意工坊里的 CoopSolver，并将已有的 `mods/CoopSolver` 文件夹移出游戏目录。保留 RitsuLib。
-
-当前支持的游戏版本：**Windows 0.111.1 / public-beta 0.115.x**
+**手动安装 CoopSolver**
 
 1. 在 Steam 库中右键点击《杀戮尖塔 2》，选择［管理］→［浏览本地文件］，打开游戏安装目录。
-2. **先安装 [RitsuLib 0.6.23 或更高版本](https://github.com/BAKAOLC/STS2-RitsuLib/releases)**。选择与当前游戏版本对应的安装包，解压到游戏目录下的 `mods/` 文件夹。
-3. 下载 [CoopSolver](https://github.com/SiyeW/sts2-coop-solver/releases/latest)，同样解压到 `mods/` 文件夹。
-4. 启动游戏，确认模组列表中的 RitsuLib 已启用，再启用 CoopSolver。
+2. 如果尚未安装 [RitsuLib 0.6.23 或更高版本](https://github.com/BAKAOLC/STS2-RitsuLib/releases)，请下载与游戏版本对应的安装包，解压到游戏目录下的 `mods/` 文件夹。
+3. 从 [GitHub](https://github.com/SiyeW/sts2-coop-solver/releases/latest) 下载 `CoopSolver-<版本号>.zip`，解压到 `mods/`。此包与创意工坊版相同。
+4. 启动游戏，在模组列表中启用 RitsuLib 和 CoopSolver。
 
-安装完成后，模组清单位于 `mods/CoopSolver/CoopSolver.json`。
+**玩法模组支持扩展（可选）**
+
+如果之前安装过 GitHub 玩法模组支持版（`CoopSolver-0.10.81-ModSupport.zip`），请先退出游戏，将旧的 `mods/CoopSolver` 文件夹移出游戏目录，保留 RitsuLib。然后订阅或手动安装新版 CoopSolver，再安装扩展。
+
+确认 CoopSolver 已更新至 0.10.82 或更高版本。从 [GitHub](https://github.com/SiyeW/sts2-coop-solver/releases/latest) 下载 `CoopSolverModSupport-<版本号>.zip`，解压到游戏目录下的 `mods/`，启动游戏后启用「CoopSolver 玩法模组支持」。
+
+扩展目前支持部分第三方玩法模组。使用第三方玩法模组时，如果高速内核无法模拟模组的机制，CoopSolver 会改用游戏原生的战斗环境进行搜索，速度会比原版战斗慢。此时仍会推荐已找到的最佳路线，但无法确认是否还有更优路线，因此不会显示绿色对勾。普通战斗仍使用高速内核。
 
 ### 使用方法
 
@@ -114,21 +117,24 @@ The resulting plan shows action dependencies between players:
 
 ### Download & Installation
 
-Subscribe on the [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3846346247) or install manually from GitHub. Workshop updates are subject to Steam review.
+Supports Windows 0.111.1 and public-beta 0.115.x.
 
-- **Standard** `CoopSolver-<version>.zip` matches the Workshop edition.
-- **Mod Support** `CoopSolver-<version>-ModSupport.zip` is available only on GitHub. It includes the standard features and experimental support for some gameplay mods. When this fallback is active, search is slower and optimality proofs are unavailable.
+**Already subscribed on the [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3846346247)?** Keep your subscription for automatic updates. You only need the optional add-on below if you want CoopSolver to plan battles with third-party gameplay mods.
 
-**Install only one edition.** Before installing manually, close the game, unsubscribe from CoopSolver on the Workshop and move any existing `mods/CoopSolver` folder outside the game directory. Keep RitsuLib installed.
+**Manual installation**
 
-Currently supported game versions: **Windows 0.111.1 / public-beta 0.115.x**
+1. Right-click Slay the Spire 2 in your Steam library and select **Manage → Browse local files**.
+2. If you don’t already have [RitsuLib 0.6.23 or later](https://github.com/BAKAOLC/STS2-RitsuLib/releases), download the package for your game version and extract it into the game’s `mods/` folder.
+3. Download `CoopSolver-<version>.zip` from [GitHub](https://github.com/SiyeW/sts2-coop-solver/releases/latest) and extract it into `mods/`. This package matches the Workshop version.
+4. Launch the game and enable RitsuLib and CoopSolver in the mod list.
 
-1. Right-click Slay the Spire 2 in your Steam library and select **Manage → Browse local files** to open the game installation directory.
-2. **Install [RitsuLib 0.6.23 or later](https://github.com/BAKAOLC/STS2-RitsuLib/releases) first.** Choose a package for your game version and extract it into the game's `mods/` folder.
-3. Download [CoopSolver](https://github.com/SiyeW/sts2-coop-solver/releases/latest) and extract it into the same `mods/` folder.
-4. Launch the game. Make sure RitsuLib is enabled in the mod list before enabling CoopSolver.
+**Optional Mod Support add-on**
 
-After installation, the mod manifest should be at `mods/CoopSolver/CoopSolver.json`.
+If you installed the GitHub Mod Support edition (`CoopSolver-0.10.81-ModSupport.zip`), close the game and move the old `mods/CoopSolver` folder outside the game directory. Keep RitsuLib installed. Subscribe to CoopSolver or install the latest main mod manually, then install the add-on.
+
+Make sure CoopSolver is at version 0.10.82 or later. Download `CoopSolverModSupport-<version>.zip` from [GitHub](https://github.com/SiyeW/sts2-coop-solver/releases/latest), extract it into the game’s `mods/` folder, then launch the game and enable CoopSolverModSupport.
+
+The add-on currently supports some third-party gameplay mods. If the fast solver cannot simulate a gameplay mod’s mechanics, CoopSolver uses the game’s own combat system. Searches then take longer than in unmodded battles. You’ll still see the best plan found so far, but without the green check mark because the solver can’t confirm that no better plan exists. Regular battles still use the fast solver.
 
 ### How to Use
 

@@ -1,0 +1,12 @@
+{
+  "id": "CoopSolverModSupport",
+  "name": "CoopSolver 玩法模组支持",
+  "author": "StS2CoopSolver",
+  "version": "1.0.0",
+  "description": "为 CoopSolver 增加部分第三方玩法模组的战斗计算支持。",
+  "has_dll": true,
+  "has_pck": false,
+  "affects_gameplay": false,
+  "min_game_version": "0.111.1",
+  "dependencies": [{"id": "CoopSolver", "min_version": "0.10.82"}]
+}
