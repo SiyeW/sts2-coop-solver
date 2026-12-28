@@ -36,6 +36,7 @@ internal sealed partial class Advisor
     private sealed record RecordedInput(int Round,HudMove Move,HudGraphAction? Expected,bool Followed,RecordedGuide? BeforeReady)
     {
         internal int? PriorLoss;
+        internal bool MenuLossCompared;
         internal string? PriorOutcome;
         internal readonly List<HudPick> Picks=new();
     }
@@ -236,7 +237,7 @@ internal sealed partial class Advisor
 
         if(!FollowingHost && input.Expected!=null && (!input.Followed||rejected))
         {
-            liveChanges.Depart(input.PriorLoss,input.PriorOutcome);
+            if(!input.MenuLossCompared || rejected)liveChanges.Depart(input.PriorLoss,input.PriorOutcome);
             lastDisplayedLoss=null;
             StopPlaybackForDeparture();
             ClearLiveHistory();

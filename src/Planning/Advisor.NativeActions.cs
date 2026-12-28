@@ -266,6 +266,8 @@ internal sealed partial class Advisor
         internal readonly HashSet<(ulong Owner,uint Id)> AnsweredMenus=new();
         internal bool Waiting;
         internal PotionModel? Potion;
+        internal CardModel? SourceCard;
+        internal object? ChoiceSource => (object?)Potion ?? SourceCard;
         internal readonly List<(ulong Owner,uint Id)> ObservedMenus=new();
         internal readonly HashSet<(ulong Owner,uint Id)> EndMenus=new();
         internal Played? CompletedInput;
@@ -340,7 +342,7 @@ internal sealed partial class Advisor
     }
     private readonly Dictionary<GameAction,PendingHand> openChoices=new();
     private IEnumerable<PendingHand> PendingChoices=>
-        openChoices.Values.Concat(nativeChoices.Values.Where(pending=>pending.Potion!=null)).Concat(potionHooks.Values)
+        openChoices.Values.Concat(nativeChoices.Values.Where(pending=>pending.ChoiceSource!=null)).Concat(choiceHooks.Values)
             .Concat(turnStartPending==null?System.Array.Empty<PendingHand>():new[]{turnStartPending}).Distinct();
     private IEnumerable<PendingHand> WaitingChoices=>PendingChoices.Where(s=>s.Waiting);
     private bool SelectingHand=>WaitingChoices.Any() || NativeAutoMenu.SelectionVisible();
@@ -351,12 +353,12 @@ internal sealed partial class Advisor
     }
     private void OnNativeBegin(GameAction action)
     {
-        if(action is GenericHookGameAction hook && hook.ChoiceContext?.Source is PotionModel potion &&
-            nativeChoices.Values.FirstOrDefault(pending=>ReferenceEquals(pending.Potion,potion)) is {} queued &&
-            potionHooks.TryAdd(hook,queued))
+        if(action is GenericHookGameAction hook && hook.ChoiceContext?.Source is {} choiceSource &&
+            nativeChoices.FirstOrDefault(pair=>pair.Key.Owner==hook.OwnerId && ReferenceEquals(pair.Value.ChoiceSource,choiceSource)).Value is {} queued &&
+            choiceHooks.TryAdd(hook,queued))
         {
-            hook.AfterFinished+=FinishPotionHook;
-            hook.BeforeCancelled+=FinishPotionHook;
+            hook.AfterFinished+=FinishChoiceHook;
+            hook.BeforeCancelled+=FinishChoiceHook;
         }
         if(action is EndPlayerTurnAction end && hudRoom!=null)
         {
@@ -486,6 +488,7 @@ internal sealed partial class Advisor
             if(pending.Compact?.Battle is {} retained)packedBattle=retained;
         }
         pending.Potion=nativePotion;
+        pending.SourceCard=played?.Physical;
         bool MatchesMenu(HudFrame? candidate)=>candidate is {Hidden:false,Live:true,BattleCue:{Offers:{Length:>0} offers} cue,Plan:{Moves:[{Picks:{} picks},..]}} &&
             played!=null && cue.Player==played.Seat && cue.SourceId==played.Id && cue.TargetId==played.Target &&
             offers.Length==picks.Length && (cue.Kind switch {
@@ -674,7 +677,7 @@ internal sealed partial class Advisor
         if(s.Waiting || s.HasChoiceSequence)battleRecord=null;
         action.BeforePausedForPlayerChoice-=OnChoiceWaiting;action.AfterFinished-=FinishChoice;action.BeforeCancelled-=FinishChoice;
 
-        bool branched=s.Potion!=null && action.State==GameActionState.Finished;
+        bool branched=s.ChoiceSource!=null && action.State==GameActionState.Finished;
         foreach(var key in nativeChoices.Where(p=>ReferenceEquals(p.Value,s) && (!branched || p.Key.Owner==action.OwnerId))
             .Select(p=>p.Key).ToArray())nativeChoices.Remove(key);
         if(!nativeChoices.Values.Contains(s))s.Probe?.Cancel();

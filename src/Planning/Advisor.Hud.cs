@@ -839,7 +839,7 @@ internal sealed partial class Advisor
 
                 if(liveSide.ForecastMenu is {} forecastChoice)
                     liveHistory.Record(forecastChoice.MenuMeter,forecastChoice.MenuMeter.NewActions,null,null);
-                if(nativeChoices.Count!=0 || openChoices.Count!=0 || potionHooks.Count!=0 || turnStartPending!=null)
+                if(nativeChoices.Count!=0 || openChoices.Count!=0 || choiceHooks.Count!=0 || turnStartPending!=null)
                     foreach(var player in room.Players)
                         if(ChoiceFor(player.NetId) is {} activeChoice)
                             liveHistory.Record(activeChoice.MenuMeter,activeChoice.MenuMeter.NewActions,null,null);
@@ -992,7 +992,19 @@ internal sealed partial class Advisor
                     if(local && live && currentLive && pending==null && !showOpeningChoice && !showTurnOpening &&
                         !frame.Hidden && !frame.RouteDiverged && frame.Plan!=null)
                         publishedLive=frame;
-                    frame=liveChanges.Display(WithReadyEnds(frame),local,bridging && showOpeningChoice);
+                    bool compareMenu=false;
+                    if(local && !frame.Hidden && !frame.RouteDiverged && frame.LiveHold==LiveRouteHold.None &&
+                        pending is {Action:{} action,Display:{VerifiedPrefix:false}} &&
+                        (pending.Rendered??pending.Inherited?.Line)?.Ending is {Verified:true} &&
+                        recordedInputs.TryGetValue(action,out var input) &&
+                        input is {Expected:not null,Followed:false,PriorLoss:not null,MenuLossCompared:false} &&
+                        frame.Realtime is {End:not null,Outcome:"胜" or "败",Checking:false,Party.Length:>0} result &&
+                        result.Party.All(seat=>seat.ToEnd.HasValue))
+                    {
+                        liveChanges.Depart(input.PriorLoss,input.PriorOutcome);
+                        input.MenuLossCompared=compareMenu=true;
+                    }
+                    frame=liveChanges.Display(WithReadyEnds(frame),local,compareMenu || bridging && showOpeningChoice);
                     if(foreignCombatRules.Value)
                         frame=frame with {Opening=CombatRuleScope.WithoutProof(frame.Opening),
                             Realtime=CombatRuleScope.WithoutProof(frame.Realtime)};

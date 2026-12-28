@@ -350,6 +350,16 @@ internal sealed partial class Advisor
         var rest=TrimRoundSuffix(line,used.Length,requireSameEnding:false);
 
 
+        var scheduled=new HashSet<ulong>();
+        foreach(var step in rest.Steps)
+        {
+            scheduled.Add(step.Player.NetId);
+            if(StartsTurn(step))break;
+        }
+        reopened=reopened.Where(p=>!scheduled.Contains(p.NetId)).ToArray();
+        if(reopened.Length==0)return rest with {VerifiedPrefix=false};
+
+
         if(!fresh.Party.Any(p=>!fresh.IsReady(p) && !reopened.Contains(p) && fresh.Hp(p.Creature)>0))return null;
         int round=((CoopBots.Kernel.Vendor.SimulatedCombatState)fresh.Simulator.State.CombatState).RoundNumber;
         var stay=new KernelTurnStartChoiceContract(round,round,new Dictionary<ulong,int>(),true,[]);

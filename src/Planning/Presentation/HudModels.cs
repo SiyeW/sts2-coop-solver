@@ -177,10 +177,32 @@ internal sealed record HudFrame(long Visits,long? Pv,int Round,string State,stri
             .Any(pick=>pick.Seat>0 && pick.Seat<=plan.Party.Length && plan.Party[pick.Seat-1].Id==chooser)==true);
     }
 
+    private static bool HigherLoss(HudSeat[] prior,HudSeat[] current)
+    {
+        if(prior.Length!=current.Length)return false;
+        int delta=0;
+        for(int i=0;i<prior.Length;i++)
+        {
+            if(prior[i].Id!=current[i].Id || prior[i].ToEnd is not int oldLoss ||
+                current[i].ToEnd is not int newLoss)return false;
+            delta+=oldLoss-newLoss;
+        }
+        return delta>0;
+    }
+
     internal HudFrame CarryPendingRounds(HudPlan plan,HudGraph graph,HudExecuted? progress,string? board,
         int[] requested,IEnumerable<HudGraph> certificates,ulong[]? readyEnds)
     {
         if(requested.Length==0 || !requested.Any(NeedsRouteGraph))return this;
+
+
+        if(Live && !LiveSettling && LiveHold==LiveRouteHold.None &&
+            Plan is {VerifiedPrefix:false,Outcome:"胜"} selected && !ReferenceEquals(selected,plan) &&
+            Realtime is {Outcome:"胜",Checking:false} row &&
+            (plan.Outcome=="败" || plan.Outcome=="胜" &&
+                Equals(selected.BattleGoal??selected.Goal,plan.BattleGoal??plan.Goal) &&
+                HigherLoss(plan.BattleParty??plan.Party,row.Party)))
+            return this;
 
 
 

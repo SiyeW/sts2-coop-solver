@@ -1,5 +1,23 @@
 # 更新记录
 
+## 0.10.84
+
+### 简体中文
+
+1. 修复了多处战斗模拟及路线复核错误。
+2. 修复了部分情况下实战最优战损异常升高的问题。
+3. 修复了多人联机时，队友重新行动可能导致后续路线失效的问题。
+4. 优化了偏离路线后的推荐恢复及提示。
+5. 补全了创意工坊的语言标签。
+
+### English
+
+1. Fixed errors in combat simulation and route verification.
+2. Fixed an issue that could cause the live route to show higher HP loss unexpectedly.
+3. Fixed a multiplayer issue where a teammate resuming their turn could invalidate the remaining route.
+4. Improved route recovery and notifications after a deviation.
+5. Updated the Steam Workshop language tags to list all supported languages.
+
 ## 0.10.83
 
 ### 简体中文

@@ -28,7 +28,7 @@ internal sealed partial class Advisor
     private PlayerChoiceSynchronizer? observedChoiceSync;
     private static Advisor? menuObserver;
     private readonly Dictionary<(ulong Owner,uint Choice),PendingHand> nativeChoices=new();
-    private readonly Dictionary<GenericHookGameAction,PendingHand> potionHooks=new();
+    private readonly Dictionary<GenericHookGameAction,PendingHand> choiceHooks=new();
     private PendingHand? turnStartPending;
     private CombatState? turnStartRoom;
     private CombatState? openingMenuRoom;
@@ -552,7 +552,7 @@ internal sealed partial class Advisor
             else if(result.type==PlayerChoiceType.CombatCard && result.combatCards is {} selected)
             {
                 var cards=selected.Select(c=>c.ToCardModelOrNull()).ToArray();
-                if(cards.Length>0 && cards.All(c=>c!=null && c.Owner==player))
+                if(cards.All(c=>c!=null && c.Owner==player))
                     RecordBattlePick(pending,id,player,cards.OfType<CardModel>(),expected);
             }
         }
@@ -791,7 +791,7 @@ internal sealed partial class Advisor
         if(!openChoices.ContainsKey(pending.Action) && !nativeChoices.Values.Contains(pending))
         {
             pending.Waiting=false;
-            if(pending.Potion!=null)pending.Probe?.Cancel();else pending.Probe?.SetPaused(true);
+            if(pending.ChoiceSource!=null)pending.Probe?.Cancel();else pending.Probe?.SetPaused(true);
         }
         nextHud=nextChoicePaint=0;share?.RefreshGraph();
     }
@@ -1005,11 +1005,11 @@ internal sealed partial class Advisor
         return new(RouteTurnClock.Current(room),party,prompts.ToArray());
     }
 
-    private void FinishPotionHook(GameAction action)
+    private void FinishChoiceHook(GameAction action)
     {
-        action.AfterFinished-=FinishPotionHook;
-        action.BeforeCancelled-=FinishPotionHook;
-        if(action is not GenericHookGameAction hook || !potionHooks.Remove(hook,out var source))return;
+        action.AfterFinished-=FinishChoiceHook;
+        action.BeforeCancelled-=FinishChoiceHook;
+        if(action is not GenericHookGameAction hook || !choiceHooks.Remove(hook,out var source))return;
         foreach(var (key,pending) in nativeChoices.Where(pair=>pair.Key.Owner==action.OwnerId &&
             ReferenceEquals(pair.Value,source)).ToArray())
         {
@@ -1022,13 +1022,13 @@ internal sealed partial class Advisor
     private void ClearNativeChoices()
     {
         nativeSelection=null;
-        foreach(var (hook,pending) in potionHooks)
+        foreach(var (hook,pending) in choiceHooks)
         {
-            hook.AfterFinished-=FinishPotionHook;
-            hook.BeforeCancelled-=FinishPotionHook;
+            hook.AfterFinished-=FinishChoiceHook;
+            hook.BeforeCancelled-=FinishChoiceHook;
             pending.Probe?.Cancel();
         }
-        potionHooks.Clear();
+        choiceHooks.Clear();
         foreach(var pending in nativeChoices.Values.Distinct())pending.Probe?.Cancel();
         turnStartPending?.Probe?.Cancel();
         liveAdvisor?.ClearRoundAdvance();
