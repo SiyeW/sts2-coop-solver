@@ -5,7 +5,8 @@ param(
     [string]$RitsuLibRoot,
     [string]$UpstreamSource,
     [string]$Dotnet = 'dotnet',
-    [switch]$PackageOnly
+    [switch]$PackageOnly,
+    [switch]$WithProcess
 )
 
 $ErrorActionPreference = 'Stop'
@@ -21,3 +22,7 @@ if (!$PackageOnly) {
 }
 & "$PSScriptRoot/package.ps1" -BuildDir $dir -OutputDir $dist
 & "$PSScriptRoot/package.ps1" -BuildDir $dir -OutputDir $dist -ModSupport
+if ($WithProcess) {
+    if (!$GameData -or !$StableGameData) { throw 'Provide both game data directories for process checks.' }
+    & "$PSScriptRoot/build-process.ps1" -BuildDir $BuildDir -GameData $GameData -StableGameData $StableGameData
+}

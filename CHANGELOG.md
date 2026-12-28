@@ -1,5 +1,17 @@
 # 更新记录
 
+## 0.10.83
+
+### 简体中文
+
+1. 新增独立搜索进程支持，将战斗搜索与游戏进程分离，大幅减少搜索过程中因内存回收造成的游戏卡顿。需从 GitHub 另行下载补丁。
+2. 修复了部分情况下搜索树回收内存后长时间停止计算的问题。
+
+### English
+
+1. An optional add-on runs combat searches in a separate process, greatly reducing stutters caused by garbage collection during searches. Download the add-on from GitHub.
+2. Fixed an issue that could stall searches for a long time after the search tree released memory.
+
 ## 0.10.82
 
 <div lang="zh-CN">

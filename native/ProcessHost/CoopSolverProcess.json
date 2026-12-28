@@ -1,0 +1,12 @@
+{
+  "id": "CoopSolverProcess",
+  "name": "CoopSolver 独立搜索进程",
+  "author": "StS2CoopSolver",
+  "version": "1.0.0",
+  "description": "在独立进程中运行 CoopSolver 高速搜索，减少搜索时的游戏卡顿。",
+  "has_dll": true,
+  "has_pck": false,
+  "affects_gameplay": false,
+  "min_game_version": "0.111.1",
+  "dependencies": [{"id":"CoopSolver","min_version":"0.10.83"}]
+}

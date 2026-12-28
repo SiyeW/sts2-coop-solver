@@ -40,7 +40,7 @@
 
 支持 Windows 版 0.111.1 和 public-beta 0.115.x。
 
-**已订阅 [Steam 创意工坊版](https://steamcommunity.com/sharedfiles/filedetails/?id=3846346247)** 的玩家可保留订阅，CoopSolver 会随创意工坊自动更新。只有需要为第三方玩法模组计算战斗路线时，才需要另装下方的扩展。
+**已订阅 [Steam 创意工坊版](https://steamcommunity.com/sharedfiles/filedetails/?id=3846346247)** 的玩家可保留订阅，CoopSolver 会随创意工坊自动更新。两个可选补丁可单独安装，也可同时安装。
 
 **手动安装 CoopSolver**
 
@@ -49,13 +49,23 @@
 3. 从 [GitHub](https://github.com/SiyeW/sts2-coop-solver/releases/latest) 下载 `CoopSolver-<版本号>.zip`，解压到 `mods/`。此包与创意工坊版相同。
 4. 启动游戏，在模组列表中启用 RitsuLib 和 CoopSolver。
 
+**独立搜索进程（可选，Windows 64 位）**
+
+确认 CoopSolver 已更新至 0.10.83 或更高版本。从 [GitHub](https://github.com/SiyeW/sts2-coop-solver/releases/latest) 下载 `CoopSolverProcess-<版本号>.zip`，解压到游戏目录下的 `mods/`，启动游戏后启用「CoopSolver 独立搜索进程」。
+
+安装后，CoopSolver 会在独立进程中进行战斗搜索，避免搜索产生的垃圾回收中断游戏渲染。
+
+搜索进程由 CoopSolver 自动启动和关闭，无需手动运行 `CoopSolver.Host.exe`。如果独立进程启动失败或意外退出，CoopSolver 会自动恢复在游戏内计算。
+
 **玩法模组支持扩展（可选）**
 
 如果之前安装过 GitHub 玩法模组支持版（`CoopSolver-0.10.81-ModSupport.zip`），请先退出游戏，将旧的 `mods/CoopSolver` 文件夹移出游戏目录，保留 RitsuLib。然后订阅或手动安装新版 CoopSolver，再安装扩展。
 
 确认 CoopSolver 已更新至 0.10.82 或更高版本。从 [GitHub](https://github.com/SiyeW/sts2-coop-solver/releases/latest) 下载 `CoopSolverModSupport-<版本号>.zip`，解压到游戏目录下的 `mods/`，启动游戏后启用「CoopSolver 玩法模组支持」。
 
-扩展目前支持部分第三方玩法模组。使用第三方玩法模组时，如果高速内核无法模拟模组的机制，CoopSolver 会改用游戏原生的战斗环境进行搜索，速度会比原版战斗慢。此时仍会推荐已找到的最佳路线，但无法确认是否还有更优路线，因此不会显示绿色对勾。普通战斗仍使用高速内核。
+安装后可以为部分第三方玩法模组计算战斗路线。当高速内核无法模拟模组的机制时，CoopSolver 会改用游戏原生的战斗环境进行搜索，速度会比原版战斗慢。
+
+普通战斗仍使用高速内核。使用游戏原生战斗环境的搜索仍在游戏进程内进行。
 
 ### 使用方法
 
@@ -119,7 +129,7 @@ The resulting plan shows action dependencies between players:
 
 Supports Windows 0.111.1 and public-beta 0.115.x.
 
-**Already subscribed on the [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3846346247)?** Keep your subscription for automatic updates. You only need the optional add-on below if you want CoopSolver to plan battles with third-party gameplay mods.
+**Already subscribed on the [Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3846346247)?** Keep your subscription for automatic updates. You can install either or both add-ons.
 
 **Manual installation**
 
@@ -128,13 +138,23 @@ Supports Windows 0.111.1 and public-beta 0.115.x.
 3. Download `CoopSolver-<version>.zip` from [GitHub](https://github.com/SiyeW/sts2-coop-solver/releases/latest) and extract it into `mods/`. This package matches the Workshop version.
 4. Launch the game and enable RitsuLib and CoopSolver in the mod list.
 
+**Optional separate search process (64-bit Windows)**
+
+With CoopSolver 0.10.83 or later, download `CoopSolverProcess-<version>.zip` from [GitHub](https://github.com/SiyeW/sts2-coop-solver/releases/latest), extract it into the game’s `mods/` folder and enable CoopSolverProcess in the mod list.
+
+CoopSolver runs combat searches in a separate process so garbage collection in the solver no longer interrupts rendering.
+
+CoopSolver starts and stops the process automatically. You don’t need to run `CoopSolver.Host.exe` yourself. If the process fails to start or exits unexpectedly, searches automatically resume inside the game.
+
 **Optional Mod Support add-on**
 
 If you installed the GitHub Mod Support edition (`CoopSolver-0.10.81-ModSupport.zip`), close the game and move the old `mods/CoopSolver` folder outside the game directory. Keep RitsuLib installed. Subscribe to CoopSolver or install the latest main mod manually, then install the add-on.
 
 Make sure CoopSolver is at version 0.10.82 or later. Download `CoopSolverModSupport-<version>.zip` from [GitHub](https://github.com/SiyeW/sts2-coop-solver/releases/latest), extract it into the game’s `mods/` folder, then launch the game and enable CoopSolverModSupport.
 
-The add-on currently supports some third-party gameplay mods. If the fast solver cannot simulate a gameplay mod’s mechanics, CoopSolver uses the game’s own combat system. Searches then take longer than in unmodded battles. You’ll still see the best plan found so far, but without the green check mark because the solver can’t confirm that no better plan exists. Regular battles still use the fast solver.
+CoopSolver can plan battles with some third-party gameplay mods. If the fast solver cannot simulate a mod’s mechanics, CoopSolver uses the game’s own combat system, which takes longer than regular combat searches.
+
+Regular battles still use the fast solver. Searches that use the game’s own combat system still run inside the game process.
 
 ### How to Use
 

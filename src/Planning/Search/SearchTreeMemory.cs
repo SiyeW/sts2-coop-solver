@@ -46,6 +46,17 @@ internal sealed class SearchTreeMemory
     internal sealed class Lane {internal KernelSession? Current;}
     private readonly System.Collections.Concurrent.ConcurrentDictionary<int,Lane> lanes=new();
     internal volatile bool AtLimit;
+    internal void AtWaveBoundary()
+    {
+        lock(gate)
+        {
+
+
+            if(!AtLimit && !reclaimScheduled && blockedLimit==0)return;
+            blockedLimit=nextReclaim=0;
+            Invalidate(false);
+        }
+    }
     internal void WorkerReleased()
     {
         if(AtLimit)lock(gate)Invalidate(false);
@@ -119,7 +130,10 @@ internal sealed class SearchTreeMemory
                 nextReclaim=recountAfterReclaim?0:Environment.TickCount64+2000;
                 blockedLimit=!recountAfterReclaim?limit:0;
                 blockedBytes=bytes;blockedGeneration=generation;
-                if(!success){remoteLimit=long.MinValue;Invalidate(false);}
+                if(!success)remoteLimit=long.MinValue;
+
+
+                if(recountAfterReclaim || !success)Invalidate(false);
             }
             double elapsed=Stopwatch.GetElapsedTime(started).TotalMilliseconds;
             if(elapsed>=20)RouteTrace.Write("search_worker_reclaim",new {elapsedMs=elapsed,beforeBytes=before,limitBytes=limit,freedBytes=freed});

@@ -13,6 +13,24 @@ namespace CoopSolver;
 
 internal static class SearchWorkerEntry
 {
+    public static void Serve(Stream pipe)
+    {
+        var gate=new object();
+        void Send(Wire.Message message)
+        {
+            lock(gate)
+            {
+                try{SearchWorkerProtocol.Send(pipe,message);}
+                catch{pipe.Dispose();throw;}
+            }
+        }
+        var worker=new Worker(Send,true);
+        try
+        {
+            while(SearchWorkerProtocol.Receive(pipe) is {} message)worker.Dispatch(message);
+        }
+        finally{worker.CancelAll();}
+    }
 
 
     private const int waveMilliseconds=30;
@@ -33,9 +51,11 @@ internal static class SearchWorkerEntry
         internal readonly CancellationTokenSource Stop=new();
         internal readonly ConcurrentDictionary<long,TaskCompletionSource<Wire.Message>> Replies=new();
         internal long NextReply;
+        internal int Recall;
+        internal long ScheduleTicks,ValidationTicks,Grants;
     }
 
-    internal sealed class Worker(Action<Wire.Message> send)
+    internal sealed class Worker(Action<Wire.Message> send,bool isolated=false)
     {
         private readonly ConcurrentDictionary<long,Job> jobs=new();
         private readonly object graphsGate=new();
@@ -45,10 +65,10 @@ internal static class SearchWorkerEntry
 
         private void Send(Wire.Message message)=>send(message);
 
-        private static void RunInBackground(Action run)
+        private void RunInBackground(Action run)
         {
             _=Task.Factory.StartNew(()=>{
-                Thread.CurrentThread.Priority=ThreadPriority.BelowNormal;
+                if(!isolated)Thread.CurrentThread.Priority=ThreadPriority.BelowNormal;
                 run();
             },CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default);
         }
@@ -62,10 +82,14 @@ internal static class SearchWorkerEntry
         {
             switch(message.Kind)
             {
-                case "start" when message.Search is {} command:
+                case "start" or "branch-query" or "count-query" when message.Search is {} command:
                     var job=new Job();
                     if(!jobs.TryAdd(message.Job,job))throw new InvalidDataException("Duplicate search job");
-                    RunInBackground(()=>RunSearch(message.Job,job,command));
+                    RunInBackground(()=>RunSearch(message.Job,job,command,message.Kind));
+                    break;
+                case "recall" or "boundary":
+                    if(jobs.TryGetValue(message.Job,out var active))
+                        Interlocked.Or(ref active.Recall,message.Kind=="recall"?PackedWorkLease.YieldNow:PackedWorkLease.AtBoundary);
                     break;
                 case "cancel":
                     if(jobs.TryGetValue(message.Job,out var cancelling))cancelling.Stop.Cancel();
@@ -203,22 +227,55 @@ internal static class SearchWorkerEntry
         {
             long reply=Interlocked.Increment(ref job.NextReply);
             var receipt=new TaskCompletionSource<Wire.Message>(TaskCreationOptions.RunContinuationsAsynchronously);
+            long begin=isolated?Stopwatch.GetTimestamp():0;
             job.Replies.TryAdd(reply,receipt);
             try
             {
                 Send(request with {Job=id,Reply=reply});
                 return receipt.Task.WaitAsync(job.Stop.Token).GetAwaiter().GetResult();
             }
-            finally{job.Replies.TryRemove(reply,out _);}
+            finally
+            {
+                job.Replies.TryRemove(reply,out _);
+                if(isolated)
+                {
+                    long ticks=Stopwatch.GetTimestamp()-begin;
+                    if(request.Kind is "validate" or "choice")Interlocked.Add(ref job.ValidationTicks,ticks);
+                    else {Interlocked.Add(ref job.ScheduleTicks,ticks);Interlocked.Increment(ref job.Grants);}
+                }
+            }
         }
 
-        private void RunSearch(long id,Job job,Wire.Search command)
+        private void RunSearch(long id,Job job,Wire.Search command,string kind)
         {
             Layout? layout=null;
             var token=job.Stop.Token;
             try
             {
                 token.ThrowIfCancellationRequested();
+                if(kind!="start")
+                {
+                    Layout? retainedLayout;
+                    lock(graphsGate)
+                        retainedLayout=graphs.TryGetValue(command.Layout,out var item) && item.Battle==command.Battle &&
+                            !item.Layout.Retired?item.Layout:null;
+                    if(retainedLayout==null){Send(new("done",id));return;}
+                    var boundRoot=BindRules(retainedLayout.Basis,command.Root.Bundle);
+                    if(kind=="count-query")
+                    {
+                        var probe=retainedLayout.Graph.Open(record:false);
+                        probe.CountRetained(boundRoot,token);
+                        Send(new("done",id,Work:new(0,0,probe.InheritedTransitions,0,0)));
+                    }
+                    else
+                    {
+                        var snapshot=Hot.CombatRootSnapshot.FromWire(command.Root,boundRoot);
+                        var win=retainedLayout.Graph.FindWin(snapshot,Hot.SolverDisplayNames.FromWire(command.Names),
+                            command.Damage,command.Policy.Restore(boundRoot.RootCold?.Team),boundRoot);
+                        Send(new("done",id,Result:win));
+                    }
+                    return;
+                }
                 var bound=FindLayout(id,command);
                 layout=bound.Layout;
                 var bundle=bound.Root;
@@ -239,7 +296,10 @@ internal static class SearchWorkerEntry
                 Wire.Work CurrentWork()=>new(Interlocked.Read(ref transitions),reader?.ReusedCalls??0,
                     reader?.InheritedTransitions??0,Interlocked.Read(ref expanded),Interlocked.Read(ref lookahead));
                 int coordinator=Environment.CurrentManagedThreadId;
-                long grantedAt=0;
+                bool profile=isolated && Environment.GetEnvironmentVariable("COOP_BATCH_EVENTS")!=null;
+                long grantedAt=0,started=Stopwatch.GetTimestamp(),sample=0;
+                long restoredAt=0,maxRestore=0;
+                using var process=profile?Process.GetCurrentProcess():null;
                 TimeSpan gcAtGrant=default;
                 Stopwatch? activeClock=null;
                 bool countRetained=command.Policy.First==null && reader!=null;
@@ -249,6 +309,11 @@ internal static class SearchWorkerEntry
                     if(RouteTrace.Detailed && grantedAt!=0 && Stopwatch.GetElapsedTime(grantedAt).TotalSeconds>=1)
                         RouteTrace.Write("search_long_grant",new {id,kind,ms=Stopwatch.GetElapsedTime(grantedAt).TotalMilliseconds,
                             gcMs=(GC.GetTotalPauseDuration()-gcAtGrant).TotalMilliseconds});
+                    if(isolated)
+                    {
+                        if(kind=="wave")Interlocked.Exchange(ref job.Recall,0);
+                        else Interlocked.And(ref job.Recall,~PackedWorkLease.YieldNow);
+                    }
                     int available=Ask(id,job,new(kind,Work:countRetained?null:CurrentWork(),Footprints:Footprints())).Workers;
                     Volatile.Write(ref workers,available);
                     gcAtGrant=GC.GetTotalPauseDuration();
@@ -256,8 +321,15 @@ internal static class SearchWorkerEntry
                 }
                 void YieldIfDue(string stage)
                 {
+                    if(profile && Environment.CurrentManagedThreadId==coordinator)
+                    {
+                        long stamp=Stopwatch.GetTimestamp();
+                        if(restoredAt!=0)maxRestore=Math.Max(maxRestore,stamp-restoredAt);
+                        restoredAt=stage=="restore"?stamp:0;
+                    }
                     if(Environment.CurrentManagedThreadId!=coordinator || grantedAt==0 ||
-                        Stopwatch.GetElapsedTime(grantedAt).TotalMilliseconds<waveMilliseconds)return;
+                        (isolated? (Volatile.Read(ref job.Recall)&PackedWorkLease.YieldNow)==0:
+                        Stopwatch.GetElapsedTime(grantedAt).TotalMilliseconds<waveMilliseconds))return;
                     bool running=activeClock?.IsRunning==true;
                     if(running)activeClock!.Stop();
                     Reserve("yield/"+stage);
@@ -271,6 +343,13 @@ internal static class SearchWorkerEntry
 
                     if(lastFrame==0 && count<=(reader?.ReusedCalls??0) && (reader?.InheritedTransitions??0)==0)return;
                     lastFrame=now;
+                    if(profile && Stopwatch.GetElapsedTime(sample,now).TotalSeconds>=2)
+                    {
+                        sample=now;
+                        double ms=1000d/Stopwatch.Frequency;
+                        Console.Error.WriteLine($"perf t={(now-started)*ms:F0} work={count} cpu={process!.TotalProcessorTime.TotalMilliseconds:F0} gc={GC.GetTotalPauseDuration().TotalMilliseconds:F0} grants={job.Grants} wait={job.ScheduleTicks*ms:F0} verify={job.ValidationTicks*ms:F0} maxRestore={maxRestore*ms:F0} tree={layout?.Graph.PackedBytes/1000000}");
+                        maxRestore=0;
+                    }
                     Send(new("progress",id,Work:CurrentWork(),Footprints:Footprints()));
                 }
                 void Report(string kind,Hot.SolverResult result)
@@ -290,6 +369,13 @@ internal static class SearchWorkerEntry
                     YieldIfDue=YieldIfDue,
                     RequestWave=(clock,_)=>{
                         activeClock=clock;
+                        if(isolated && grantedAt!=0 && Volatile.Read(ref job.Recall)==0 &&
+                            (layout==null || layout.Graph.PackedBytes<command.MemoryLimit))
+                        {
+                            token.ThrowIfCancellationRequested();
+                            clock.Start();
+                            return;
+                        }
                         clock.Stop();
                         Reserve("wave");
                         if(countRetained)

@@ -24,6 +24,7 @@ internal sealed class PackedWorkLease(bool follow, Func<bool,bool> canRun, Searc
         internal readonly long RequestedAt=Stopwatch.GetTimestamp();
         internal long StartedAt;
         internal int Workers;
+        internal (int,int,bool) Configuration;
         internal bool Queued;
     }
 
@@ -51,6 +52,7 @@ internal sealed class PackedWorkLease(bool follow, Func<bool,bool> canRun, Searc
     internal void EnterWave(Stopwatch activeTime,CancellationToken token,string? checkpoint=null,long newTransitions=0)
     {
         activeTime.Stop();
+        if(checkpoint==null && Grants>0)memory.AtWaveBoundary();
         Release(checkpoint);
         token.ThrowIfCancellationRequested();
 #if COOP_BENCHMARK
@@ -92,6 +94,19 @@ internal sealed class PackedWorkLease(bool follow, Func<bool,bool> canRun, Searc
         if(token.WaitHandle.WaitOne(delayMs))token.ThrowIfCancellationRequested();
     }
 #endif
+    private static (int,int,bool) Configuration =>
+        (SearchCapacity.Limit,SearchCapacity.OpeningPercent,InteractiveSearch.Dispatcher.IsSplit);
+
+    internal const int YieldNow=1, AtBoundary=2;
+    internal int Recall()
+    {
+        var slice=Volatile.Read(ref current);
+        if(slice==null || Volatile.Read(ref slice.StartedAt)==0)return 0;
+        if(!canRun(true) || slice.Configuration!=Configuration || SearchCapacity.HasPackedWaiters)return YieldNow;
+
+        return memory.Read(!memory.AtLimit)>=SearchMemoryBudget.ConfiguredLimit?AtBoundary:0;
+    }
+
     internal void Wake()
     {
         lock(gate)QueueWaiting();
@@ -107,10 +122,11 @@ internal sealed class PackedWorkLease(bool follow, Func<bool,bool> canRun, Searc
             {
                 slice.Queued=false;
                 if(!ReferenceEquals(waiting,slice) || !canRun(slice.Checkpoint!=null))return;
-                int capacity=SearchCapacity.ReservePackedWave(follow,InteractiveSearch.Dispatcher.IsSplit,this);
+                slice.Configuration=Configuration;
+                int capacity=SearchCapacity.ReservePackedWave(follow,slice.Configuration.Item3,this);
                 if(capacity==0)return;
                 slice.Workers=capacity;
-                slice.StartedAt=Stopwatch.GetTimestamp();
+                Volatile.Write(ref slice.StartedAt,Stopwatch.GetTimestamp());
                 Volatile.Write(ref workers,capacity);
                 waiting=null;
                 slice.Granted.TrySetResult();

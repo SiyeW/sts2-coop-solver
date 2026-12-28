@@ -122,6 +122,10 @@ internal static class SearchCapacity
         waiting.Clear();
         return leases;
     }
+    internal static bool HasPackedWaiters
+    {
+        get { lock(lanes)return waiting.Count!=0; }
+    }
     internal static void CancelWait(PackedWorkLease lease)
     {
         lock(lanes)waiting.Remove(lease);

@@ -19,6 +19,8 @@ namespace CoopSolver;
 
 internal sealed partial class Advisor(SceneTree tree)
 {
+    public static void SetTransport(Func<string,Guid,(System.IO.Stream,Action)>? open)=>SearchWorkerClient.Open=open;
+
     public static void Attach(SolverFactory? factory = null)
     {
         NativeBridge.Factory = factory;

@@ -482,7 +482,7 @@ internal sealed class PackedGameplaySearch
                     SearchMemoryBudget.ConfiguredLimit,input.Root.Freeze(),
                     input.Names.Freeze(),input.Damage,Wire.Policy.Capture(input.Policy with {MaxDegreeOfParallelism=SearchCapacity.Available}),
                     captureAlternatives,input.Policy.RootChoiceFilter!=null);
-                var response=SearchWorkerClient.Run(request,Handle,token);
+                var response=SearchWorkerClient.Run(request,Handle,token,lease);
                 token.ThrowIfCancellationRequested();
                 if(response.Result is not {} result)throw new SearchWorkerClient.Failed(response.Error??"Search worker returned no result");
                 Report(response);

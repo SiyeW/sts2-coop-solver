@@ -13,6 +13,14 @@ namespace CoopSolver;
 [ModInitializer(nameof(Initialize))]
 public static class ModEntry
 {
+    private static Func<string,Guid,(System.IO.Stream,Action)>? transport;
+    public static bool RegisterTransport(int version,Func<string,Guid,(System.IO.Stream,Action)> open)
+    {
+        if(version!=1 || open==null || transport!=null || ModManager.State==ModManagerState.Initialized)return false;
+        transport=open;
+        return true;
+    }
+
     private static SolverFactory? factory;
     public static bool RegisterSolver(int protocol, SolverFactory create)
     {
@@ -40,7 +48,7 @@ public static class ModEntry
                 Log.Info("[CoopSolver] Game profile " + release);
                 switch (version.Minor)
                 {
-                    case 111: Advisor.Attach(factory); break;
+                    case 111: Advisor.SetTransport(transport); Advisor.Attach(factory); break;
                     case 115: AttachBeta(); break;
                     default: throw new NotSupportedException("Unsupported game version: " + release);
                 }
@@ -59,6 +67,8 @@ public static class ModEntry
         var planner = AppDomain.CurrentDomain.GetAssemblies()
             .Single(a => a.GetName().Name == "CoopSolver.Planning");
         var entry = planner.GetType("CoopSolver.Advisor", throwOnError: true)!;
+        entry.GetMethod("SetTransport",BindingFlags.Public|BindingFlags.Static)!
+            .CreateDelegate<Action<Func<string,Guid,(System.IO.Stream,Action)>?>>()(transport);
         entry.GetMethod("Attach", BindingFlags.Public | BindingFlags.Static)!.CreateDelegate<Action<SolverFactory?>>()(factory);
     }
 #endif
