@@ -1,0 +1,98 @@
+diff --git a/src/CoopBots.Kernel/KernelPlanningState.Facts.cs b/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
+--- a/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
++++ b/src/CoopBots.Kernel/KernelPlanningState.Facts.cs
+@@ -271,5 +271,5 @@
+                         Unavailable("missing-captured-power-state:" + power.GetType().Name);
+                 }
+-                else if (power is VigorPower or GigantificationPower or SubroutinePower or StranglePower or OblivionPower)
++                else if (power is VigorPower or GigantificationPower or CalamityPower or SubroutinePower or StranglePower or OblivionPower)
+                 {
+ 
+@@ -379,5 +379,6 @@
+                 if (entry.Model is VigorPower && VigorPowerMirrors.IsSettledState(entry.Value)) continue;
+                 if (entry.Model is GigantificationPower && GigantificationPowerMirrors.IsSettledState(entry.Value)) continue;
+-                if (entry.Model is InterceptPower && entry.Address is not null && entry.Value is TeamCoverState) continue;
++                if (entry.Model is InterceptPower cover && entry.Value is TeamCoverState
++                    && (entry.Address is not null || !powers.Any(p => ReferenceEquals(p, cover)))) continue;
+                 if (entry.Value is CurlUpPredictionState curlUp)
+                 {
+@@ -385,5 +386,5 @@
+                     continue;
+                 }
+-                if (entry.Model is StormPower or SerpentFormPower or GravityPower or SubroutinePower or StranglePower or OblivionPower or MonologuePower
++                if (entry.Model is StormPower or SerpentFormPower or GravityPower or CalamityPower or SubroutinePower or StranglePower or OblivionPower or MonologuePower
+                     && entry.Value is CardPlayPairPredictionState pair)
+                 {
+diff --git a/src/CoopBots.Kernel/KernelTurns.cs b/src/CoopBots.Kernel/KernelTurns.cs
+--- a/src/CoopBots.Kernel/KernelTurns.cs
++++ b/src/CoopBots.Kernel/KernelTurns.cs
+@@ -422,4 +422,5 @@
+         foreach (var player in activePlayers.Where(p => Hp(p.Creature) > 0))
+         {
++            if (simulator.CheckWinCondition(Combat.GetPlayerTurnNumber(player))) break;
+             turnStartChoiceOwner = player;
+             preparedPartyMenus = preparedInstant.GetValueOrDefault(player);
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Turn.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Turn.cs
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Turn.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Turn.cs
+@@ -188,4 +188,5 @@
+     {
+         AutoPostPlay,
++        EarlyEnd,
+         BeforeEnd,
+         HandEffects,
+@@ -201,4 +202,5 @@
+         HotExecScratch scratch)
+         => RunAutoPostPlay(ref s, ref cold, rules, scratch)
++        && RunEarlyPlayerTurnEnd(ref s, ref cold, rules, scratch)
+         && RunBeforePlayerTurnEnd(ref s, ref cold, rules, scratch)
+         && RunPlayerTurnEndHandEffects(ref s, ref cold, rules, scratch, s.HandCount, out int etherealExhaustCount)
+@@ -223,4 +225,5 @@
+             {
+                 PlayerEndStage.AutoPostPlay => RunAutoPostPlay(ref s, ref cold, rules, scratch),
++                PlayerEndStage.EarlyEnd => RunEarlyPlayerTurnEnd(ref s, ref cold, rules, scratch),
+                 PlayerEndStage.BeforeEnd => RunBeforePlayerTurnEnd(ref s, ref cold, rules, scratch),
+                 PlayerEndStage.HandEffects => RunPlayerTurnEndHandEffects(ref s, ref cold, rules, scratch, regretHandCount, out etherealExhaustCount),
+@@ -312,4 +315,20 @@
+         }
+         return true;
++    }
++
++    internal static int PlayerRegenIndex(in CombatHotState s, HotRules rules)
++    {
++        ushort id = rules.GetPowerDefId(HotPowerId.RegenPower);
++        return id == 0 ? -1 : FindPowerIndex(in s, 0, id);
++    }
++
++    private static bool RunEarlyPlayerTurnEnd(ref CombatHotState s, ref HotColdSidecar? cold, HotRules rules, HotExecScratch scratch)
++    {
++        int index = PlayerRegenIndex(in s, rules);
++        if (index < 0 || s.Player.CurrentHp <= 0) return true;
++        s.PlayerPhase = (byte)PlayerTurnPhase.End;
++        HealCreature(ref s, ref cold, rules, scratch, 0, s.Powers[index].Amount);
++        DecrementPowerAt(ref s, rules, index);
++        return !scratch.NeedsChoice;
+     }
+ 
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/State/HotTeamState.cs
+@@ -669,5 +669,9 @@
+                 if (!stageRoot.seats[seat].Participates)
+                     continue;
++                if (stage == HotCombatEngine.PlayerEndStage.EarlyEnd &&
++                    (stageRoot.seats[seat].HookMask & (ulong)HotHookMask.BeforeTurnEnd) == 0) continue;
+                 HotRules rules = stageRoot.Read(seat, ref state, out var cold);
++                if (stage == HotCombatEngine.PlayerEndStage.EarlyEnd &&
++                    HotCombatEngine.PlayerRegenIndex(in state, rules) < 0) continue;
+                 int previousCount = CopyEnemyPowers(in state, previous);
+ 
+diff --git a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs
+--- a/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs
++++ b/src/CoopBots.Kernel/Vendor/ReferenceHotKernel/Sim/HotCombatEngine.Powers.cs
+@@ -3014,4 +3014,5 @@
+ 
+             case HotPowerId.RegenPower:
++                if (ownerSlot == 0) break;
+                 HealCreature(ref s, ref cold, rules, scratch, ownerSlot, amount);
+                 DecrementPowerAt(ref s, rules, powerIdx);

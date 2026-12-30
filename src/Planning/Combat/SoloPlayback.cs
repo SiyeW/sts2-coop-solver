@@ -37,6 +37,7 @@ internal sealed partial class Advisor
         internal AutoLine? Line,Checking;
         internal IEnumerator<bool>? Replay;
         internal GameAction? Pending;
+        internal int? EndingTurn;
         internal readonly Queue<KernelChoice> Choices=new();
         internal NativeAutoMenu? Menu;
         internal PendingHand? Joining;
@@ -291,16 +292,21 @@ internal sealed partial class Advisor
                 {StopPlayback(NativeAutoMenu.SelectionVisible()?"自动打牌已停止：意外的选牌":"自动打牌已停止：选牌未完成");return;}
                 run.Menu=null;
             }
-            if(pending.State!=GameActionState.Finished || !canSolve)
+
+            if(pending.State!=GameActionState.Finished || !canSolve ||
+                run.EndingTurn is int ending && (!NativeInputSettled(room) || actor.PlayerCombatState?.Phase!=PlayerTurnPhase.Play ||
+                    actor.PlayerCombatState.TurnNumber<=ending ||
+                    CombatManager.Instance.IsPlayerReadyToEndTurn(actor) || CombatManager.Instance.PlayerActionsDisabled))
             {
                 if(!CombatManager.Instance.IsPaused && Environment.TickCount64-run.SentAt>30000)
                     StopPlayback("自动打牌已停止：动作未完成");
                 return;
             }
-            run.Pending=null;run.Menu=null;run.Choices.Clear();
+            run.Pending=null;run.EndingTurn=null;run.Menu=null;run.Choices.Clear();
         }
         if(!canSolve || CombatManager.Instance.IsPaused || CombatManager.Instance.IsEnding ||
-            RunManager.Instance.ActionExecutor.CurrentlyRunningAction!=null || !RunManager.Instance.ActionQueueSet.IsEmpty ||
+            !NativeInputSettled(room) || actor.PlayerCombatState?.Phase!=PlayerTurnPhase.Play ||
+            CombatManager.Instance.PlayerActionsDisabled || CombatManager.Instance.IsPlayerReadyToEndTurn(actor) ||
             NOverlayStack.Instance?.Peek()!=null || NPlayerHand.Instance?.IsInCardSelection==true)return;
         if(captureWarnings.Length!=0 || tickError!=null)
         {StopPlayback("自动打牌已停止：无法核实当前局面");return;}
@@ -389,6 +395,7 @@ internal sealed partial class Advisor
             move=new PlayCardAction(card,target);
         }
         foreach(var pick in input.Menus)run.Choices.Enqueue(pick);
+        run.EndingTurn=move is EndPlayerTurnAction?actor.PlayerCombatState!.TurnNumber:null;
         current.Index++;run.Tried.Clear();run.Pending=move;run.SentAt=Environment.TickCount64;
         RunManager.Instance.ActionQueueSynchronizer.RequestEnqueue(move);
     }

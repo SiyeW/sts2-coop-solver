@@ -79,7 +79,7 @@ function Build-Library([string]$Name, [string]$SourceDir, [string[]]$References 
     if (Test-Path -LiteralPath $manifest) { Copy-Item -LiteralPath $manifest -Destination $out -Force }
 }
 
-Build-Library 'CoopSolver.Planning' "$project/src/Planning" @($kernelReference, $ritsu)
+Build-Library 'CoopSolver.Planning' "$project/src/Planning" @($kernelReference, $ritsu, "$RitsuLibSharedDir/STS2-RitsuLib.Settings.dll", "$RitsuLibSharedDir/STS2-RitsuLib.Shared.dll")
 Build-Library 'CoopSolver' "$project/src" @("$BuildDir/CoopSolver.Planning/CoopSolver.Planning.dll") @("$project/src/Planning/ExtensionContract.cs")
 $out = Join-Path $BuildDir 'CoopSolver'
 . "$PSScriptRoot/check-game-members.ps1"

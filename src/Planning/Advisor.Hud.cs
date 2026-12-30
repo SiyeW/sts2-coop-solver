@@ -580,10 +580,10 @@ internal sealed partial class Advisor
         return Apply(frame) with {CarriedRoutes=frame.CarriedRoutes is {} carried?Apply(carried):null};
     }
 
-    private bool TickHud()
+    private bool TickHud(bool disabling=false)
     {
         string language=Ui.Language;
-        if(interfaceLanguage!=language)
+        if(!disabling && interfaceLanguage!=language)
         {
             interfaceLanguage=language;
             hud?.Remove();hud=null;hudFrame=null;nextHud=0;
@@ -592,8 +592,8 @@ internal sealed partial class Advisor
             if(reopen)OpenRoute(automatic:true);
         }
         var rm=RunManager.Instance;
-        var net=rm?.NetService;
-        var room=CombatManager.Instance.IsInProgress?CombatManager.Instance.DebugOnlyGetState():null;
+        var net=disabling?null:rm?.NetService;
+        var room=!disabling && CombatManager.Instance.IsInProgress?CombatManager.Instance.DebugOnlyGetState():null;
         bool eligible=net?.Type switch
         {
             NetGameType.Singleplayer=>room?.Players.Count==1,
@@ -604,7 +604,8 @@ internal sealed partial class Advisor
         if(!ReferenceEquals(room,hudRoom) || !ReferenceEquals(net,hudNet))
         {
             if(!ReferenceEquals(room,hudRoom))
-                battleStartHp=room?.Players.Sum(player=>player.Creature.CurrentHp)??0;
+                battleStartHp=room!=null && ReferenceEquals(room,suspendedRoom)?suspendedHp:
+                    room?.Players.Sum(player=>player.Creature.CurrentHp)??0;
             if(!ReferenceEquals(net,hudNet) && (guestLocal || net?.Type==NetGameType.Client))
                 SetGuestLocal(false);
             if(openingMenuRoom!=null && room==null && ReferenceEquals(hudRoom,openingMenuRoom))

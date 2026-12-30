@@ -1,4 +1,6 @@
 {
+  "settings.enabled": "Włącz CoopSolver",
+  "settings.enabled_help": "Wyłączenie ukrywa interfejs CoopSolver i zatrzymuje obliczenia walki, automatyczną grę oraz synchronizację tras. Możesz włączyć ponownie w każdej chwili.",
   "notice.play_potion": "Potrzebna jest mikstura spoza planu",
   "notice.pick_changed": "Dostępne karty się zmieniły",
   "notice.play_cost": "Nie można utrzymać planowanej utraty PŻ i zużycia mikstur",

@@ -1,4 +1,6 @@
 {
+  "settings.enabled": "CoopSolver’ı etkinleştir",
+  "settings.enabled_help": "Kapatıldığında tüm CoopSolver arayüzü gizlenir, savaş hesaplamaları, otomatik oyun ve rota eşitleme durur. İstediğin zaman tekrar açabilirsin.",
   "notice.play_potion": "Planda olmayan bir iksir gerekiyor",
   "notice.pick_changed": "Seçilebilir kartlar değişti",
   "notice.play_cost": "Planlanan can kaybı ve iksir kullanımıyla devam edilemiyor",

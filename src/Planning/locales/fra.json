@@ -1,4 +1,6 @@
 {
+  "settings.enabled": "Activer CoopSolver",
+  "settings.enabled_help": "Désactiver masque toute l’interface de CoopSolver et arrête les calculs de combat, le jeu automatique et la synchronisation des itinéraires. Réactivation possible à tout moment.",
   "notice.play_potion": "Il faudrait utiliser une potion non prévue",
   "notice.pick_changed": "Les cartes disponibles ont changé",
   "notice.play_cost": "Impossible de respecter les pertes de PV et les potions prévues",

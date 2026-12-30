@@ -1,4 +1,6 @@
 {
+  "settings.enabled": "CoopSolver を有効にする",
+  "settings.enabled_help": "オフにすると、CoopSolver のすべての表示が消え、戦闘の計算、自動プレイ、ルートの同期が停止します。いつでも再開できます。",
   "notice.play_potion": "予定にないポーションが必要です",
   "notice.pick_changed": "選択できるカードが変わりました",
   "notice.play_cost": "予定していたHP損失とポーション使用で続行できません",

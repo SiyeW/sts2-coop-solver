@@ -52,6 +52,16 @@ internal sealed class RouteShare
     private HudPlan? lastPlan;
     private bool broadcasting=true;
     private bool? lastLive;
+    private HudRecordedDeviation[]? lastDeviations;
+
+    internal static bool SameDeviationIds(HudRecordedDeviation[]? prior,HudRecordedDeviation[]? current)
+    {
+        int count=prior?.Length??0;
+        if(count!=(current?.Length??0))return false;
+        for(int i=0;i<count;i++)
+            if(prior![i].ActionId!=current![i].ActionId)return false;
+        return true;
+    }
     private bool lastSerial;
     private readonly Dictionary<ulong,(HudPlan? Plan,long Version,string? Board)> peerPlans=new();
     private int[] graphRounds=Array.Empty<int>();
@@ -104,7 +114,7 @@ internal sealed class RouteShare
         RitsuLibSidecarTypedMessageRegistry.Subscribe(hello,ctx=>
         {
             if(!ctx.IsHostIngest || ctx.Message.Token?.Length!=32 || ctx.Message.GraphRounds is {Length:>2})return;
-            lock(gate){if(inbox.Count<16 || inbox.ContainsKey(ctx.SenderNetId))inbox[ctx.SenderNetId]=ctx.Message;}
+            lock(gate){if(battle.Length==0)return;if(inbox.Count<16 || inbox.ContainsKey(ctx.SenderNetId))inbox[ctx.SenderNetId]=ctx.Message;}
         });
         RitsuLibSidecarTypedMessageRegistry.Subscribe(data,ctx=>
         {
@@ -194,7 +204,7 @@ internal sealed class RouteShare
     internal void Reset(INetGameService? net,string key)
     {
         lock(gate){hostId=net is NetClientGameService {IsConnected:true} client?client.HostNetId:null;battle=key;token=Guid.NewGuid().ToString("N");lastSeen=displayedSequence=0;missingSequence=0;received=null;inbox.Clear();}
-        peerPlans.Clear();lastLive=null;viewers.Clear();Remote=null;lastPlan=null;version=serial=0;have=-1;wantsHistory=false;nextHello=nextSend=0;
+        peerPlans.Clear();lastLive=null;lastDeviations=null;viewers.Clear();Remote=null;lastPlan=null;version=0;have=-1;wantsHistory=false;nextHello=nextSend=0;
     }
     internal void ConsumePending(ulong expectedHost,long now)
     {
@@ -255,7 +265,7 @@ internal sealed class RouteShare
         }
         ConsumePending(host,now);
         if(now<nextHello)return;
-        nextHello=now+(Remote==null || have<0?1000:5000);
+        nextHello=now+(Remote==null || have<0 || Remote.State=="主机已关闭广播"?1000:5000);
         RitsuLibSidecarTypedMessageRegistry.SendToHost(net,hello,new(battle,token,have,
             GraphRounds:graphRounds.Length==0?null:graphRounds,History:wantsHistory,Structured:true));
     }
@@ -324,6 +334,13 @@ internal sealed class RouteShare
             foreach(var (id,h) in inbox)
                 if(h.Battle==battle && connected.Contains(id)){viewers[id]=h;nextSend=0;}
             inbox.Clear();
+        }
+
+
+        if(broadcast && !SameDeviationIds(lastDeviations,frame.BattleDeviations))
+        {
+            lastDeviations=frame.BattleDeviations;
+            nextSend=0;
         }
         if(now<nextSend || viewers.Count==0)return;
         nextSend=broadcast?now+600:long.MaxValue;

@@ -74,10 +74,12 @@ internal sealed partial class Advisor
             frozenOpeningInput=null;rebuildOpeningGraph=false;
             runKey=null;
             CancelArchivedRoute();reuseSavedSearch=true;clearSavedRoutesOnWrite=false;
-            if(exchange!=null && openingKey!=null && openingWitness!=null)
+            if(enabled && exchange!=null && openingKey!=null && openingWitness!=null)
                 retainedOpening=new(openingKey,openingWitness,exchange,meter.Actions+exchange.ConnectedWork,
                     routeRole,battleKey,VerifiedRestartResult(),PotionSnapshot());
-            WatchHealth(live);ClearTree();sharedOpening=false;localMemory=new();
+            if(suspendedRoom==null || live!=null && !ReferenceEquals(live,suspendedRoom))WatchHealth(live);
+            if(live!=null)suspendedRoom=null;
+            ClearTree();sharedOpening=false;localMemory=new();
             liveAdvisor?.DropInactiveBattle(live);
             liveAdvisor?.completedInputs.Clear();
             if(packedBattle is {} finished && !ReferenceEquals(finished.Room,live))

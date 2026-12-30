@@ -1,5 +1,21 @@
 # 更新记录
 
+## 0.10.85
+
+### 简体中文
+
+1. 在 RitsuLib 的模组设置中新增「启用 CoopSolver」开关，支持在战斗中随时开启或关闭。
+2. 修复了部分回合效果结算顺序错误，以及多人战斗中对队友倒下和复活的判断错误。
+3. 修复了自动打牌在回合切换时可能过早执行下一步的问题。
+4. 修复了多人联机时部分选牌操作被误判为偏离路线，以及战斗记录同步不及时的问题。
+
+### English
+
+1. Added an Enable CoopSolver toggle in RitsuLib’s mod settings. You can turn it on or off at any time during combat.
+2. Fixed the order of some turn effects and how teammate deaths and revivals are handled in multiplayer.
+3. Fixed automatic play sometimes acting too early between turns.
+4. Fixed some multiplayer card choices being mistaken for deviations and delays in syncing the battle log.
+
 ## 0.10.84
 
 ### 简体中文

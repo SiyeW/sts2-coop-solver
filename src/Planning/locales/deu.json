@@ -1,4 +1,6 @@
 {
+  "settings.enabled": "CoopSolver aktivieren",
+  "settings.enabled_help": "Deaktivieren blendet CoopSolver aus und stoppt Kampfberechnungen, automatisches Spielen und Routensynchronisierung. Jederzeit wieder aktivierbar.",
   "notice.play_potion": "Eine nicht eingeplante Tranknutzung wäre nötig",
   "notice.pick_changed": "Die Kartenauswahl hat sich geändert",
   "notice.play_cost": "Der geplante LP- und Trankverbrauch ist nicht mehr einzuhalten",

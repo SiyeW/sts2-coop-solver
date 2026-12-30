@@ -1,4 +1,6 @@
 {
+  "settings.enabled": "啟用 CoopSolver",
+  "settings.enabled_help": "關閉後隱藏所有介面，停止戰鬥計算、自動出牌和路線同步。可隨時重新開啟。",
   "notice.play_potion": "需要使用原計畫以外的藥水",
   "notice.pick_changed": "可選的牌已變更",
   "notice.play_cost": "無法按原定扣血和用藥繼續",

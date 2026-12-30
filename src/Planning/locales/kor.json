@@ -1,4 +1,6 @@
 {
+  "settings.enabled": "CoopSolver 활성화",
+  "settings.enabled_help": "끄면 CoopSolver의 모든 화면이 숨겨지고 전투 계산, 자동 플레이 및 경로 동기화가 중지됩니다. 언제든지 다시 켤 수 있습니다.",
   "notice.play_potion": "계획에 없던 포션이 필요합니다",
   "notice.pick_changed": "선택 가능한 카드가 변경되었습니다",
   "notice.play_cost": "예상한 체력 손실과 포션 사용량으로 계속할 수 없습니다",

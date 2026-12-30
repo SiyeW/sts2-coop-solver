@@ -1,4 +1,6 @@
 {
+  "settings.enabled": "Enable CoopSolver",
+  "settings.enabled_help": "Turn off to hide all CoopSolver UI and stop combat calculations, automatic play and route sharing. You can turn it back on at any time.",
   "notice.play_potion": "The next route needs a potion you didn’t plan to use",
   "notice.pick_changed": "The available cards have changed",
   "notice.play_cost": "Can’t continue with the planned HP loss and potion use",

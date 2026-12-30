@@ -1,4 +1,6 @@
 {
+  "settings.enabled": "Aktifkan CoopSolver",
+  "settings.enabled_help": "Jika dinonaktifkan, seluruh antarmuka CoopSolver disembunyikan dan kalkulasi pertempuran, permainan otomatis, serta sinkronisasi rute dihentikan. Dapat diaktifkan kembali kapan saja.",
   "notice.play_potion": "Perlu ramuan di luar rencana",
   "notice.pick_changed": "Pilihan kartu berubah",
   "notice.play_cost": "Kehilangan HP dan penggunaan ramuan tidak bisa sesuai rencana",

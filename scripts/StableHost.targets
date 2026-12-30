@@ -1,6 +1,7 @@
 <Project>
   
   <ItemGroup>
+    <Reference Include="STS2-RitsuLib.Settings" HintPath="$(RitsuLibSharedDir)/STS2-RitsuLib.Settings.dll" Private="false" />
     <Compile Include="$(MSBuildThisFileDirectory)../src/ModEntry.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)../src/Planning/**/*.cs"
              Exclude="$(MSBuildThisFileDirectory)../src/Planning/KernelAccess.cs" />

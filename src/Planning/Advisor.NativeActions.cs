@@ -22,9 +22,35 @@ internal sealed partial class Advisor
         internal InteractiveSearch.Line? ConfirmedMenu {get;init;}
         internal bool FollowedShownGuide {get;init;}
 
+        internal HudPick[]? Answers {get;init;}
+
+
+
+        internal static bool MatchesAnswers(HudPick[] answers,IReadOnlyList<KernelChoice>? choices,ulong[] party)
+        {
+            if(choices==null)return false;
+            foreach(var group in answers.GroupBy(a=>a.Seat))
+            {
+                if(group.Key<1 || group.Key>party.Length)return false;
+                var owner=party[group.Key-1];
+                using var menus=choices.Where(c=>c.Owner==owner && c.Options is not {Count:0}).GetEnumerator();
+                foreach(var answer in group)
+                {
+                    if(!menus.MoveNext())return false;
+                    var cards=menus.Current.Cards;
+                    if(cards.Count!=answer.Cards.Length)return false;
+                    for(int i=0;i<cards.Count;i++)
+                        if(cards[i].Id!=answer.Cards[i].Id || cards[i].Upgrade!=answer.Cards[i].Upgrade)return false;
+                }
+            }
+            return true;
+        }
+
         internal bool Matches(KernelTeamSearch.Action expected,KernelSession? origin)
         {
             if(expected.Player.NetId!=Seat || expected.Target?.CombatId!=Target)return false;
+            if(Answers is {Length:>0} answers && Kind is "card" or "potion" && origin!=null &&
+                !MatchesAnswers(answers,expected.Choices,origin.Party.Select(p=>p.NetId).ToArray()))return false;
 
             if(Kind=="end")return expected.EndTurn;
             if(Kind=="potion")return expected.Potion is {} bottle && bottle.Id.Entry==Id && origin!=null && CapturedBelt.Slot(origin,bottle)==Slot;
@@ -717,6 +743,8 @@ internal sealed partial class Advisor
                 confirmedMenus.Remove(action);
                 observed=observed with {ConfirmedMenu=confirmed};
             }
+            if(recordedInputs.TryGetValue(action,out var receipt) && receipt.Picks.Count>0)
+                observed=observed with {Answers=receipt.Picks.ToArray()};
             bool rejected=rejectedRouteChoices.Remove(action);
             if(stoppedAction is {} sent && (rejected || !ReferenceEquals(sent.Action,action) ||
                 !ReferenceEquals(sent.Room,hudRoom)))stoppedAction=null;

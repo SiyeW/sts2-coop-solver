@@ -1,4 +1,6 @@
 {
+  "settings.enabled": "Attiva CoopSolver",
+  "settings.enabled_help": "Disattivando CoopSolver, nascondi l’interfaccia e interrompi i calcoli di combattimento, il gioco automatico e la sincronizzazione dei percorsi. Puoi riattivarlo in qualsiasi momento.",
   "notice.play_potion": "Serve una pozione non prevista",
   "notice.pick_changed": "Le carte disponibili sono cambiate",
   "notice.play_cost": "Non è possibile rispettare la perdita di PV e le pozioni previste",

@@ -51,7 +51,7 @@ internal sealed partial class Advisor(SceneTree tree)
         advisor.share=new RouteShare();advisor.share.Install();
         advisor.InstallNativeMenus();
         tree.ProcessFrame+=advisor.Tick;
-        OpeningWarmup.Start();
+        advisor.InstallSettings();
         GD.Print("[CoopSolver] Ready");
     }
     private RouteWindow? window;
@@ -96,6 +96,7 @@ internal sealed partial class Advisor(SceneTree tree)
     {
         try
         {
+            if(!ApplyEnabled())return;
             OpeningWarmup.PrepareIdleSlice();
             SearchPerformanceMonitor.ObserveFrame(searchEnabled);
             Update();AdvanceArchivedChoices();

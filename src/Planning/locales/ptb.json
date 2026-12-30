@@ -1,4 +1,6 @@
 {
+  "settings.enabled": "Ativar CoopSolver",
+  "settings.enabled_help": "Desativar oculta a interface do CoopSolver e interrompe os cálculos de combate, o jogo automático e a sincronização de rotas. Você pode reativar a qualquer momento.",
   "notice.play_potion": "É necessário usar uma poção fora do plano",
   "notice.pick_changed": "As cartas disponíveis mudaram",
   "notice.play_cost": "Não é possível manter a perda de PV e o uso de poções previstos",

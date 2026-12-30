@@ -189,6 +189,8 @@ $patches += Join-Path $patchDirectory 'coopbots-reuse-seat-page.patch'
 $patches += Join-Path $patchDirectory "coopbots-seat-image-$Profile.patch"
 $patches += Join-Path $patchDirectory 'coopbots-shared-rng.patch'
 $patches += Join-Path $patchDirectory "coopbots-combat-replay-$Profile.patch"
+$patches += Join-Path $patchDirectory "coopbots-party-fatal.patch"
+$patches += Join-Path $patchDirectory "coopbots-round-order-$Profile.patch"
 if ($extraPatch) { $patches += $extraPatch }
 
 $kernelProject = 'src/CoopBots.Kernel/CoopBots.Kernel.csproj'
